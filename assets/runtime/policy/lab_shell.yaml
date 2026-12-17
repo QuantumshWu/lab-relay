@@ -1,0 +1,8 @@
+name: lab_shell
+label: LabRelay Workspace
+version: 1.0.0
+description: Run Bash and Python in the current robot's persistent Docker workspace.
+provides_tools:
+  - lab_shell
+provides_hooks:
+  - post_gateway_admission

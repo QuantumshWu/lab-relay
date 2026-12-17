@@ -1,0 +1,98 @@
+"""Loopback test model for the actual Codex and Claude Code CLIs.
+No subscription files, network model or real Feishu credentials in this QA profile.
+"""
+import http.server,threading,subprocess,os,json,sys,uuid
+from pathlib import Path
+from local_codex import test_profile
+
+def dump(data):return json.dumps(data,ensure_ascii=False)
+class Endpoint(http.server.BaseHTTPRequestHandler):
+    def log_message(self,*args):pass
+    def do_GET(self):self.send_error(404)
+    def do_CONNECT(self):self.send_error(403)
+    def send_payload(self,payload,mime):
+        self.send_response(200)
+        self.send_header('Content-Type',mime)
+        self.send_header('Content-Length',str(len(payload)))
+        self.end_headers(); self.wfile.write(payload)
+    def do_POST(self):
+        raw=self.rfile.read(int(self.headers.get('Content-Length','0')))
+        if self.path.startswith("/v1/messages/count_tokens"):
+            return self.send_payload(b'{"input_tokens":120}',"application/json")
+        codex=self.path.startswith("/v1/responses")
+        if not codex and not self.path.startswith("/v1/messages"):
+            return self.send_error(404)
+        body=json.loads(raw)
+        names=[str(t.get("name",t.get("type"))) for t in body.get("tools",[])]
+        bad={"Read","Bash","Glob","Edit","Write","PowerShell","shell_command","exec_command","apply_patch","view_image","image_generation","web_search"}
+        if bad.intersection(names):
+            self.server.bad_tools=names
+            return self.send_error(400)
+        prompt=dump(body.get('input') or body.get('messages'))
+        if 'LABRELAY_MODEL_OK' in prompt:
+            response={"action":"answer","value":"LABRELAY_MODEL_OK"}
+            self.server.probes+=1
+        elif "R81" in prompt and "37 ohm" in prompt and "What is the value" in prompt:
+            if "10027" in prompt:
+                response={"action":"answer","value":"37 ohm, 10027"}
+                self.server.returned+=1
+            else:
+                response={"action":"shell","value":"python -c 'print(37 * 271)' > /workspace/R81-result.txt && cat /workspace/R81-result.txt"}
+                self.server.command+=1
+        else:
+            response={"action":"answer","value":"LabRelay QA"}
+            self.server.other+=1
+        reply=dump(response)
+        id=uuid.uuid4().hex
+        if codex:
+            item={"type":"message","role":"assistant","id":"msg_"+id,"status":"completed",
+                  "content":[{"type":"output_text","text":reply,"annotations":[]}]}
+            events=[{"type":"response.created","response":{"id":"resp_"+id,"status":"in_progress"}},
+                {"type":"response.output_item.done","output_index":0,"item":item},
+                {"type":"response.completed","response":{"id":"resp_"+id,"status":"completed","output":[item]}}]
+        else:
+            block={"type":"text","text":reply}
+            result={"id":"msg_"+id,"type":"message","model":body["model"],"role":"assistant","content":[block],
+                    "stop_reason":"end_turn","stop_sequence":None,"usage":{"input_tokens":100,"output_tokens":27}}
+            if not body.get("stream"):return self.send_payload(dump(result).encode(),"application/json")
+            events=[{"type":"message_start","message":{**result,"stop_reason":None,"content":[]}},
+                    {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}},
+                    {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":reply}},
+                    {"type":"content_block_stop","index":0},
+                    {"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":None},"usage":{"output_tokens":27}},
+                    {"type":"message_stop"}]
+        data="".join(f"event: {e['type']}\ndata: {dump(e)}\n\n" for e in events).encode()
+        self.send_payload(data,"text/event-stream")
+
+class Server(http.server.ThreadingHTTPServer):
+    def __init__(self):
+        super().__init__(("127.0.0.1",0),Endpoint)
+        self.probes=0; self.other=0; self.command=0; self.returned=0;self.bad_tools=[]
+        self.base=f"http://127.0.0.1:{self.server_port}"
+        threading.Thread(target=self.serve_forever,daemon=True).start()
+    def env(self,folder):
+        root=Path(folder)
+        env={k:os.environ[k] for k in ("SystemRoot","WINDIR","SystemDrive","ProgramFiles","ProgramFiles(x86)","PATHEXT","OS","PROCESSOR_ARCHITECTURE","COMSPEC") if k in os.environ}
+        for key in ("HOME","USERPROFILE","LOCALAPPDATA","APPDATA","TMP","TEMP","ProgramData","LABRELAY_HOME","CODEX_HOME","CLAUDE_CONFIG_DIR"):
+            p=root/key;p.mkdir(exist_ok=True);env[key]=str(p)
+        env.update(PATH=os.pathsep.join([str(Path(env["SystemRoot"])/p) for p in ["System32","System32/WindowsPowerShell/v1.0"]]),
+            CODEX_API_KEY="test-only",OPENAI_BASE_URL=self.base+"/v1",OPENAI_MODEL="gpt-5.4",
+            ANTHROPIC_BASE_URL=self.base,ANTHROPIC_API_KEY="test-only",CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1",
+            DISABLE_AUTOUPDATER="1",HTTP_PROXY=self.base,HTTPS_PROXY=self.base,ALL_PROXY=self.base,NO_PROXY="localhost,127.0.0.1")
+        return env
+    def __exit__(self,*args):
+        self.shutdown()
+        super().__exit__(*args)
+
+if __name__=="__main__":
+    exe=Path(sys.argv[1]).resolve()
+    with test_profile() as folder, Server() as server:
+        for name,path in [("codex",""),("claude",os.getenv("LABRELAY_CLAUDE_TEST",""))]:
+            if not path and name=="claude":continue
+            before=server.probes
+            r=subprocess.run([exe,"--check-model",name,path],cwd=folder,env=server.env(folder),
+                timeout=75,capture_output=True,creationflags=subprocess.CREATE_NO_WINDOW)
+            out=json.loads(r.stdout)
+            print(name,r.returncode,out,server.probes,server.bad_tools)
+            assert r.returncode==0 and out["ready"] and server.probes>before and not server.bad_tools
+            print("PASS: real",name,"model adapter with no native host execution tools")

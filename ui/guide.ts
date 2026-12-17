@@ -1,0 +1,29 @@
+import {api} from "./api.js"
+import {el,fail,line,link,note,row,space,words,wrap} from "./view.js"
+import {ComboBox} from "./zlc/fluent/index.js"
+const pages:Record<string,string>={"start.md":"快速入门","agent.md":"Agent 任务","knowledge.md":"经验提炼","runtime.md":"接入与边界","acceptance.md":"飞书实测","prereqs.md":"准备 Docker","docker.md":"Docker 排障","workspace.md":"本地数据","image.md":"镜像发行","releases.md":"发布与更新","verification.md":"分层验收"}
+function plain(t:string){return t.replace(/\[([^\]]+)\]\([^)]+\)/g,"$1").replace(/\*\*/g,"").replaceAll(String.fromCharCode(96),"")}
+export function guide(host:HTMLElement){
+  const box=el("article","manual")
+  const m=new ComboBox(v=>void show(String(v)).catch(fail),"帮助主题")
+  m.root.setAttribute('aria-label','帮助主题')
+  m.setChoices(Object.entries(pages))
+  m.value="start.md"
+  async function show(file:string){
+    const {text}=await api<{text:string}>("manual",{file})
+    if(m.value!==file)return
+    box.replaceChildren()
+    let literal=false
+    for(const l of text.split(/\r?\n/)){
+      if(l.startsWith(String.fromCharCode(96).repeat(3))){literal=!literal;continue}
+      if(!l.trim()||l.match(/^\|\s*[-:]+[| ]/))continue
+      if(literal){box.append(el('code','copy',l));continue}
+      if(l.startsWith("|")){const fields=l.split("|").slice(1,-1).map(x=>plain(x.trim()));box.append(line(fields[0]??"",fields.slice(1).join(" · ")));continue}
+      if(l.startsWith("#"))box.append(el('h3','',plain(l.replace(/^#+\s*/,''))))
+      else box.append(words(plain(l)))
+    }
+    host.scrollTop=0
+  }
+  host.replaceChildren(row(m.root,space(),link("飞书后台","feishu"),link("Docker 安装说明","docker")),box)
+  void show("start.md").catch(fail)
+}

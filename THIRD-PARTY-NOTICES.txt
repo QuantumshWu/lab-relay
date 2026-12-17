@@ -1,0 +1,50 @@
+LabRelay 0.6 includes qrcode-generator 2.0.4
+Copyright (c) 2009 Kazuhiko Arase
+
+MIT License
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+QR Code is a registered trademark of DENSO WAVE INCORPORATED.
+The shared Fluent controls are from Zou_lab_control_v3 at bd443faef5d3fee01078bf2bbe6f3a1313ee6136.
+
+Runtime software and redistribution notes
+The embedded compressed dependency layer contains these packages with their
+respective licenses retained at the following image paths.
+
+Feishu 2.0.1 (Nous Research, MIT)
+https://github.com/NousResearch/hermes-official-plugins/tree/4ddf7c2c7ed6d4664e7c17b24f17c20e94225116/feishu
+/opt/hermes/plugins/feishu/LICENSE
+
+lark-oapi 1.7.5
+https://pypi.org/project/lark-oapi/1.7.5/
+/opt/hermes/.venv/lib/python3.14/site-packages/lark_oapi-1.7.5.dist-info/licenses/LICENSE
+
+requests-toolbelt 1.0.0
+https://pypi.org/project/requests-toolbelt/1.0.0/
+/opt/hermes/.venv/lib/python3.14/site-packages/requests_toolbelt-1.0.0.dist-info/LICENSE
+
+The optional offline TAR also contains the upstream linux/amd64 distribution
+of Nous Research Hermes Agent 1.0.4, including its existing software notices.
+https://github.com/NousResearch/hermes-agent/tree/v1.0.4
+https://hub.docker.com/r/nousresearch/hermes-agent
+
+Docker Desktop, Windows, Codex, Claude Code and model access are supplied
+separately. Review the bundled license files, upstream terms and any source
+distribution requirements before external redistribution.

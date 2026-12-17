@@ -1,0 +1,91 @@
+import {command,Dialog,GroupBox,element as el,StatusLine,StatusStrip,ruledList,type StatusWord,type Role} from "./zlc/fluent/index.js";
+import {api} from "./api.js";
+export {el,ruledList}
+export const strip=new StatusStrip()
+let busy=false
+export const working=()=>busy
+export function clearNotice(){strip.root.hidden=true}
+export function say(text:string,state:StatusWord="idle"){
+  strip.show(text,state)
+  strip.root.hidden=!text
+}
+export function fail(error:unknown){say(error instanceof Error?error.message:String(error),"error")}
+export function action(label:string,cb:()=>unknown,role:Role="standard",title?:string){
+  return command(label,()=>{Promise.resolve().then(cb).catch(fail)},{role,title}).root
+}
+export function link(label:string,target:string){return action(label,()=>api('link',{target}))}
+export async function task<T>(label:string,job:()=>Promise<T>):Promise<T>{
+  if(busy)throw Error("请等待当前操作完成。")
+  busy=true;say(label,"task")
+  const view=document.querySelector<HTMLElement>('#surface')!
+  view.inert=true
+  try{return await job()}finally{busy=false;view.inert=false}
+}
+export const words=(t:string,cls="copy")=>el("div",cls,t)
+export const note=(t:string)=>words(t,'note-long')
+export const info=(t:string,warn=false)=>words(t,warn?'info warn':'info')
+export const space=()=>el('span','spacer')
+export const status=(s:string,w:StatusWord='idle')=>new StatusLine(s,w).root
+export function group(title:string,acts:HTMLElement[]=[],...items:HTMLElement[]){
+  const box=new GroupBox(title,acts);box.body.append(...items);return box.root
+}
+export function wrap(cls:string,...items:HTMLElement[]){const box=el('div',cls);box.append(...items);return box}
+export const col=(...items:HTMLElement[])=>wrap('column',...items)
+export const row=(...items:HTMLElement[])=>wrap('controls',...items)
+export const list=(...items:HTMLElement[])=>{const r=ruledList();r.append(...items);return r}
+export function line(heading:string,detail:string,...items:HTMLElement[]){
+  const description=wrap('row-txt',el('span','metric',heading))
+  if(detail)description.append(note(detail))
+  return wrap('action-row',description,...items)
+}
+export const two=(l:HTMLElement,r:HTMLElement)=>wrap('columns',l,r)
+export const field=(label:string,ctrl:HTMLInputElement|HTMLSelectElement|HTMLTextAreaElement)=>{
+  const text=el('label','',label);ctrl.setAttribute("aria-label",label)
+  text.addEventListener('click',()=>ctrl.focus())
+  return wrap('control-row',text,ctrl)
+}
+export function input(value:string,hint:string,max=80){
+  const e=el('input');e.value=value;e.maxLength=max;e.placeholder=hint;e.spellcheck=false;return e
+}
+export function area(text:string,label:string,hint:string,max=65536){
+  const e=el('textarea');e.value=text;e.maxLength=max;e.setAttribute('aria-label',label)
+  e.placeholder=hint;e.spellcheck=false;return e
+}
+export async function ask(title:string,detail:string,ok:string,danger=false){
+  const d=new Dialog(title);d.content.append(words(detail));d.addAction('取消','cancel')
+  d.addAction(ok,'yes',danger?'destructive-primary':'primary')
+  return await d.open()==='yes'
+}
+export async function show(title:string,detail:string){
+  const d=new Dialog(title);d.content.append(words(detail));d.addAction("知道了","ok","primary");await d.open()
+}
+export function choose(accept:string,limit:number,loaded:(text:string,name:string)=>unknown){
+  const f=el('input');f.type='file';f.accept=accept
+  f.onchange=()=>{const file=f.files?.[0];if(!file)return
+    void (async()=>{
+      if(file.size>limit)throw Error("文件过大，请精简后重试。")
+      const text=new TextDecoder('utf-8',{fatal:true}).decode(await file.arrayBuffer())
+      if(text.includes('\0'))throw Error("只支持 UTF-8 文本文件。")
+      await loaded(text,file.name)
+    })().catch(fail)}
+  f.click()
+}
+export const loadMD=(target:HTMLTextAreaElement,change:()=>void)=>action('导入 Markdown',()=>choose('.md,.txt',262144,async(text)=>{
+  if(text.length>target.maxLength)throw Error("超过当前编辑框的字数限制。")
+  if(target.value.trim()&&!await ask("替换编辑内容","导入会替换编辑框内的全文。只有确认发布后才生效。","替换"))return
+  target.value=text;target.dispatchEvent(new Event("change",{bubbles:true}));change();say("已导入草稿。请检查适用范围、来源和敏感信息。")
+}))
+export function diff(before:string,after:string){
+  const result=el("div","review diff")
+  const count=(s:string)=>{const m=new Map<string,number>();for (const l of s.split(/\r?\n/))m.set(l,1+(m.get(l)??0));return m}
+  for(const [s,t,mark] of [[before,after,'−'],[after,before,'+']] as const){
+    const m=count(t)
+    for(const l of s.split(/\r?\n/)){
+      const n=m.get(l)??0
+      if(n>0)m.set(l,n-1)
+      else if(l.trim())result.append(el('div',mark==='+'?'plus':'minus',mark+' '+l))
+    }
+  }
+  if(!result.childElementCount)result.textContent=before===after?"正文未变化。":"行序或空白有变化，请查看全文。"
+  return result
+}

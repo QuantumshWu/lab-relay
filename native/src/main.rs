@@ -1,0 +1,244 @@
+#![windows_subsystem="windows"]
+use std::{borrow::Cow,env,fs,path::PathBuf,process::Command,os::windows::process::CommandExt,sync::mpsc,time::{Instant,Duration}};
+use serde_json::{json,Value};
+use tao::{dpi::LogicalSize,event::{Event,WindowEvent},event_loop::{ControlFlow,EventLoopBuilder},window::WindowBuilder};
+use wry::{WebContext,WebViewBuilder,http::{Request,Response}};
+mod assets { include!(concat!(env!("OUT_DIR"),"/assets.rs")); }
+mod workspace;
+mod docker;
+mod update;
+mod bridge;
+mod cli;
+mod jobs;
+mod prereqs;
+mod output;
+mod image;
+mod model;
+mod guidance;
+mod frame;
+
+fn data()->Result<PathBuf,String>{
+    let p=PathBuf::from(env::var_os("LOCALAPPDATA").ok_or("缺少本机应用目录")?).join("LabRelay");
+    fs::create_dir_all(&p).map_err(|_|"无法建立本机应用目录。")?;
+    Ok(p)
+}
+fn system(exe:&str)->Command{
+    let mut cmd=Command::new(PathBuf::from(env::var_os("SystemRoot").unwrap_or_else(||"C:\\Windows".into())).join(exe));
+    cmd.creation_flags(0x08000000);
+    cmd
+}
+fn open(path:&str)->Result<Value,String>{
+    system("explorer.exe").arg(path).spawn().map_err(|_|"无法打开，请使用系统资源管理器。")?;
+    Ok(json!({}))
+}
+fn run(op:&str,a:&Value)->Result<Value,String>{
+    let id=a["id"].as_str().unwrap_or("");
+    match op {
+      "environment"=>Ok(prereqs::inspect()),
+      "prepareEnvironment"=>prereqs::perform(a["action"].as_str().unwrap_or("")),
+      "list"|"issues"|"create"|"publish"|"rollback"|"backup"|"skills"|"skill"|"restore"=> workspace::handle(op,a),
+      "access"|"upgrade"=>{
+        let probe=docker::handle("probe",&json!({}))?;
+        // Updating a user's allowlist must never silently leave an old one active.
+        if probe["installed"]==true && (probe["engine"]!=true || docker::handle("status",a)?["stopped"]!=true) {
+          return Err("请启动本机 Docker 并停止所选实例，确认已停机后再修改权限或运行模板。".into())
+        }
+        workspace::handle(op,a)
+      },
+      "probe"|"status"|"setup"|"feishu"|"check"|"start"|"stop"|"logs"|"pull"=>docker::handle(op,a),
+      "channel"|"subscribe"|"checkUpdate"|"downloadUpdate"|"forget"=>update::handle(op,a),
+      "updateSkills"=>update::skills_update(),
+      "skillsRevision"=>Ok(json!({"revision":update::active_skill("deploy")?.map(|s|s.0)})),
+      "manual"=>{
+        let (_,bytes)=assets::HELP.iter().find(|(n,_)|Some(*n)==a["file"].as_str()).ok_or("未找到帮助主题。")?;
+        Ok(json!({"text":String::from_utf8_lossy(bytes)}))
+      },
+      "folder"=>{let p=workspace::path_for(id)?;if !p.is_dir(){return Err("实例目录不存在。".into())}open(&p.to_string_lossy())},
+      "author"=>{
+        let root=data()?.join("author");fs::create_dir_all(&root).map_err(|_|"无法创建资料目录。")?;
+        let dir=root.join(format!("lab-publish-{}",std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis()));
+        fs::create_dir(&dir).map_err(|_|"无法新建提炼包。")?;
+        for (name,bytes) in assets::AUTHOR {
+          let f=dir.join(name);
+          fs::create_dir_all(f.parent().unwrap()).and_then(|_| fs::write(f,bytes)).map_err(|_|"无法导出提炼包。")?;
+        }
+        open(&dir.to_string_lossy())?; Ok(json!({"path":dir}))
+      },
+      "link"=>open(match a["target"].as_str().unwrap_or(""){
+        "docker"=>"https://docs.docker.com/desktop/setup/install/windows-install/",
+        "feishu"=>"https://open.feishu.cn/app",
+        "review"=>"https://open.feishu.cn/document/best-practices/intro-to-custom-app-review",
+        "hermes"=>"https://hermesagent.com/docs/user-guide/messaging/feishu",
+        _=>return Err("未知的文档链接。".into())}),
+      _=>Err("不支持该操作。".into())
+    }
+}
+fn reply(req:&Value)->String {
+    let op=req["op"].as_str().unwrap_or_default();
+    let result=if op.starts_with("agent"){jobs::handle(op,&req["args"])}
+      else if jobs::active()&&!matches!(op,"manual"|"link"|"list"|"issues"|"skills"|"channel"|"checkUpdate"){
+        Err("助手正在接管，请先结束当前任务。".into())
+      }else{run(op,&req["args"])};
+    let mut data=match result {Ok(v)=>json!({"value":v}), Err(e)=>json!({"error":e})};
+    data["seq"]=json!(req["seq"].as_u64());data.to_string()
+}
+fn resource(_:wry::WebViewId, req:Request<Vec<u8>>)->Response<Cow<'static,[u8]>>{
+    let name=match req.uri().path(){"/"=>"index.html",s=>s.trim_start_matches('/')};
+    let content=assets::WEB.iter().find(|(key,_)|*key==name);
+    let mime=if name.ends_with(".js"){"text/javascript"}else if name.ends_with(".css"){"text/css"}else{"text/html"};
+    Response::builder().status(if content.is_some(){200}else{404})
+      .header("Content-Type",format!("{mime}; charset=utf-8")).header("Cache-Control","no-store")
+      .header("X-Content-Type-Options","nosniff")
+      .header("Content-Security-Policy","default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+      .body(Cow::Borrowed(content.map(|e|e.1).unwrap_or_default())).unwrap()
+}
+enum Signal { Reply(String), Exit(i32), Caption(Value), PageReady }
+fn boot()->Result<(),String>{
+    let smoke=env::args().nth(1).as_deref()==Some("--self-test");
+    if !smoke{model::restore()}
+    let app_dir=if smoke {
+      let p=env::temp_dir().join(format!("labrelay-smoke-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos()));
+      fs::create_dir(&p).map_err(|_|"无法创建隔离测试目录。")?;
+      // Set once, before any threads or the Windows event loop start.
+      unsafe{env::set_var("LABRELAY_HOME",p.join("instances"))}
+      p
+    }else{data()?};
+    let events=EventLoopBuilder::<Signal>::with_user_event().build();
+    let window=WindowBuilder::new().with_title("LabRelay").with_visible(false)
+      .with_inner_size(LogicalSize::new(750.,555.)).with_min_inner_size(LogicalSize::new(460.,340.))
+      .build(&events).map_err(|_|"无法创建桌面窗口。")?;
+    let caption_proxy=events.create_proxy();
+    frame::install(&window,move |v|{let _=caption_proxy.send_event(Signal::Caption(v));})?;
+    let mut context=WebContext::new(Some(app_dir.join("WebView")));
+    let (tx,rx)=mpsc::sync_channel::<String>(32);
+    let proxy=events.create_proxy();
+    std::thread::spawn(move||{
+      for raw in rx {
+        let Ok(req)=serde_json::from_str::<Value>(&raw) else {continue};
+        if req["op"]=="exit" {
+          let _=proxy.send_event(Signal::Exit(if req["args"]["ok"]==true{0}else{2}));
+          break;
+        }
+        if smoke && !matches!(req["op"].as_str(),Some("manual"|"create"|"list"|"skills"|"publish"|"rollback"|"skill"|"backup"|"restore"|"access")){continue}
+        let _=proxy.send_event(Signal::Reply(reply(&req)));
+      }
+    });
+    let url=if smoke{"http://labrelay.localhost/#self-test"}else{"http://labrelay.localhost/"};
+    let ready_proxy=events.create_proxy();
+    let view=WebViewBuilder::new_with_web_context(&mut context)
+      .with_custom_protocol("labrelay".into(),resource)
+      .with_on_page_load_handler(move |phase,_|{
+          if matches!(phase,wry::PageLoadEvent::Finished){let _=ready_proxy.send_event(Signal::PageReady);}
+      })
+      .with_navigation_handler(|s|matches!(s.as_str(),"http://labrelay.localhost/"|"http://labrelay.localhost/#self-test"|"labrelay://localhost/"|"labrelay://localhost/#self-test"))
+      .with_download_started_handler(|_,_|false)
+      .with_new_window_req_handler(|_,_|wry::NewWindowResponse::Deny)
+      .with_ipc_handler(move|msg|{
+          if msg.body().len()<=4*1024*1024 && matches!(msg.uri().host(),Some("labrelay.localhost"|"localhost")){
+             let _=tx.try_send(msg.into_body());
+          }
+      })
+      .with_devtools(false).with_url(url).build(&window)
+      .map_err(|_|"无法载入 WebView2。请安装 Microsoft Edge WebView2 运行时后重试。")?;
+    frame::raise(&window);
+    let timeout=Instant::now()+Duration::from_secs(35);
+    events.run(move |event,_,flow|{
+        let _keep_alive=(&window,&context);
+        *flow=if smoke {ControlFlow::WaitUntil(timeout)} else {ControlFlow::Wait};
+        if smoke && Instant::now()>timeout {std::process::exit(3);}
+        match event {
+            Event::UserEvent(Signal::PageReady)=>{
+                frame::raise(&window);
+                if let Some(s)=frame::caption(&window){
+                    let _=view.evaluate_script(&format!("window.receiveCaption?.({s})"));
+                }
+                if !smoke{window.set_visible(true);}
+            }
+            Event::UserEvent(Signal::Caption(s))=>{
+                let _=view.evaluate_script(&format!("window.receiveCaption?.({s})"));
+            }
+            Event::WindowEvent{event:WindowEvent::ScaleFactorChanged{..},..}=>{
+                frame::raise(&window);
+            }
+            Event::WindowEvent{event:WindowEvent::CloseRequested,..}=>{
+                let _=view.evaluate_script("if(window.tryClose)window.tryClose();else window.ipc.postMessage(JSON.stringify({op:'exit',args:{ok:true}}))");
+            }
+            Event::UserEvent(Signal::Reply(s))=>{let _=view.evaluate_script(&format!("window.deliver({s})"));},
+            Event::UserEvent(Signal::Exit(n))=>{if smoke{std::process::exit(n)}*flow=ControlFlow::Exit},
+            _=>{}
+        }
+    })
+}
+fn inspect_instance(id:&str)->Result<Value,String>{
+    let mut state=workspace::indicators(id)?;
+    let args=json!({"id":id});
+    state["modelOnline"]=json!(model::online(id));
+    let host=docker::handle("probe",&args)?;
+    state["engine"]=host["engine"].clone();
+    state["permissionDenied"]=json!(host["permissionDenied"]==true);
+    state["host"]=host;
+    if state["engine"]==true{
+        match docker::image_ready(){
+            Ok(ok)=>state["imageReady"]=json!(ok),
+            Err(e)=>state["imageProblem"]=json!(e),
+        }
+        let c=docker::handle("status",&args)?;
+        if c["running"]==true {state["diagnostics"]=docker::handle("logs",&args).unwrap_or(Value::Null);}
+        state["container"]=c;
+    }
+    Ok(state)
+}
+fn main(){
+    if env::args().nth(1).as_deref()==Some("--model-host"){
+        std::process::exit(if model::broker(&env::args().nth(2).unwrap_or_default()).is_ok(){0}else{1})
+    }
+    if env::args().nth(1).as_deref()==Some("--check-model"){
+        let result=model::check(&env::args().nth(2).unwrap_or_default(),&env::args().nth(3).unwrap_or_default());
+        match result{
+            Ok(v)=>{println!("{v}");std::process::exit(0)}
+            Err(e)=>{println!("{}",json!({"error":e}));std::process::exit(1)}
+        }
+    }
+    // This is a local diagnostic. Operator prompts never need to print .env or
+    // full inspect output to find an unbound, outdated or offline instance.
+    if env::args().nth(1).as_deref()==Some("--instance-status"){
+        let id=env::args().nth(2).unwrap_or_default();
+        let result=inspect_instance(&id);
+        match result {
+            Ok(v)=>{println!("{v}");std::process::exit(0)}
+            Err(e)=>{println!("{}",json!({"error":e}));std::process::exit(1)}
+        }
+    }
+    // Explicit local administrator/automation entry point. Never expose a
+    // generic shell. The OS still requests elevation and any required consent.
+    if let Some(op)=env::args().nth(1)
+        && matches!(op.as_str(),"--check-host"|"--prepare-host"|"--image-info"|"--verify-image"|"--prepare-image"){
+        let result=if op=="--image-info"{image::describe()}
+            else if op=="--verify-image"{
+                image::archive().ok_or_else(||"没有找到对应的本机离线镜像。".to_owned())
+                    .and_then(|p|image::verify_file(&p))
+                    .map(|_|json!({"verified":true,"sha256":image::TAR_HASH,"tag":image::TAG}))
+            }
+            else if op=="--prepare-image"{
+                if env::args().nth(2).as_deref()==Some("--confirmed"){docker::prepare_public_image()}
+                else{Err("请先确认准备公共镜像。".into())}
+            }
+            else if op=="--check-host"{Ok(prereqs::inspect())}
+            else if env::args().nth(3).as_deref()==Some("--confirmed"){
+                prereqs::perform(&env::args().nth(2).unwrap_or_default())
+            }else{Err("请在向导中确认要执行的系统操作。".into())};
+        match result{
+            Ok(v)=>{println!("{v}");std::process::exit(0)}
+            Err(e)=>{println!("{}",json!({"error":e}));std::process::exit(1)}
+        }
+    }
+    if env::args().nth(1).as_deref()==Some("--stdio-bridge"){std::process::exit(bridge::stdio())}
+    if env::args().nth(1).as_deref()==Some("--check-agent"){std::process::exit(jobs::diagnostic(&env::args().nth(2).unwrap_or_default()))}
+    if let Err(e)=boot(){
+        if env::args().nth(1).as_deref()!=Some("--self-test"){
+          let message:Vec<u16>=e.encode_utf16().chain([0]).collect();
+          unsafe {windows_sys::Win32::UI::WindowsAndMessaging::MessageBoxW(std::ptr::null_mut(),message.as_ptr(),windows_sys::core::w!("LabRelay"),16);}
+        }
+        std::process::exit(1);
+    }
+}

@@ -1,0 +1,120 @@
+# One project directory per expert. Started by LabRelay with the local Docker engine.
+services:
+  hermes:
+    image: labrelay/hermes-feishu:1.0.4-2.0.1-r1
+    pull_policy: never
+    depends_on:
+      work:
+        condition: service_healthy
+    # The official entrypoint's --init path still seeds data and drops to hermes.
+    # It skips s6's persisted autostart so our check runs before any gateway.
+    init: true
+    command: ["/opt/hermes/.venv/bin/python", "/opt/lab/policy/guard.py"]
+    environment:
+      HERMES_HOME: /opt/data
+      # Only the gateway needs the Feishu account. Work has its own storage.
+      GATEWAY_ALLOW_ALL_USERS: "false"
+      FEISHU_ALLOW_ALL_USERS: "false"
+      FEISHU_GROUP_POLICY: "allowlist"
+      FEISHU_REQUIRE_MENTION: "true"
+      FEISHU_ALLOW_BOTS: "none"
+      FEISHU_CONNECTION_MODE: "websocket"
+      HERMES_GATEWAY_NO_SUPERVISE: "1"
+      HERMES_DASHBOARD: "0"
+      PYTHONDONTWRITEBYTECODE: "1"
+    volumes:
+      - type: bind
+        source: ./state
+        target: /opt/data
+        bind: {create_host_path: false}
+      - type: bind
+        source: ./published/SOUL.md
+        target: /opt/data/SOUL.md
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ./policy/guard.py
+        target: /opt/lab/policy/guard.py
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ./policy/bind_feishu.py
+        target: /opt/lab/policy/bind_feishu.py
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ./policy/provider.py
+        target: /opt/lab/policy/provider.py
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ./policy/lab_shell.py
+        target: /opt/hermes/plugins/lab_shell/__init__.py
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ./policy/lab_shell.yaml
+        target: /opt/hermes/plugins/lab_shell/plugin.yaml
+        read_only: true
+        bind: {create_host_path: false}
+      - type: volume
+        source: work-link
+        target: /run/lab-work
+        read_only: true
+      - type: bind
+        source: ./policy/config.yaml
+        target: /opt/lab/managed/config.yaml
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ./policy/managed.env
+        target: /opt/lab/managed/.env
+        read_only: true
+        bind: {create_host_path: false}
+    # No published ports, host networking, Docker socket or user profile.
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 2g
+    cpus: 2.0
+    pids_limit: 256
+    stop_grace_period: 60s
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options: {max-size: "5m", max-file: "2"}
+  work:
+    image: labrelay/hermes-feishu:1.0.4-2.0.1-r1
+    pull_policy: never
+    init: true
+    entrypoint: ["/opt/hermes/.venv/bin/python", "-I", "-B", "-u", "/opt/lab/worker.py"]
+    command: []
+    working_dir: /workspace
+    volumes:
+      - type: bind
+        source: ./policy/worker.py
+        target: /opt/lab/worker.py
+        read_only: true
+        bind: {create_host_path: false}
+      - type: volume
+        source: workspace
+        target: /workspace
+      - type: volume
+        source: work-link
+        target: /run/lab-work
+    healthcheck:
+      test: ["CMD", "/bin/sh", "-c", "test -S /run/lab-work/command.sock"]
+      interval: 3s
+      timeout: 2s
+      retries: 12
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 2g
+    cpus: 2.0
+    pids_limit: 256
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options: {max-size: "5m", max-file: "2"}
+volumes:
+  workspace:
+  work-link:

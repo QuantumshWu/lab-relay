@@ -1,0 +1,201 @@
+use super::*;
+
+// Never consult or override the operator's real profile, Docker engine or Feishu.
+struct TestHome(PathBuf);
+impl TestHome {
+    fn new() -> Self {
+        let path = std::env::temp_dir().join(format!("labrelay-test-{}-{}",std::process::id(),stamp()));
+        fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+    fn run(&self,op:&str,args:Value) -> Value { run(&self.0,op,&args).unwrap() }
+    fn fail(&self,op:&str,args:Value) { assert!(run(&self.0,op,&args).is_err()); }
+    fn create(&self,id:&str) -> Value {
+        self.run("create",json!({"id":id,"name":"测试助手","domain":"实验","scope":"测试样品",
+            "notes":"室温测试 50 Ω/□\r\n初版","avatar":"sea","password":"ignored-IPC-unknown"}))
+    }
+}
+impl Drop for TestHome {
+    fn drop(&mut self) {
+        if self.0.parent()==Some(std::env::temp_dir().as_path()) && check_link(&self.0).is_ok() {
+            fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+}
+
+#[test]
+fn invalid_ids_and_credentials_do_not_leave_directories() {
+    let t = TestHome::new();
+    for s in ["", "..","../x","A","foo\\bar","con","com1","aux","ab-","a:b","a.b","a\n","中","1a","-x"] {
+        assert!(check_id(s).is_err());
+    }
+    for note in ["API_KEY=demo","password: hidden","-----BEGIN PRIVATE KEY-----",
+        "feishu_app_secret = example-data","Authorization: Bearer example","token sk-no-public-credentials"] {
+        t.fail("create",json!({"id":"a","name":"test","domain":"theory","scope":"demo","notes":note}));
+    }
+    assert_eq!(fs::read_dir(&t.0).unwrap().count(),0);
+}
+
+#[test]
+fn revision_chain_is_per_instance_and_has_no_silent_overwrites() {
+    let t = TestHome::new();
+    let a = t.create("a");
+    let b = t.create("b");
+    assert_eq!(a["version"],1);
+    assert_eq!(a["canRollback"],false);
+    assert_eq!(a["runtimeCurrent"],true);
+    assert!(a.get("password").is_none());
+    t.fail("create",a.clone());
+    t.fail("rollback",json!({"id":"a"}));
+    let v2 = t.run("publish",json!({"id":"a","name":"new","notes":"二版","version":1}));
+    assert_eq!(v2["name"],"new");
+    assert_eq!(v2["avatar"],"sea");
+    t.fail("publish",a);
+    t.run("publish",json!({"id":"a","notes":"三版","version":2}));
+    let v4 = t.run("rollback",json!({"id":"a"}));
+    assert_eq!(v4["version"],4);
+    assert_eq!(v4["notes"],"二版");
+    let v5 = t.run("rollback",json!({"id":"a"}));
+    assert_eq!(v5["version"],5);
+    assert_eq!(v5["name"],"测试助手");
+    assert_eq!(v5["canRollback"],false);
+    let list = t.run("list",json!({}));
+    assert_eq!(list[1],b);
+    assert_eq!(list[0],v5);
+    let path = t.0.join("a");
+    // Simulate a crash after archiving a revision, before the publication switch.
+    fs::write(path.join(history(6)),"unfinished").unwrap();
+    let v7 = t.run("publish",json!({"id":"a","notes":"恢复后"}));
+    assert_eq!(v7["version"],7);
+    assert_eq!(read(&path.join(history(6))).unwrap(),"unfinished");
+    fs::write(path.join(SOUL),"edited").unwrap();
+    assert!(verify(&path,"a").is_err());
+    t.fail("publish",json!({"id":"a","notes":"x"}));
+    assert_eq!(t.run("list",json!({})).as_array().unwrap().len(),1);
+    assert_eq!(t.run("issues",json!({}))[0]["id"],"a");
+}
+
+#[test]
+fn access_is_preserved_locally_and_never_exported() {
+    let t = TestHome::new();
+    t.create("test");
+    let p = t.0.join("test");
+    fs::write(p.join(SECRET),concat!(
+        "# keep\nFEISHU_APP_ID=cli_example\nFEISHU_APP_SECRET='test-credential'\n",
+        "FEISHU_ALLOW_ALL_USERS=true\nFEISHU_GROUP_POLICY=open\n",
+        "GATEWAY_ALLOW_ALL_USERS=true\nexport FEISHU_ALLOWED_USERS=*\n")).unwrap();
+    assert_eq!(t.run("list",json!({}))[0]["appReady"],false);
+    for id in ["*","@test","ou_a\nKEY=any","user:100","ou_","ou_user,ou_two"] {
+        t.fail("access",json!({"id":"test","users":[id]}));
+    }
+    let changed = t.run("access",json!({"id":"test","users":["ou_demo","ou_demo"]}));
+    assert_eq!(changed["users"],json!(["ou_demo"]));
+    assert_eq!(changed["appReady"],true);
+    assert!(!changed.to_string().contains("test-credential"));
+    let file = read(&p.join(SECRET)).unwrap();
+    t.fail("access",json!({"id":"test","users":["ou_second"],"previousUsers":[]}));
+    assert_eq!(read(&p.join(SECRET)).unwrap(),file);
+    assert_eq!(file.matches("FEISHU_ALLOWED_USERS=").count(),1);
+    assert!(file.contains("FEISHU_ALLOWED_USERS=ou_demo\n"));
+    assert!(file.contains("FEISHU_GROUP_POLICY=allowlist\n"));
+    assert!(file.contains("FEISHU_APP_SECRET='test-credential'"));
+    assert!(!file.contains("=true"));
+    let backup = t.run("backup",json!({"id":"test"}));
+    let encoded = read(Path::new(backup["path"].as_str().unwrap())).unwrap();
+    for value in ["test-credential","ou_demo","cli_example","ignored-IPC-unknown"] {
+        assert!(!encoded.contains(value));
+    }
+    let empty = t.run("access",json!({"id":"test","users":[]}));
+    assert_eq!(empty["users"],json!([]));
+    fs::write(p.join(SECRET),"FEISHU_ALLOWED_USERS=ou_a\nFEISHU_ALLOWED_USERS=ou_b\n").unwrap();
+    t.fail("access",json!({"id":"test","users":["ou_second"]}));
+    assert_eq!(t.run("list",json!({}))[0]["configReadable"],false);
+    let multiline="EXAMPLE=\"\nFEISHU_ALLOWED_USERS=ou_a\n\"\n";
+    fs::write(p.join(SECRET),multiline).unwrap();
+    t.fail("access",json!({"id":"test","users":["ou_second"]}));
+    assert_eq!(read(&p.join(SECRET)).unwrap(),multiline);
+}
+
+#[test]
+fn skills_and_restore_only_publish_reviewed_text() {
+    let t = TestHome::new();
+    t.create("test");
+    let soul = t.0.join("test").join(SOUL);
+    let mut item = json!({"id":"test","title":"拟合方法","body":"调用前检查测试范围","enabled":true});
+    t.run("skill",item.clone());
+    assert!(read(&soul).unwrap().contains("调用前检查测试范围"));
+    item["enabled"] = Value::Bool(false);
+    let skills = t.run("skill",item.clone());
+    assert_eq!(skills.as_array().unwrap().len(),1);
+    assert!(!read(&soul).unwrap().contains("调用前检查测试范围"));
+    t.run("publish",json!({"id":"test","notes":"无误"}));
+    assert_eq!(t.run("skills",json!({"id":"test"})),skills);
+    item["body"] = json!("APP_SECRET=unexpected");
+    t.fail("skill",item);
+    let path = t.run("backup",json!({"id":"test"}));
+    let mut backup:Value = serde_json::from_str(&read(Path::new(path["path"].as_str().unwrap())).unwrap()).unwrap();
+    t.fail("restore",json!({"id":"test","backup":backup}));
+    backup["revisions"][0]["users"] = json!(["ou_rogue"]);
+    let restored = t.run("restore",json!({"id":"restored","backup":backup}));
+    assert_eq!(restored["version"],4);
+    assert_eq!(restored["notes"],"无误");
+    assert_eq!(restored["users"],json!([]));
+    assert_eq!(restored["appReady"],false);
+    assert_eq!(t.run("skills",json!({"id":"restored"})),skills);
+    t.run("rollback",json!({"id":"restored"}));
+    t.run("rollback",json!({"id":"restored"}));
+    assert!(read(&t.0.join("restored").join(SOUL)).unwrap().contains("调用前检查测试范围"));
+    backup["revisions"][0]["previous"] = json!(0);
+    t.fail("restore",json!({"id":"third","backup":backup}));
+    assert!(!t.0.join("third").exists());
+}
+
+#[test]
+fn upgrade_repairs_static_templates_only_and_recovers_failed_swap() {
+    let t = TestHome::new();
+    t.create("a");
+    let p = t.0.join("a");
+    let original = read(&p.join(SOUL)).unwrap();
+    fs::write(p.join(SECRET),"# untouched").unwrap();
+    fs::write(p.join("compose.yaml"),"previous").unwrap();
+    assert_eq!(t.run("list",json!({}))[0]["runtimeCurrent"],false);
+    // An unexpected published file forces post-switch validation to fail.
+    let extra = p.join("published").join("unrelated");
+    fs::write(&extra,"not mounted").unwrap();
+    t.fail("upgrade",json!({"id":"a"}));
+    assert_eq!(read(&p.join("compose.yaml")).unwrap(),"previous");
+    assert_eq!(read(&extra).unwrap(),"not mounted");
+    fs::remove_file(extra).unwrap();
+    let fresh = t.run("upgrade",json!({"id":"a"}));
+    assert_eq!(fresh["runtimeCurrent"],true);
+    let archive = fs::read_dir(p.join("runtime-backups")).unwrap().filter_map(Result::ok)
+        .find(|f| f.file_name().to_string_lossy().starts_with("template-")).unwrap();
+    assert_eq!(read(&archive.path().join("previous/compose.yaml")).unwrap(),"previous");
+    assert_eq!(read(&p.join(SECRET)).unwrap(),"# untouched");
+    assert_eq!(read(&p.join(SOUL)).unwrap(),original);
+    fs::create_dir_all(p.join(".upgrade/previous")).unwrap();
+    fs::rename(p.join("policy"),p.join(".upgrade/previous/policy")).unwrap();
+    assert!(verify(&p,"a").is_err());
+    t.run("upgrade",json!({"id":"a"}));
+    verify(&p,"a").unwrap();
+}
+
+#[test]
+fn large_history_exports_a_bounded_portable_chain() {
+    let t = TestHome::new();
+    t.create("source");
+    let large = "例".repeat(64000);
+    for n in 1..=20 {
+        t.run("publish",json!({"id":"source","notes":format!("{n}-{large}")}));
+    }
+    let result = t.run("backup",json!({"id":"source"}));
+    assert_eq!(result["truncated"],true);
+    let file = Path::new(result["path"].as_str().unwrap());
+    assert!(file.metadata().unwrap().len()<3_800_000);
+    let backup:Value = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
+    let restored = t.run("restore",json!({"id":"destination","backup":backup}));
+    assert_eq!(restored["version"],21);
+    assert_eq!(restored["notes"],format!("20-{large}"));
+    let prior = t.run("rollback",json!({"id":"destination"}));
+    assert_eq!(prior["notes"],format!("19-{large}"));
+}

@@ -1,0 +1,65 @@
+//! Render once from the actual selected profile. Preview and run share this renderer.
+use crate::{assets,image,workspace,update};
+use serde_json::{json,Value};
+type Res<T>=Result<T,String>;
+fn reference(name:&str)->Res<String>{
+    assets::GUIDES.iter().find(|(n,_)|*n==name).map(|(_,b)|String::from_utf8_lossy(b).into_owned()).ok_or_else(||"缺少部署操作参考。".to_string())
+}
+fn ps(text:&str)->String{format!("'{}'",text.replace('\'',"''"))}
+fn shell(v:&Value)->String{v.as_str().map(ps).unwrap_or_else(||"$null".into())}
+
+pub fn render(c:&Value)->Res<String>{
+    let task=c["task"].as_str().ok_or("未选任务")?;
+    let prefix=if c["kind"]=="claude"{"mcp__labrelay__"}else{"labrelay_"};
+    if task=="connect" {
+        return Ok(format!("本次只进行本地助手联调，不操作机器人和系统。调用 {prefix}set_plan(steps=[\"本机工具与窗口双向联调\"])，然后使用你的原生终端输出短标记 LABRELAY_NATIVE_OK（Windows PowerShell 用 Write-Output 'LABRELAY_NATIVE_OK'）。禁止任何文件改动、外部操作或询问个人信息。用 {prefix}ask_user 询问“是否收到联调消息？”，给出“已收到”和“结束测试”两个选项。等待窗口的答复，收到后用 {prefix}show_report 报告终端是否成功和答复已收到，再用 {prefix}update_step 标记第 1 步 done，调用 {prefix}complete_task，最后简短结束。命令未获准或失败时如实说明。不要模拟工具调用。"))
+    }
+    let id=c["id"].as_str().ok_or("缺少实例")?;
+    let work=workspace::path_for(id)?;
+    let path=format!("{task}/SKILL.md");
+    let (revision,skill)=match update::active_skill(task)?{
+        Some((r,s))=>{
+            if s.contains("run_action"){return Err("当前渠道仍使用旧版固定动作说明，请更新任务技能或移除旧版订阅后使用内置指引。".into())}
+            (format!("已验签 r{r}"),s)
+        },
+        None=>("内置".to_string(),String::from_utf8_lossy(assets::SKILLS.iter().find(|(name,_)|*name==path)
+              .ok_or("缺少任务说明")?.1).to_string())
+    };
+    let mut selected=json!({"工作目录":work,"Compose项目":format!("labrelay-{id}"),"任务说明版本":revision});
+    for k in ["task","id","name","domain","scope","new","runtimeCurrent","appReady","userCount","version","previous","instructions"]{
+        if !c[k].is_null(){selected[k]=c[k].clone()}
+    }
+    if task=="knowledge"{selected["existing"]=c["existing"].clone();selected["source"]=c["source"].clone()}
+    if c["new"]==true{selected["新建说明"]=json!("窗口已负责初次建档及发布本人核对过的初始材料，请先验证实际文件。")}
+    let mut guide=String::new();
+    if task!="knowledge"{
+        let env=image::describe()?;
+        let launcher=std::env::current_exe().map_err(|_|"无法确定当前程序位置。")?;
+        let launcher=ps(launcher.to_str().ok_or("程序路径不可用")?);
+        let root=ps(work.to_str().ok_or("实例目录不可用")?);
+        let project=ps(&format!("labrelay-{id}"));
+        let reftext=reference("windows.md")?;
+        // Read-only checks receive only the inspection portion.
+        let reftext=if task=="health"{reftext.split("## 2.").next().unwrap_or("")}else{&reftext};
+        guide=reftext.replace("{{LAUNCHER}}",&launcher).replace("{{ID}}",&ps(id)).replace("{{ROOT}}",&root).replace("{{PROJECT}}",&project)
+            .replace("{{IMAGE}}",&shell(&env["tag"])).replace("{{BUILD}}",&shell(&env["context"]))
+            .replace("{{ARCHIVE}}",&shell(&env["archive"])).replace("{{ARCHIVEHASH}}",&shell(&env["archiveHash"]))
+            .replace("{{LABEL}}",&shell(&env["label"])).replace("{{REGISTRY}}",&shell(&env["registry"]));
+        selected["允许自动准备缺失的公共镜像"]=c["prepare"].clone();
+    }
+    let summary=serde_json::to_string_pretty(&selected).map_err(|_|"无法准备交接参数。")?;
+    Ok(format!("{}\n\n本次窗口工具前缀为 {prefix}。\n\n## 当前任务\n\n{}\n\n{}\n\n## 本人选择和任务数据\n\n{}\n",reference("operator.md")?,skill,guide,summary))
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test] fn shell_values_are_literal(){
+        assert_eq!(ps("a'$x;!"),"'a''$x;!'");
+        assert_eq!(shell(&Value::Null),"$null");
+    }
+    #[test] fn packaged_skills_are_independent_of_old_dispatch(){
+        assert_eq!(assets::SKILLS.len(),6);
+        for (_,b) in assets::SKILLS{assert!(!String::from_utf8_lossy(b).contains("run_action"))}
+        assert!(reference("windows.md").unwrap().contains("guard.py --check"));
+    }
+}

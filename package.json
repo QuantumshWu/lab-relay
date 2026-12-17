@@ -1,0 +1,19 @@
+{
+  "name": "lab-relay",
+  "version": "0.6.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "ui": "node tools/ui.mjs",
+    "build": "npm run ui && pwsh -NoProfile -File tools/native.ps1",
+    "verify": "node tools/verify.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.12",
+    "typescript": "5.9.3"
+  },
+  "dependencies": {
+    "qrcode-generator": "2.0.4"
+  }
+}
+

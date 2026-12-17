@@ -1,0 +1,16 @@
+/node_modules/
+/build/
+/dist/
+/native/target/
+*.pem
+.env
+.env.*
+*.key
+**/__pycache__/
+*.pyc
+*.pfx
+*.p12
+*.tar
+*.whl
+/oci/
+/LabRelay.image.json
