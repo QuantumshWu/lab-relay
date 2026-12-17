@@ -1,6 +1,6 @@
-# LabRelay 0.6 快速入门
+# LabRelay 0.6.1 快速入门
 
-解压，双击 LabRelay.exe。离线包里的 TAR 请保留在同一目录。
+直接运行 LabRelay.exe。首次部署自动从 GitHub 容器仓库拉取已验证的镜像。若网络受限，下载同一版本的 labrelay-hermes-amd64.tar 并放在 EXE 旁边。
 
 已有机器人时点「续办」或「继续部署」，核对名称后点「开始部署」。第一次使用时先选本机已登录的 Codex 或 Claude Code，填名称和专业方向即可。这个选择同时决定机器人使用的本地模型客户端。
 

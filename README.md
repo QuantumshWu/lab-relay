@@ -1,6 +1,15 @@
-# LabRelay 0.6 · 实验室个人专家助手
+# LabRelay · 实验室个人专家助手
 
-双击 `dist/LabRelay.exe`，让本机的 Codex 或 Claude Code 带你部署和维护飞书机器人。每台指定电脑可以运行多个独立的 Hermes 实例，每个实例使用自己的飞书应用、成员名单和知识。
+**[下载 Windows x64 版 LabRelay.exe](https://github.com/QuantumshWu/lab-relay/releases/latest/download/LabRelay.exe)**　[发行与校验文件](https://github.com/QuantumshWu/lab-relay/releases/latest)　[快速入门](docs/start.md)
+
+首次部署会从 GHCR 匿名拉取固定摘要的公共镜像。也可在另一台电脑提前拉取或[下载离线镜像](https://github.com/QuantumshWu/lab-relay/releases/download/v0.6.1/labrelay-hermes-amd64.tar)，将 TAR 与 EXE 放在同一目录。
+
+```sh
+docker pull ghcr.io/quantumshwu/labrelay-hermes-feishu:1.0.4-2.0.1-r1
+```
+
+
+双击 `LabRelay.exe`，让本机的 Codex 或 Claude Code 带你部署和维护飞书机器人。每台指定电脑可以运行多个独立的 Hermes 实例，每个实例使用自己的飞书应用、成员名单和知识。
 
 ## 第一次部署
 

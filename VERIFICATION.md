@@ -1,3 +1,17 @@
+# LabRelay 0.6.1 · 公开发行
+
+Windows x64 的正式 EXE 已内置 `ghcr.io/quantumshwu/labrelay-hermes-feishu`，固定到下列清单。已使用空 Docker 登录配置按标签和摘要拉取，验证镜像平台和运行层。离线包与 0.6.0 兼容，私钥、账号和个人实例不在发行文件中。
+
+| 文件 | SHA-256 |
+| --- | --- |
+| LabRelay.exe | `4cdcbedde892c1e45cc781fb75311e4b5438bdec3457cd83fab8a4e06c968191` |
+| labrelay-hermes-amd64.tar | `833faad8c1e3741933664477a43878eccc2e341f00ff328a553b6626a677216d` |
+| GHCR manifest | `dbe67e017550e7d927cc581e4d178729ad66185c7400d7a87f298ca024d8ba48` |
+
+发行公钥指纹为 `13BE065461CCD67E0A38AD5E8F7B857E3C264F9067552FA453E68C82E3987AD0`。更新签名与 Windows Authenticode 代码签名独立。使用更新渠道时请先通过可信途径核对指纹。镜像发布记录见[仓库运行结果](https://github.com/QuantumshWu/lab-relay/actions/runs/50142711021)。
+
+以下保留上一构建的联调记录及边界。
+
 # LabRelay 0.6.0 实机验收
 
 2026-12-17，Windows x64。正式 EXE 的 SHA-256 为 `d473546ea246c4005e585d61e1be45318c86ec6b9b699bca6b20138c3b1cb91f`。本次未进行 Windows Authenticode 代码签名。测试入口见 [维护者验收](docs/verification.md)。
