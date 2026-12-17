@@ -301,10 +301,34 @@ fn guard(output:&Capture) -> Res<()> {
     }.into())
 }
 
+fn validated_link(row:&Value,container:&str,started:&str)->Value{
+    let unknown=json!({"feishu":"unknown"});
+    let source=row["container"].as_str().unwrap_or("");
+    let observed=row["observed"].as_str().unwrap_or("");
+    if source.len()!=12 || !container.starts_with(source) || started.len()<19 ||
+        observed.len()!=19 || !observed.is_ascii() || !started.is_ascii() ||
+        observed < &started[..19] {return unknown}
+    let name=row["name"].as_str().filter(|n|!n.trim().is_empty() && n.len()<=300 && !n.chars().any(char::is_control));
+    match row["state"].as_str(){
+        Some("connected"|"connecting"|"disconnected")=>json!({"feishu":row["state"],"feishuName":name}),
+        _=>unknown,
+    }
+}
+fn link_status(target:&Target,instance:&str,container:&Container)->Value{
+    if container.state!="running"{return json!({"feishu":"disconnected"})}
+    let unknown=json!({"feishu":"unknown"});
+    let Ok(info)=workspace::broker_path(instance,"state/.labrelay-link.json")else{return unknown};
+    if !std::fs::metadata(&info).is_ok_and(|m|m.is_file()&&m.len()<4096){return unknown}
+    let Some(row)=std::fs::read(&info).ok().and_then(|bytes|serde_json::from_slice::<Value>(&bytes).ok())else{return unknown};
+    let Ok(out)=hidden(cli(&target.exe).args(["inspect","--format","{{.State.StartedAt}}",&container.id]),10)else{return unknown};
+    if !out.success(){return unknown}
+    validated_link(&row,&container.id,out.out.trim())
+}
+
 fn state(container:Option<&Container>) -> Value {
     let label = container.map(|item| item.state.as_str());
     let detail = match label {
-        Some("running") => "容器运行中。请在飞书私聊并群内点名，确认实际收发。",
+        Some("running") => "网关容器正在运行。飞书连接和私聊回执单独核对。",
         Some("restarting") => "容器正在重启。请查看诊断并重新自检。",
         Some("paused") => "容器已暂停。请在 Docker Desktop 核对状态。",
         Some("exited"|"dead") => "容器已停止。",
@@ -315,12 +339,49 @@ fn state(container:Option<&Container>) -> Value {
         "stopped":matches!(label,None|Some("created"|"exited")),"detail":detail})
 }
 
+// Prefer actual gateway records for this container boot. A Python traceback
+// may have dozens of lines and the Docker stdout stream omits most messages.
+fn activity_summary(lines:&str, since:&str)->Option<String>{
+    let from=since.get(..19)?.replace('T'," ");
+    let mut seen=0;
+    let (mut handshakes,mut received,mut attempted,mut failed,mut retried,mut metadata)=(0,0,0,0,0,0);
+    for row in lines.lines().rev(){
+        let Some(ts)=row.get(..19) else{continue};
+        if !ts.starts_with("20") || ts.as_bytes()[10]!=b' ' || ts<from.as_str(){continue}
+        if !row.get(19..24).is_some_and(|p|p.starts_with(',')&&p.ends_with(' ')){continue}
+        seen+=1;
+        let line=row.to_ascii_lowercase();
+        if line.contains("lark: connected to "){handshakes+=1}
+        if line.contains("[feishu] received raw message type="){received+=1}
+        if line.contains("[feishu] sending response ("){attempted+=1}
+        if line.contains("[feishu] send attempt ")||line.contains("[feishu] send failed (attempt"){retried+=1}
+        if line.contains("[feishu] failed to get chat info")||line.contains("[feishu] failed to hydrate"){metadata+=1}
+        if line.contains("error lark: connect failed"){failed+=1}
+        if seen>=200{break}
+    }
+    if seen==0{return None}
+    Some(format!("本次启动最近 {seen} 条日志 · 握手成功 {handshakes} · 收到消息 {received} · 发起回复 {attempted} · 连接失败 {failed} · 发送重试 {retried} · 资料查询失败 {metadata}。收件含过滤前事件，送达以飞书为准。"))
+}
+fn instance_activity(id:&str,exe:&Path,cid:&str)->Option<String>{
+    use std::io::{Seek,SeekFrom};
+    let p=workspace::broker_path(id,"state/logs/agent.log").ok()?;
+    let mut file=std::fs::File::open(&p).ok()?;
+    let m=file.metadata().ok()?;
+    if !m.is_file(){return None}
+    let info=hidden(cli(exe).args(["inspect","--format","{{.State.StartedAt}}",cid]),10).ok()?;
+    if !info.success(){return None}
+    file.seek(SeekFrom::Start(m.len().saturating_sub(LIMIT as u64))).ok()?;
+    let mut data=Vec::new();
+    file.take(LIMIT as u64).read_to_end(&mut data).ok()?;
+    activity_summary(&String::from_utf8_lossy(&data),info.out.trim())
+}
+
 fn classify(output:&Capture) -> String {
     let (mut ok,mut connected,mut received,mut sent,mut errors) = (0,0,0,0,0);
     for line in output.out.lines().chain(output.err.lines()) {
         let line=line.to_ascii_lowercase();
         if line.trim()=="labrelay_ok" { ok+=1; }
-        if line.contains("[feishu] connected in websocket mode") { connected+=1; }
+        if line.trim()=="labrelay_feishu_connected" || line.contains("lark: connected to wss://") { connected+=1; }
         if line.contains("inbound message: platform=feishu ") ||
             line.contains("[feishu] received message") || line.contains("[feishu] inbound message") {
             received+=1;
@@ -330,7 +391,7 @@ fn classify(output:&Capture) -> String {
             sent+=1;
         }
         if [" error", "error:", "failed to connect", "traceback (most recent call last)",
-            "[feishu] disconnected", "lark-oapi not installed", "labrelay_env", "labrelay_config",
+            "[feishu] disconnected", "connect failed", "labrelay_feishu_disconnected", "lark-oapi not installed", "labrelay_env", "labrelay_config",
             "labrelay_plugin", "labrelay_knowledge","labrelay_policy","labrelay_runtime"]
             .iter().any(|part|line.contains(part)) { errors+=1; }
     }
@@ -400,10 +461,16 @@ pub fn handle(op:&str, args:&Value) -> Res<Value> {
             let mut v=state(current.as_ref());
             v["workRunning"]=json!(project.work.as_ref().is_some_and(|v|v.state=="running"));
             v["modelOnline"]=json!(crate::model::online(id));
+            if let Some(c)=current.as_ref(){
+                let link=link_status(&target,id,c);
+                v["feishu"]=link["feishu"].clone();
+                v["feishuName"]=link["feishuName"].clone();
+            }else{v["feishu"]=json!("disconnected");}
             return Ok(v)
         },
         "logs" => {
             let item = current.as_ref().ok_or("尚无可诊断的服务容器。")?;
+            if let Some(detail)=instance_activity(id,&target.exe,&item.id){return Ok(json!({"detail":detail}))}
             let log = hidden(cli(&target.exe).args(["logs","--tail","200",&item.id]),25)?;
             if !log.success() { return Err("无法取得容器诊断。请检查服务状态。".into()); }
             return Ok(json!({"detail":classify(&log)}));
@@ -423,7 +490,7 @@ pub fn handle(op:&str, args:&Value) -> Res<Value> {
         "pull" =>prepare_image(&target.exe)?,
         "check" => {
             target.check()?;
-            "本地自检通过。尚需通过真人私聊和群内点名验证飞书。"
+            "本地自检通过。长连接建立后请用私聊核实收发。"
         }
         "launch"=>{
             if current.as_ref().is_some_and(|c|!matches!(c.state.as_str(),"exited"|"created")){return Err("该实例状态已经改变，请重新核对。".into())}
@@ -478,6 +545,21 @@ mod tests {
         format!("{}|running|hermes|False|{ROOT}|{ROOT}\\compose.yaml\r\n","a".repeat(64))
     }
 
+    #[test] fn count_gateway_events_only_once_for_the_current_boot(){
+        let rows="2026-10-16 05:30:06,524 ERROR Lark: connect failed\n2026-10-17 06:20:00,123 INFO Lark: connected to [Feishu WebSocket]\n2026-10-17 06:20:12,999 INFO worker: [Feishu] Received raw message type=text message_id=private42\n2026-10-17 06:20:13,046 INFO gateway.platforms.base: [Feishu] Sending response (10 chars) to private42\n2026-10-17 06:20:14,005 WARNING sender: [Feishu] Send attempt 1/3 failed\nrequests.exceptions.SSLError: private42";
+        let text=activity_summary(rows,"2026-10-17T06:20:00.000Z").unwrap();
+        assert!(text.contains("握手成功 1")&&text.contains("收到消息 1")&&text.contains("发起回复 1"));
+        assert!(text.contains("连接失败 0")&&text.contains("发送重试 1")&&!text.contains("private42"));
+    }
+    #[test] fn handshake_must_belong_to_this_boot_and_container(){
+        let mut row=json!({"container":"a1234f678901","observed":"2026-12-17T20:56:51","state":"connected","name":"Demo"});
+        assert_eq!(validated_link(&row,"a1234f678901bc","2026-12-17T20:44:01.590Z")["feishu"],"connected");
+        assert_eq!(validated_link(&row,"a1234f678901bc","2026-12-17T21:04:32Z")["feishu"],"unknown");
+        assert_eq!(validated_link(&row,"b1234f678901bc","2026-12-17T20:44:01Z")["feishu"],"unknown");
+        row["state"]=json!("disconnected");
+        assert_eq!(validated_link(&row,"a1234f678901bc","2026-12-17T20:44:01Z")["feishu"],"disconnected");
+    }
+
     #[test] fn sandbox_denial_is_not_a_missing_daemon(){
         for msg in ["permission denied while trying to connect to the docker API at npipe","Access is denied.","拒绝访问。"]{
             assert!(permission_denied(&Capture{err:msg.into(),code:Some(1),..Default::default()}));
@@ -516,7 +598,7 @@ mod tests {
             err:"[Feishu] Send error: private42".into(),truncated:false};
         assert!(guard(&fake).is_ok());
         let text=classify(&fake);
-        assert!(text.contains("连接 1") && text.contains("收件 1") && text.contains("异常 1"));
+        assert!(text.contains("连接 0") && text.contains("收件 1") && text.contains("异常 1"));
         assert!(!text.contains("private42"));
         assert!(guard(&Capture{code:Some(0),..Default::default()}).is_err());
         for code in [1,20,21,22,23,24,25] {
@@ -552,5 +634,3 @@ mod tests {
         assert!(handle("status",&json!({"id":"../other"})).is_err());
     }
 }
-
-

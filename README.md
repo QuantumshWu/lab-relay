@@ -2,7 +2,7 @@
 
 **[下载 Windows x64 版 LabRelay.exe](https://github.com/QuantumshWu/lab-relay/releases/latest/download/LabRelay.exe)**　[发行与校验文件](https://github.com/QuantumshWu/lab-relay/releases/latest)　[快速入门](docs/start.md)
 
-首次部署会从 GHCR 匿名拉取固定摘要的公共镜像。也可在另一台电脑提前拉取或[下载离线镜像](https://github.com/QuantumshWu/lab-relay/releases/download/v0.6.1/labrelay-hermes-amd64.tar)，将 TAR 与 EXE 放在同一目录。
+首次部署会从 GHCR 匿名拉取固定摘要的公共镜像。也可在另一台电脑提前拉取或[下载离线镜像](https://github.com/QuantumshWu/lab-relay/releases/download/v0.6.2/labrelay-hermes-amd64.tar)，将 TAR 与 EXE 放在同一目录。
 
 ```sh
 docker pull ghcr.io/quantumshwu/labrelay-hermes-feishu:1.0.4-2.0.1-r1
@@ -10,6 +10,12 @@ docker pull ghcr.io/quantumshwu/labrelay-hermes-feishu:1.0.4-2.0.1-r1
 
 
 双击 `LabRelay.exe`，让本机的 Codex 或 Claude Code 带你部署和维护飞书机器人。每台指定电脑可以运行多个独立的 Hermes 实例，每个实例使用自己的飞书应用、成员名单和知识。
+
+## 0.6.2 连接修复
+
+扫码后等待飞书 WebSocket 握手成功，再向指定机器人私聊发送测试。启动线程不会提前显示「已连接」。如果网络超时，网关会自动重试。无需再次扫码或创建应用。连续到达的请求独立排队。只有在可信的测试群里才需要额外测试群聊。
+
+从旧版升级时，先在「运行维护」停止目标机器人的服务，再在新版选择同一机器人和「部署机器人」。已绑定的应用、名单、知识和工作目录会继续使用。
 
 ## 第一次部署
 

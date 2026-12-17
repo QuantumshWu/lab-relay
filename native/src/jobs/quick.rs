@@ -168,7 +168,7 @@ pub(super) fn run(job:&Session)->Res<()>{
             return Err("应用已保存。确认允许使用的成员后即可启动。".into())
         }
     }
-    progress(job,3,"done","已找到应用凭据和本应用的成员名单。")?;
+    progress(job,3,"done","飞书绑定成功，已保存本应用的成员名单。")?;
     progress(job,4,"running","正在启动 Hermes 网关和独立 Linux 工作容器。")?;
     let v=docker::handle("status",&json!({"id":id}))?;
     if v["running"]!=true{
@@ -176,15 +176,38 @@ pub(super) fn run(job:&Session)->Res<()>{
     }else if v["workRunning"]==true{
         model::attach(&id)?;
     }else{return Err("工作容器未启动，请在运行维护中核对服务。".into())}
-    progress(job,4,"done","网关、工作容器和本机模型通道均已连接。")?;
-    progress(job,5,"running","请在飞书确认应用发布、长连接订阅和实际收发。")?;
+    let start=Instant::now();
+    let mut previous=None;
+    loop{
+        job.lock().ready()?;
+        let checked=docker::handle("status",&json!({"id":id}))?;
+        if checked["running"]!=true || checked["workRunning"]!=true{
+            return Err("网关或工作容器已退出，请检查运行维护中的诊断。".into())
+        }
+        if checked["feishu"]=="connected" && checked["modelOnline"]==true{
+            job.lock().ui["feishuName"]=checked["feishuName"].clone();
+            break
+        }
+        let elapsed=start.elapsed().as_secs();
+        if elapsed>=180{
+            return Err("容器已启动，飞书连接仍在重试。网络恢复后点「续办」即可，不用重扫。".into())
+        }
+        let key=(checked["feishu"]=="disconnected",elapsed/5);
+        if previous!=Some(key){
+            let reason=if key.0{"暂未连上飞书，正在自动重试。"}else{"正在等待飞书长连接握手。"};
+            progress(job,4,"running",&format!("{reason}请等连接成功后再发消息。已等待 {elapsed} 秒。"))?;
+            previous=Some(key)
+        }
+        for _ in 0..7{thread::sleep(Duration::from_millis(200));job.lock().ready()?;}
+    }
+    progress(job,4,"done","飞书长连接、工作容器和本机模型通道均已就绪。")?;
+    progress(job,5,"running","请用飞书私聊验证实际收发。")?;
     let answer=job.dispatch("confirm_delivery",json!({}))?;
     let verified=answer["approved"]==true;
     progress(job,5,if verified{"done"}else{"blocked"},if verified{
         "本人已核对实际回复。"
     }else{"服务已启动，真实飞书收发仍待验证。"})?;
-    let summary=if verified{"部署完成，已由本人确认飞书消息与计算结果。"}else{"机器人已在本机运行。核对飞书应用发布和实际回复后可续办。"};
+    let summary=if verified{"部署完成，已核对飞书私聊回复。"}else{"机器人已在本机运行。核对飞书应用发布和实际回复后可续办。"};
     job.dispatch("complete_task",json!({"success":verified,"summary":summary}))?;
     Ok(())
 }
-

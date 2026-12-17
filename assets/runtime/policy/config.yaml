@@ -44,6 +44,10 @@ display:
   long_running_notifications: false
   interim_assistant_messages: false
   busy_ack_detail: false
+  busy_input_mode: queue
+  busy_text_mode: queue
+  busy_text_debounce_seconds: 0
+  busy_text_hard_cap_seconds: 0
 memory:
   memory_enabled: false
   user_profile_enabled: false
@@ -98,3 +102,5 @@ platforms:
       group_policy: allowlist
       require_mention: true
       connection_mode: websocket
+      ws_reconnect_nonce: 2
+      ws_reconnect_interval: 6

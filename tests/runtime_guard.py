@@ -135,7 +135,7 @@ class GuardTest(unittest.TestCase):
             self.assertFalse(volume["bind"]["create_host_path"])
             self.assertIn(volume["source"], ["./state", "./published/SOUL.md", "./policy/config.yaml",
                                              "./policy/managed.env", "./policy/guard.py", "./policy/bind_feishu.py", "./policy/provider.py",
-                                             "./policy/lab_shell.py", "./policy/lab_shell.yaml"])
+                                             "./policy/lab_shell.py", "./policy/lab_shell.yaml", "./policy/feishu_link.py"])
         work=compose["services"]["work"]
         self.assertEqual(work["image"],service["image"])
         self.assertEqual({v["source"] for v in work["volumes"]},{"workspace","work-link","./policy/worker.py"})

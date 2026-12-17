@@ -1,7 +1,7 @@
 export type Instance={id:string;name:string;avatar:string;domain:string;scope:string;notes:string;version:number;users:string[];appReady:boolean;canRollback:boolean;configReadable:boolean;runtimeCurrent:boolean;selectedClient?:string}
 export type Skill={title:string;body:string;enabled:boolean}
 export type Probe={installed:boolean;engine:boolean;compose:boolean;detail:string}
-export type Result={detail:string;running?:boolean;stopped?:boolean;modelOnline?:boolean;workRunning?:boolean}
+export type Result={detail:string;running?:boolean;stopped?:boolean;modelOnline?:boolean;workRunning?:boolean;feishu?:"connected"|"connecting"|"disconnected"|"unknown"}
 export type Channel={repo?:string;fingerprint?:string;auto?:boolean;version?:string;detail?:string;path?:string}
 type Reply={seq:number;value?:unknown;error?:string}
 declare global{

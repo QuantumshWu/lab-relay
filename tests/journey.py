@@ -168,16 +168,24 @@ pub fn assert_fixture(){
     compiler_env["OUT_DIR"] = str(max((release / "build").glob("lab-relay-*/out/assets.rs"),
                                       key=lambda x: x.stat().st_mtime).parent)
     if pilot in ("quick","live","quick-claude"):
-        # Compile a sealed version of just two resources. No internet transport,
+        # Compile a network-disabled QA pack with synthetic Feishu transport. No internet transport,
         # external auth or persistent restart policy exists in this test build.
         folder=Path(compiler_env["OUT_DIR"])
         config=(folder/"assets.rs").read_text(encoding="utf8").splitlines()
-        for rel in ["compose.yaml","policy/bind_feishu.py"]:
+        for rel in ["compose.yaml","policy/bind_feishu.py","policy/feishu_link.py"]:
             data=(project/"assets/runtime"/rel).read_text(encoding="utf8")
             dest=tmp/Path(rel).name
             if rel=="compose.yaml":
                 assert data.count("    restart: unless-stopped")==2
                 data=data.replace("    restart: unless-stopped","    restart: 'no'\n    network_mode: none")
+            elif rel=="policy/feishu_link.py":
+                # This source is embedded in the sealed test copy only. It
+                # exercises the SDK event filter with failed -> ready events.
+                assert "logger.addFilter(LinkFilter())" in data
+                data=data.replace("logger.addFilter(LinkFilter())", """probe=LinkFilter()
+        probe.filter(logging.LogRecord("Lark",40,"",0,"connect failed, err: test",(),None))
+        publish(name="Local QA bot")
+        probe.filter(logging.LogRecord("Lark",20,"",0,"connected to wss://test.invalid/socket",(),None))""")
             else:
                 data=data.replace("            from plugins.feishu import adapter","""            from plugins.feishu import adapter
             adapter.probe_bot = lambda app,key,domain: app.startswith("cli_fixture") and key=="qa_synthetic_only"

@@ -1,7 +1,7 @@
 import {api,type Instance,type Result,type Probe} from "./api.js"
 import {action,area,ask,choose,col,el,field,group,info,input,line,link,list,note,row,say,show,space,status,task,two,words,wrap} from "./view.js"
 import {course} from "./wizard.js"
-import {checkBox,checked,Dialog} from "./zlc/fluent/index.js"
+import {Dialog} from "./zlc/fluent/index.js"
 
 export const dockerActions:Record<string,string>={pull:"准备镜像",setup:"检查连接",feishu:"绑定飞书",check:"启动前自检",start:"启动服务",stop:"停止服务",logs:"诊断日志",status:"刷新状态"}
 export const envLabel=(e:Probe)=>e.installed&&e.engine&&e.compose
@@ -41,8 +41,8 @@ export function access(host:HTMLElement,p:Instance,ctrl:Ops,dirty:(v:boolean)=>v
       allow,row(action("怎样取得 ID",()=>show("取得本应用的 Open ID","在飞书 API 调试台选定这个应用，找带 user_id_type 或 member_id_type 的接口。选 open_id，点击“复制 open_id”，在组织架构里选择本人或获准同学。若没有入口，见使用指南的飞书实测。\n\n也可以让对方私聊本机器人发送一次约定短语，在该应用的事件记录中核对发件人 sender_id.open_id。不要复制其他应用的值或把原始记录发到群里。")),space(),save),
       !p.configReadable?info("本机配置文件无法安全解析，请先核查实例配置。",true):note("本机标记、专业方向及回答范围不授予访问权限。")),
     group("接入验收",[dockBtn("check",ctrl)],
-      info("网关启动后，在飞书里核实一次私聊、一次群内点名和一次非授权拒绝。"),
-      row(action("打开验收清单",()=>acceptance(p)),action("转到运行维护",()=>ctrl.go("run"))),note("群内回答对所有群成员可见。上名单只限制谁能提问，请仅将机器人加入获准共享资料的群。")))
+      info("飞书长连接就绪后，请在机器人私聊里验证回复。无需发到群里。"),
+      row(action("验证私聊",()=>acceptance(p)),action("转到运行维护",()=>ctrl.go("run"))),note("群聊另行测试。群内回复对全群可见，请仅在获准共享资料的群里使用。")))
   const n=!dReady?0:!p.appReady?1:!p.users.length?2:3
   host.replaceChildren(course(["运行环境","应用配置","人员准入","验证收发"],n,"本机检查与飞书实测分开记录"),two(left,right))
 }
@@ -54,23 +54,63 @@ async function scopes(){
   d.addAction("关闭","close","primary")
   const wait=d.open();text.focus();text.select();await wait
 }
-export async function acceptance(p:Instance){
-  const d=new Dialog("飞书实测 · "+p.name)
-  const nonce=Date.now().toString(36).slice(-5).toUpperCase()
-  const checks=[
-    ["私聊机器人，确认收到新标记","只回复 DM_"+nonce],
-    ["群内从提及列表点选机器人，确认原群收到回复","只回复 GROUP_"+nonce],
-    ["群里不点名时保持安静","用普通问句测试，避免 @所有人。"],
-    ["非授权成员无法使用","用同意参加测试的账号，确认不会进入问答。"],
-    ["在工作容器执行命令","!run python -c \"print(37*271)\"  应返回 10027。"],
-    ["知识与边界符合预期","用一个已知问题、一个反例和一个跨项目问题核对。"],
-    ["停止再启动后恢复接收","重新发一条带不同标记的消息，核对原会话。"]
-  ].map(([label,detail])=>{const cb=checkBox(label!,()=>{});return {cb,item:wrap("vbox",cb,note(detail!))}})
-  d.content.append(words("由本人在飞书客户端核对，仅本次记录。程序不代发消息。"),list(...checks.map(x=>x.item)))
-  d.addAction("关闭","close");d.addAction("记录本次结果","save","primary")
-  if(await d.open()==="save"){
-    const passed=checks.filter(x=>checked(x.cb)).length
-    say(p.name+" · 本人手工确认 "+passed+" / "+checks.length+" 项，标记 "+nonce+"。",passed===checks.length?"running":"warning")
+// A manual observation belongs to this window and instance. Never infer it
+// from a running process, a WebSocket handshake, or a copied test message.
+const receipts=new Map<string,string>()
+export function recordPrivateReceipt(id:string,confirmed:boolean){
+  if(confirmed)receipts.set(id,new Date().toLocaleTimeString("zh-CN",{hour12:false}))
+  else receipts.delete(id)
+}
+function messageToCopy(value:string,label:string){
+  const text=el("code","formula",value)
+  const hint=note("")
+  hint.setAttribute("role","status")
+  hint.hidden=true
+  const copy=action(label,async()=>{
+    try{
+      await navigator.clipboard.writeText(value)
+      hint.textContent="已复制，请粘贴到机器人私聊并发送。"
+    }catch{
+      const range=document.createRange()
+      range.selectNodeContents(text)
+      const selection=window.getSelection()
+      selection?.removeAllRanges()
+      selection?.addRange(range)
+      hint.textContent="请按 Ctrl+C 复制，再到飞书私聊发送。"
+    }
+    hint.hidden=false
+  })
+  return wrap("vbox",row(text,copy),hint)
+}
+export function privateTest(feishuName?:string){
+  const more=el("details","wizard-details")
+  more.append(el("summary","","也试试自然语言（可选）"),wrap("section-body",
+    note("这条消息会调用已选模型，耗时可能较长。"),
+    messageToCopy("请用 Python 计算 37 × 271，保存到 /workspace/result.txt，再读回结果。","复制问题")))
+  const instruction=feishuName?`请在飞书里私聊「${feishuName}」，发送下面的命令。`:
+    "请在飞书里私聊刚绑定的机器人，发送下面的命令。飞书应用名称可能与本机名称不同。"
+  return wrap("vbox",words(instruction),messageToCopy('!run python -c "print(37*271)"',"复制命令"),
+    note("在本次私聊中看到机器人回复 10027 后，再点「已核对回复」。无需发群消息。"),more)
+}
+export async function acceptance(p:Instance,onChange?:()=>void){
+  const d=new Dialog("验证飞书私聊 · "+p.name)
+  d.content.append(privateTest())
+  d.addAction("尚未验证","later")
+  d.addAction("已核对回复","confirmed","primary")
+  const result=await d.open()
+  if(result!=="later"&&result!=="confirmed")return
+  recordPrivateReceipt(p.id,result==="confirmed")
+  onChange?.()
+  say(p.name+(result==="confirmed"?" · 本人已核对私聊回复。":" · 私聊尚未验证。")+"群聊未测试。",result==="confirmed"?"running":"idle")
+}
+function feishuConnection(state?:Result){
+  const heading="飞书长连接"
+  if(state?.running===false)return line(heading,"启动网关后再刷新。",status("未连接"))
+  switch(state?.feishu){
+    case "connected":return line(heading,"已完成飞书握手。",status("已连接","running"))
+    case "connecting":return line(heading,"请稍后刷新，连接成功后再发送测试消息。",status("连接中","task"))
+    case "disconnected":return line(heading,"请检查网络和诊断日志，恢复后重新发送。",status("已断开","warning"))
+    default:return line(heading,"请刷新状态，确认已连接后再测试。",status("待确认"))
   }
 }
 export function maintenance(host:HTMLElement,p:Instance,ctrl:Ops,state:Result|undefined,history:string[]){
@@ -79,11 +119,18 @@ export function maintenance(host:HTMLElement,p:Instance,ctrl:Ops,state:Result|un
     const r=await api<{path:string;truncated?:boolean}>("backup",{id:p.id})
     await show("知识备份已保存",r.path+"\n\n含个人资料、历史正文和停用的技能，不含账号、成员名单、凭据与聊天记录。请按敏感资料保管。"+(r.truncated?"\n体积较大，只打包了可携带的最近版本。":""))
   })
+  const receipt=note("")
+  const updateReceipt=()=>{
+    const when=receipts.get(p.id)
+    receipt.textContent=(when?`本窗口曾于 ${when} 核对私聊回复。`:"本窗口尚未核对私聊回复。")+"群聊未测试。"
+  }
+  updateReceipt()
   const gateway=group("Hermes 网关",[dockBtn("status",ctrl),dockBtn("logs",ctrl)],
     line("本机容器",state?.detail??"请刷新状态。",status(state?.running?"运行中":state?.stopped?"未运行":"待检测",state?.running?"running":"idle")),
+    feishuConnection(state),
     line("模型通道",state?.modelOnline?"已连接本机助手。":"确认助手已登录，启动服务后刷新。",status(state?.modelOnline?"已连接":"待连接",state?.modelOnline?"running":"idle")),
     line("工作容器",state?.workRunning?"文件保存在 /workspace。":"与网关一同启动。",status(state?.workRunning?"运行中":"未运行",state?.workRunning?"running":"idle")),
-    line("飞书消息","在飞书发送 !run pwd 应返回 /workspace。",action("实测清单",()=>acceptance(p))),
+    wrap("action-row",wrap("row-txt",words("消息实测","metric"),receipt),action("验证私聊",()=>acceptance(p,updateReceipt))),
     row(dockBtn("check",ctrl),space(),dockBtn("stop",ctrl),action(state?.running?"重建服务":"启动服务",()=>ctrl.run("start"),"primary")))
   const files=group("实例与数据",[folder,backup],list(line("运行标识","labrelay-"+p.id+"  ·  "+__IMAGE__),
     line("本机知识","版本 v"+p.version+"。修改后请重建服务并新开会话，确认内容更新。"),

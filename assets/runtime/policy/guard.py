@@ -252,6 +252,7 @@ def main(args):
         if args == ["--check"]:
             return 0
         gateway = str(CORE / ".venv/bin/hermes")
+        os.environ["LABRELAY_GATEWAY"] = "1"
         os.execv(gateway, [gateway, "gateway", "run", "--no-supervise"])
         return 25
     print("LABRELAY_" + ERRORS[code], flush=True)

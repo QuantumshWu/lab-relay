@@ -141,7 +141,10 @@ impl Job{
                 s.push("delivery","已提交答复");
                 break Ok(v)
             }
-            if start.elapsed()>Duration::from_secs(1700){break Err("本人未及时答复，操作未执行。请停止本轮并说明续办入口。".into())}
+            // The service is already live at this point. Never time out an
+            // owner who stepped away during the private delivery check.
+            let receipt=s.ui["quick"]==true&&s.ui["pending"]["type"]=="delivery";
+            if !receipt && start.elapsed()>Duration::from_secs(1700){break Err("本人未及时答复，操作未执行。请停止本轮并说明续办入口。".into())}
             s=self.wake.wait_timeout(s,Duration::from_secs(1)).unwrap().0;
         };
         s.ui["pending"]=Value::Null;
@@ -295,8 +298,9 @@ impl Job{
                 if !matches!(self.cfg["task"].as_str(),Some("deploy"|"repair"|"migrate")){
                     return Err("此项仅供用户核对飞书收发。".into())
                 }
+                let display=s.ui["feishuName"].clone();
                 drop(s);
-                let reply=self.ask(json!({"type":"delivery","question":"飞书客户端已收到测试回复吗？"}))?;
+                let reply=self.ask(json!({"type":"delivery","question":"飞书客户端已收到测试回复吗？","feishuName":display}))?;
                 let mut s=self.lock();
                 if reply["approved"]==true{s.acts.insert("delivery".into());s.persist()}
                 return Ok(reply)
@@ -677,16 +681,3 @@ mod tests {
         assert_eq!(t.join().unwrap().unwrap()["approved"],false);
     }
 }
-
-
-
-
-
-
-
-
-
-
-
-
-

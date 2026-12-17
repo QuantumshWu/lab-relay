@@ -11,6 +11,7 @@ run(process.execPath,['tools/ui.mjs'])
 for(const command of ['test','build'])run('pwsh',['-NoProfile','-File','tools/native.ps1',command])
 run('python',['-B','tests/runtime_guard.py'])
 run('python',['-B','tests/binding.py'])
+run('python',['-B','tests/feishu_link.py'])
 run('python',['-B','tests/bridge_e2e.py'])
 if(process.argv.includes('--claude-local')){
   if(!process.env.LABRELAY_CLAUDE_TEST)throw Error('Set LABRELAY_CLAUDE_TEST to an installed Claude Code EXE')

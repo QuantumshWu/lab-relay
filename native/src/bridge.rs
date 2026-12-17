@@ -58,7 +58,7 @@ pub(crate) fn tools() -> &'static Vec<Value> {
             }),&["action"]),
             tool("continue_deployment","自定义部署的最后一项调用。完成用户明确要求的特殊操作后，将常规检查、镜像准备、绑定飞书与启动交还桌面。无需再调用其他工具。只适用于用户同意完成部署时。",json!({}),&[]),
             tool("inspect_instance","在 LabRelay 窗口端只读核对当前实例、Docker、镜像和模板。只返回状态和计数，无凭据。对照本机终端结果，避免把客户端权限不足误判成 Docker 未启动。",json!({}),&[]),
-            tool("confirm_delivery","仅在本人已经使用临时标记验证私聊和群内点名后，请本人确认实际收到回复。没有证据时报告待验。",json!({}),&[]),
+            tool("confirm_delivery","只在飞书长连接建立后请本人确认私聊回执。群聊验证仅在本人明确要求且有授权测试群时进行。没有证据时报告待验。",json!({}),&[]),
             tool("show_report","展示中文验收报告。分开写已经核实的结果、失败原因与仍需本人实测的环节，不能包含敏感信息。",json!({"text":text(32768)}),&["text"]),
             tool("complete_task","最后调用。summary 概述结果；仅在目标已完成且通过核验时令 success 为 true。未完成或中止也需如实总结。",json!({
                 "summary":text(4096),"success":{"type":"boolean"}
@@ -617,10 +617,3 @@ mod tests {
         assert!(TcpStream::connect_timeout(&session.addr,Duration::from_millis(100)).is_err());
     }
 }
-
-
-
-
-
-
-

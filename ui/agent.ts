@@ -2,10 +2,11 @@ import {installInfo,installLabels,type HostState} from "./host.js"
 import qr from 'qrcode-generator'
 import {checkBox,checked,setChecked,Dialog} from './zlc/fluent/index.js'
 import {api,type Instance} from './api.js'
+import {privateTest,recordPrivateReceipt} from './operations.js'
 import {action,ask,area,clearNotice,diff,el,fail,field,info,input,line,link,list,loadMD,note,row,say,show,space,status,words,wrap} from './view.js'
 
 type Agent={kind:string;available:boolean;version:string;path:string;detail:string}
-type Question={preview?:string;nonce:number;type:string;question:string;options?:string[];action?:string;notes?:string;old?:string;title?:string;body?:string;url?:string;users?:string[]}
+type Question={preview?:string;nonce:number;type:string;question:string;options?:string[];action?:string;notes?:string;old?:string;title?:string;body?:string;url?:string;users?:string[];feishuName?:string}
 type Snapshot={quick?:boolean;draft?:string;mode?:string;environment?:HostState;lastText?:string;run:string;rev:number;kind:string;task:string;id:string;active:boolean;status:string;
  steps:{title:string;state:string;detail?:string}[];events:{time:number;text:string;kind:string}[];
  started:number;updated:number;notice:string;report:string;warning?:string;pending?:Question;percent?:number;currentAction?:string}
@@ -420,7 +421,9 @@ export class AgentPanel {
     this.sending=true;this.form.inert=this.footer.inert=true
     clearNotice()
     try{
-      await api("agentReply",{run:this.snap.run,nonce:q.nonce,...fields})
+      const {run,id}=this.snap
+      await api("agentReply",{run,nonce:q.nonce,...fields})
+      if(q.type==="delivery")recordPrivateReceipt(id,"approved" in fields&&fields.approved===true)
       if(this.snap?.pending?.nonce===q.nonce){
         this.screen("已答复",this.snap?.quick?"正在继续部署":"等待助手继续","")
         this.footer.replaceChildren(this.details(),space(),this.stopButton())
@@ -481,7 +484,7 @@ export class AgentPanel {
   }
   private pending(q:Question,j:Snapshot){
     const grant=(v:boolean)=>this.send(q,{approved:v})
-    const title=q.type==="question"?q.question:q.type==="access"?"确认谁可以提问":q.type==="qr"?"请用飞书扫码":q.question
+    const title=q.type==="delivery"?"验证飞书私聊":q.type==="access"?"确认谁可以提问":q.type==="qr"?"请用飞书扫码":q.question
     this.screen(agentName(j.kind)+(j.id?"  ·  "+(this.current()?.name||this.name.value.trim()||j.id):""),title,"")
     this.content.querySelector("h1")?.classList.add("pending-question")
     const deny=action("拒绝",()=>grant(false))
@@ -513,15 +516,14 @@ export class AgentPanel {
         const matrix=qr(0,"M");matrix.addData(q.url!);matrix.make()
         const img=el("img","qr-code")
         img.src=matrix.createDataURL(6,18);img.alt="飞书新应用授权二维码"
-        this.content.append(img,note("请在手机上核对机构和权限。扫码成功后会自动继续。"))
+        this.content.append(img,note("扫码后请在手机上核对机构和权限。收到飞书授权结果后自动继续，无需重复扫码。"))
       }catch{this.content.append(info("无法显示飞书二维码，请停止后核对应用状态。",true))}
       foot()
     }else if(q.type==="native"){
       this.content.append(note("这是本机助手发出的授权请求。请核对操作范围后决定。"),words(q.preview??"","review native-preview"))
       foot(deny,action("仅允许本次",()=>grant(true),"primary"))
     }else if(q.type==="delivery"){
-      this.content.append(note("确认飞书应用已发布并订阅消息。请私聊机器人，再在群内 @ 它核对回复。"),
-        words("请用 Python 计算 37 × 271，保存到 /workspace/result.txt，再读回结果。","review"),note("应收到 10027。未实际收到时选「尚未验证」。"))
+      this.content.append(privateTest(q.feishuName))
       foot(action("尚未验证",()=>grant(false)),action("已核对回复",()=>grant(true),"primary"))
     }else if(q.type==="question"){
       const free=area("","回答","请勿输入密码、令牌或验证码。",2048)
@@ -613,7 +615,7 @@ export class AgentPanel {
       this.currentDetail?.close("refresh")
       this.pending(j.pending,j)
       const latest=[...j.events].reverse().find(e=>e.kind==="assistant"||e.kind==="message")
-      if(latest&&latest.text!==j.pending.question){
+      if(latest&&j.pending.type!=="delivery"&&latest.text!==j.pending.question){
         const blurb=wrap("agent-output recent-output",wrap("output-line",el("span","output-source",agentName(j.kind)),words(latest.text)))
         this.content.querySelector("h1")?.after(blurb)
       }

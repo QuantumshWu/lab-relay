@@ -48,6 +48,9 @@ def on_admitted(platform="", text="", source=None, **kwargs):
 
 
 def register(ctx):
+    if os.getenv("LABRELAY_GATEWAY") == "1":
+        from .feishu_link import install
+        install()
     ctx.register_hook("post_gateway_admission", on_admitted)
     schema = {"name":"lab_shell",
               "description":"Execute a complete Bash program inside this robot's Linux work container. Working directory /workspace persists. Supports Python, scripts, arbitrary installed commands and files. Return stdout, stderr and exit status. The Linux work container has no Windows host or gateway credentials.",

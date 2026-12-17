@@ -18,6 +18,12 @@ services:
       FEISHU_GROUP_POLICY: "allowlist"
       FEISHU_REQUIRE_MENTION: "true"
       FEISHU_ALLOW_BOTS: "none"
+      FEISHU_REACTIONS: "false"
+      HERMES_FEISHU_TEXT_BATCH_MAX_MESSAGES: "1"
+      HERMES_FEISHU_TEXT_BATCH_DELAY_SECONDS: "0.15"
+      HERMES_FEISHU_TEXT_BATCH_SPLIT_DELAY_SECONDS: "0.15"
+      HERMES_GATEWAY_BUSY_INPUT_MODE: queue
+      HERMES_GATEWAY_BUSY_TEXT_MODE: queue
       FEISHU_CONNECTION_MODE: "websocket"
       HERMES_GATEWAY_NO_SUPERVISE: "1"
       HERMES_DASHBOARD: "0"
@@ -50,6 +56,11 @@ services:
       - type: bind
         source: ./policy/lab_shell.py
         target: /opt/hermes/plugins/lab_shell/__init__.py
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ./policy/feishu_link.py
+        target: /opt/hermes/plugins/lab_shell/feishu_link.py
         read_only: true
         bind: {create_host_path: false}
       - type: bind
