@@ -1,0 +1,363 @@
+% Compile with XeLaTeX; repeat until references stabilize.
+% The plot table is embedded so this example needs only labtwin.sty.
+\documentclass[11pt,oneside,openany]{book}
+\usepackage{labtwin}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.17}
+\hypersetup{pdftitle={含失谐与自发辐射的二能级系统拉比振荡},
+  pdfsubject={光学 Bloch 方程、脉冲标定与数值检查}}
+\labrunning{量子光学\enspace / \enspace 二能级系统拉比振荡}
+\newcommand{\us}{\,\mu\mathrm{s}}
+\newcommand{\khz}{\,\mathrm{kHz}}
+\newcommand{\pe}{P_{\mathrm e}}
+\newcommand{\pss}{P_{\infty}}
+\newcommand{\OmR}{\Omega_{\mathrm R}}
+\newcommand{\smin}{\sigma_{-}}
+\newcommand{\spl}{\sigma_{+}}
+\newcommand{\tr}{\operatorname{Tr}}
+% Exact exp(B t) result, t in microseconds. See Appendix A for the matrix.
+\newcommand{\openTrace}{\addplot[open trace] coordinates {
+   (0,0.00000000) (0.25,0.00605557) (0.5,0.02364782) (0.75,0.05166024)
+   (1,0.08867906) (1.25,0.13305257) (1.5,0.18295582) (1.75,0.23645832)
+   (2,0.29159243) (2.25,0.34642008) (2.5,0.39909568) (2.75,0.44792338)
+   (3,0.49140690) (3.25,0.52829071) (3.5,0.55759148) (3.75,0.57861918)
+   (4,0.59098756) (4.25,0.59461422) (4.5,0.58971049) (4.75,0.57676210)
+   (5,0.55650152) (5.25,0.52987332) (5.5,0.49799391) (5.75,0.46210741)
+   (6,0.42353894) (6.25,0.38364741) (6.5,0.34377901) (6.75,0.30522318)
+   (7,0.26917223) (7.25,0.23668596) (7.5,0.20866211) (7.75,0.18581338)
+   (8,0.16865167) (8.25,0.15747949) (8.5,0.15238876) (8.75,0.15326662)
+   (9,0.15980775) (9.25,0.17153256) (9.5,0.18781044) (9.75,0.20788694)
+   (10,0.23091398) (10.25,0.25598186) (10.5,0.28215199) (10.75,0.30848917)
+   (11,0.33409245) (11.25,0.35812345) (11.5,0.37983160) (11.75,0.39857519)
+   (12,0.41383811) (12.25,0.42524166) (12.5,0.43255126) (12.75,0.43567818)
+   (13,0.43467636) (13.25,0.42973457) (13.5,0.42116451) (13.75,0.40938533)
+   (14,0.39490515) (14.25,0.37830057) (14.5,0.36019460) (14.75,0.34123415)
+   (15,0.32206750) (15.25,0.30332285) (15.5,0.28558827) (15.75,0.26939397)
+   (16,0.25519712) (16.25,0.24336979) (16.5,0.23419020) (16.75,0.22783742)
+   (17,0.22438966) (17.25,0.22382584) (17.5,0.22603053) (17.75,0.23080166)
+   (18,0.23786094) (18.25,0.24686620) (18.5,0.25742545) (18.75,0.26911195)
+   (19,0.28147977) (19.25,0.29407940) (19.5,0.30647279) (19.75,0.31824734)
+   (20,0.32902850)
+};}
+\pgfplotsset{open trace/.style={StarkTeal,very thick,smooth,no marks},
+  undamped/.style={StarkBlue,densely dashed,thick,no marks},
+  tuned/.style={StarkGold,dash pattern=on 1pt off 2pt,line cap=round,thick,no marks}}
+\labcoverart{%
+  \begin{tikzpicture}
+    \begin{axis}[width=115mm,height=33mm,scale only axis,hide axis,
+      xmin=0,xmax=20,ymin=-0.03,ymax=0.8,clip=false]
+      \addplot[StarkPale,thick,domain=0:20,samples=181] {sin(18*sqrt(1.36)*x)^2/1.36};
+      \addplot[StarkGray!55,densely dotted,domain=0:20,samples=2]{1/3.48};
+      \openTrace
+      \fill[StarkTeal] (axis cs:4.229649,0.594643) circle[radius=2.1pt];
+    \end{axis}
+  \end{tikzpicture}%
+}
+\begin{document}
+\frontmatter
+\starktitlepage{含失谐与自发辐射的\\二能级系统拉比振荡}
+  {从 Lindblad 主方程到脉冲标定}{量子光学实验笔记}{理论推导与数值校验}
+\tableofcontents
+
+\vfill
+\noindent{\sffamily\bfseries\color{StarkTeal}本例的标定问题}\par
+\noindent 将一个共振时长为 $5\us$ 的 $\pi$ 脉冲施加在偏离共振 $60\khz$
+的跃迁上，能否只靠缩短脉冲恢复完全反转？
+对于下文选取的自发辐射速率，缩短到 $4.230\us$ 只能把激发概率从
+$55.65\%$ 提高到 $59.46\%$。若要进一步提高，优先校准激光频率。
+\par\medskip
+\noindent{\small\color{StarkGray}封面浅线和深线分别是相同失谐下无衰减与有衰减的计算曲线。
+圆点标出后者的首峰，虚线表示稳态。全部数据均为模型计算。}
+\mainmatter
+
+\chapter{从旋转坐标系到光学 Bloch 方程}\label{ch:motion}
+\section{驱动频率、失谐与初态}\label{sec:ham}
+取能量本征态为 $\ket{e}$ 和 $\ket{g}$，跃迁角频率为 $\omega_0$。
+激光以恒定的振幅和相位驱动跃迁，角频率为 $\omega_{\mathrm L}$。
+记 $\Delta=\omega_{\mathrm L}-\omega_0$，取实数 $\Omega>0$
+为共振拉比角频率。\snote{本约定下蓝失谐为正。若改用相反定义，含 $\Delta$ 的项要一起变号。}
+所有原子初始处于基态，$\rho(0)=\operator{g}{g}$。
+
+令 $\sigma_z=\operator{e}{e}-\operator{g}{g}$，
+$\spl=\operator{e}{g}$，$\smin=\spl^\dagger$，$\sigma_x=\spl+\smin$。
+实验室系中相互作用项为 $\hbar\Omega\cos(\omega_{\mathrm L}t)\sigma_x$。
+取 $U=\exp(-\ii\omega_{\mathrm L}t\sigma_z/2)$，将态变换为
+$U^\dagger\ket{\psi}$，略去以 $2\omega_{\mathrm L}$ 旋转的项，得
+\begin{equation}
+  H=U^\dagger H_{\mathrm{lab}}U-\ii\hbar U^\dagger\dot U
+  \ \simeq\ \frac{\hbar}{2}
+  \begin{pmatrix}-\Delta&\Omega\\ \Omega&\Delta\end{pmatrix}.
+  \label{eq:H}
+\end{equation}
+矩阵的基底顺序是 $(\ket e,\ket g)$。旋波近似要求
+$\Omega,\lvert\Delta\rvert\ll\omega_0$，且在观察时间内快振荡项引起的频移可忽略。
+
+\section{一次自发辐射如何改变密度矩阵}\label{sec:lindblad}
+只允许激发态以速率 $\Gamma$ 回到同一个基态。忽略额外纯退相干和其他能级，
+在马尔可夫近似下取跃迁算符 $L=\sqrt{\Gamma}\,\smin$。对所有辐射历史取平均，
+得到 Lindblad 主方程
+\begin{equation}
+ \focusbox{\dot\rho=-\frac{\ii}{\hbar}[H,\rho]
+       +\Gamma\left(\smin\rho\spl-\frac12\{\spl\smin,\rho\}\right)} .
+ \label{eq:lindblad}
+\end{equation}
+其中 $\{A,B\}=AB+BA$。直接展开耗散项得
+\begin{equation}
+ \mathcal D[\rho]=\Gamma\begin{pmatrix}
+    -\rho_{ee}&-\rho_{eg}/2\\ -\rho_{ge}/2&\rho_{ee}
+ \end{pmatrix}.
+ \label{eq:dissipator}
+\end{equation}
+$\tr\mathcal D[\rho]=0$，因此自发辐射使激发态布居减少时，基态布居等量增加。
+非对角元则以 $\Gamma/2$ 衰减。\snote{如果原子会落入暗态，必须增加跃迁通道；此处的两态总布居守恒将不再适用。}
+
+\par\medskip
+\noindent\tfocus{关光检验}\quad 若在 $t_0$ 关掉驱动，\starkeqref{eq:dissipator}立即给出
+\[
+  \pe(t)=\pe(t_0)\,\ee^{-\Gamma(t-t_0)},\qquad
+  |\rho_{eg}(t)|=|\rho_{eg}(t_0)|\,\ee^{-\Gamma(t-t_0)/2}.
+\]
+分别测布居寿命与相干时间，可检验模型是否遗漏纯退相干通道。
+\clearpage
+\section{由相干项求出可测的激发概率}\label{sec:bloch}
+令 $u=2\operatorname{Re}\rho_{eg}$、$v=-2\operatorname{Im}\rho_{eg}$、
+$w=\rho_{ee}-\rho_{gg}$，故 $\pe=\rho_{ee}=(1+w)/2$。
+把\starkeqref{eq:H}代入\starkeqref{eq:lindblad}，取对角元和非对角元，
+\begin{align}
+ \dot\rho_{ee}&=-\Gamma\rho_{ee} + \tfrac12\Omega v,
+      \label{eq:rhoee}\\
+ \dot\rho_{eg}&=(\ii\Delta-\Gamma/2)\rho_{eg}+\tfrac{\ii\Omega}{2}w .
+      \label{eq:rhoeg}
+\end{align}
+分离实部与虚部，并用 $\rho_{gg}=1-\rho_{ee}$ 消去基态布居，
+得到可直接积分的三个实方程
+\begin{equation}
+ \begin{aligned}
+   \dot u&=-\tfrac{\Gamma}{2}u+\Delta v,\\
+   \dot v&=-\Delta u-\tfrac{\Gamma}{2}v-\Omega w,\\
+   \dot w&=\Omega v-\Gamma(w+1).
+ \end{aligned}
+ \qquad
+ \begin{pmatrix}u\\v\\w\end{pmatrix}_{t=0}
+ =\begin{pmatrix}0\\0\\-1\end{pmatrix}.
+ \label{eq:bloch}
+\end{equation}
+初始斜率满足 $\dot v(0)=\Omega$、$\dot w(0)=0$，由此
+$\pe(t)=\Omega^2 t^2/4+\order(t^3)$。
+这个短时系数既能查出驱动项漏写的 $1/2$，也能检查相干量符号是否自洽。
+\snote{用角频率和同一时间单位计算。若误把 $\Omega/(2\pi)$ 当作 $\Omega$，短时系数会相差 $4\pi^2$。}
+
+\section{没有衰减时，振荡加快为何反而降低峰值}\label{sec:closed}
+令 $\Gamma=0$，定义 $\OmR=\sqrt{\Omega^2+\Delta^2}$。
+由 $H^2=(\hbar\OmR/2)^2 I$，将演化算符的奇次幂与偶次幂分别求和，
+\begin{equation}
+ \ee^{-\ii Ht/\hbar}=I\cos\frac{\OmR t}{2}
+             -\frac{2\ii H}{\hbar\OmR}\sin\frac{\OmR t}{2}.
+\end{equation}
+取 $\ket{g}$ 到 $\ket{e}$ 的跃迁振幅并求模方，
+\begin{equation}
+ \focusbox{\pe(t)=\frac{\Omega^2}{\OmR^2}
+             \sin^2\!\left(\frac{\OmR t}{2}\right)} .
+ \label{eq:closed}
+\end{equation}
+首峰时刻从 $\pi/\Omega$ 提前到 $\pi/\OmR$，同时峰值下降到
+$\Omega^2/\OmR^2$。在 Bloch 球上，失谐使旋转轴 $(\Omega,0,-\Delta)$
+偏离赤道平面，所以轨迹不再通过北极。改变脉宽只能改变终点在轨迹上的位置。
+\par\medskip
+\noindent\tfocus{可直接检验的关系}\quad
+若 $T$ 是失谐后的振荡周期，$T_0=2\pi/\Omega$，则无耗散模型预言
+$\pe^{\max}=(T/T_0)^2$。同一驱动下，周期测量因此约束了能达到的峰值。
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[x=16.5mm,y=16.5mm,font=\small]
+  \foreach \dx/\uu/\ww/\ax/\az in {0/0/1/1/0,4/.882353/.470588/.857493/-.514496}{
+    \begin{scope}[shift={(\dx,0)}]
+      \draw[StarkTeal!38] (0,0) circle[radius=1];
+      \draw[StarkPale] (-1,0)--(1,0) (0,-1)--(0,1);
+      \draw[StarkGray!65,dashed] ({-1.06*\ax},{-1.06*\az}) -- (0,0);
+      \draw[StarkBlue,->,thick] (0,0) -- ({1.24*\ax},{1.24*\az})
+        node[right] {$\bm n$};
+      \draw[StarkTeal,->,very thick,shorten >=2.4pt] (0,-1) -- (\uu,\ww);
+      \fill[StarkBlue] (0,-1) circle[radius=2pt] node[below] {$\ket g$};
+      \fill[StarkFocus] (\uu,\ww) circle[radius=2pt];
+    \end{scope}
+  }
+  \node[above,StarkFocus] at (0,1) {$\ket e$};
+  \node[above,StarkGray] at (4,1) {$\ket e$};
+  \node[left] at (-1.10,0) {$\Delta=0$};
+  \node[left] at (2.86,0) {$\Delta=0.6\Omega$};
+  \node[above right,StarkFocus] at (4.88,.47) {$w=0.471$};
+\end{tikzpicture}
+\caption{Bloch 球在 $u$、$w$ 平面内的投影。蓝色箭头为旋转轴 $\bm n$，
+青色箭头连接基态与首峰。右图中首峰布居为 $\pe\approx73.53\%$。}
+\label{fig:bloch}
+\end{figure}
+\chapter{区分失谐与自发辐射对拉比振荡首峰时刻和激发概率的影响}\label{ch:compare}
+\section{固定驱动下的三条时间曲线}\label{sec:trace}
+取 $\Omega/(2\pi)=100\khz$。先在共振条件下计算参考曲线，再把失谐
+$\Delta/(2\pi)$ 设为 $60\khz$，最后加入 $\Gamma/(2\pi)=20\khz$
+的自发辐射。激发态寿命为 $1/\Gamma=7.96\us$。\snote{这里用线宽 $\Gamma/(2\pi)$ 报告速率。代入时间方程的 $\Gamma$ 为 $0.12566\,\mu\mathrm{s}^{-1}$。}
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}
+ \begin{axis}[
+   width=.953\linewidth,height=68mm,xmin=0,xmax=20,ymin=0,ymax=1.04,
+   xtick={0,5,10,15,20},ytick={0,.25,.50,.75,1},
+   xlabel={脉冲时长 $t$（$\mu\mathrm{s}$）},ylabel={激发概率 $\pe$},
+   tick label style={font=\small},label style={font=\small},
+   tick align=outside,axis lines=left,axis line style={StarkGray},
+   ymajorgrids=true,grid style={StarkPale,thin},
+   legend style={at={(0.5,1.07)},anchor=south,draw=none,fill=none,font=\small,
+     /tikz/every even column/.append style={column sep=3mm}},
+   legend columns=3]
+   \addplot[tuned,domain=0:20,samples=181] {sin(18*x)^2};
+   \addlegendentry{共振，无衰减}
+   \addplot[undamped,domain=0:20,samples=181] {sin(18*sqrt(1.36)*x)^2/1.36};
+   \addlegendentry{失谐，无衰减}
+   \openTrace
+   \addlegendentry{失谐，有衰减}
+   \draw[StarkGray,dotted] (axis cs:5,0) -- (axis cs:5,1);
+   \fill[StarkFocus] (axis cs:5,.55650152) circle[radius=2pt];
+ \end{axis}
+\end{tikzpicture}
+\caption{基态出发的矩形脉冲响应。点线和虚线用\starkeqref{eq:closed}计算。
+实线用\starkeqref{eq:bloch}求解，圆点对应共振 $\pi$ 脉冲的时长。}
+\label{fig:pulse}
+\end{figure}
+
+\section{用首峰作标定}\label{sec:cal}
+共振且无耗散时，$\pi$ 脉冲长 $5\us$。只有失谐时，$\OmR/(2\pi)$
+为 $116.62\khz$，首峰提前至 $4.287\us$，最多激发 $73.53\%$。
+再加入辐射后，在首个振荡周期内求解 $\dot w(t)=0$，选取曲率为负的根，得到
+\begin{equation}
+ \focusbox{t_* = 4.230\us,\qquad \pe(t_*)=59.46\%} .
+ \label{eq:peak}
+\end{equation}
+沿用 $5\us$ 的脉宽时，实线给出 $55.65\%$。
+重新优化时长只改善约 $3.81$ 个百分点。下一步应检验重新调谐的收益。
+
+\clearpage
+\section{回到共振后，自发辐射留下多少损失}\label{sec:res}
+当 $\Delta=0$ 时，$u$ 与其余分量解耦。
+对\starkeqref{eq:bloch}的第三行再求一次导数，利用第二行消去 $v$，得到
+\begin{equation}
+  \ddot{\pe}+\tfrac{3\Gamma}{2}\dot{\pe}
+   +(\Omega^2+\tfrac{\Gamma^2}{2})\pe=\tfrac{\Omega^2}{2}.
+  \label{eq:osc}
+\end{equation}
+记 $a=3\Gamma/4$，$b=\sqrt{\Omega^2-\Gamma^2/16}$。
+当 $\Omega>\Gamma/4$ 时，齐次方程的特征根为 $-a\pm\ii b$。
+用 $\pe(0)=\dot{\pe}(0)=0$ 确定积分常数，得
+\begin{equation}
+ \pe(t)=\frac{\Omega^2}{2\Omega^2+\Gamma^2}
+  \left[1-\ee^{-at}\left(\cos bt+\frac{a}{b}\sin bt\right)\right].
+ \label{eq:res}
+\end{equation}
+导数正比于 $\ee^{-at}\sin bt$，故首峰在 $\pi/b$。
+按本例参数，重新调回共振后，$5.006\us$ 处的首峰达 $79.60\%$，
+比\starkeqref{eq:peak}高约 $20.14$ 个百分点。\snote{临界点 $b=0$ 时取 $\sin(bt)/b\to t$。更弱的驱动不再产生振荡峰。}
+
+\section{稳态谱宽和单次脉冲峰值能否互换}\label{sec:ss}
+设 $\Gamma>0$。在连续驱动下，
+令\starkeqref{eq:bloch}中三个导数为零，先由第一、三式得
+$u=2\Delta v/\Gamma$ 和 $w=\Omega v/\Gamma-1$。
+代回第二式，得到
+\begin{equation}
+  \focusbox{\pss(\Delta)=
+    \frac{\Omega^2}{\Gamma^2+2\Omega^2+4\Delta^2}}\snotemark .
+  \label{eq:ss}
+\end{equation}
+\snotetext{先取长时间极限需要 $\Gamma>0$。若一开始令 $\Gamma=0$，布居会持续振荡。}
+令 $\pss(\Delta_{1/2})=\pss(0)/2$，按普通频率报告的半高全宽为
+\begin{equation}
+  \delta\nu_{\mathrm{FWHM}}=\frac{2|\Delta_{1/2}|}{2\pi}
+  =\frac{\sqrt{\Gamma^2+2\Omega^2}}{2\pi}=142.83\khz .
+  \label{eq:width}
+\end{equation}
+在初始失谐下，$\pss=28.74\%$。它描述长时间持续驱动的极限。
+\starkfigref{fig:pulse}中实线在 $20\us$ 处仍为 $32.90\%$，
+此时尚未达到稳态。用短脉冲扫描得到的线宽还依赖脉冲时长和包络。
+
+\par\medskip
+\noindent\tfocus{实验判断}\quad 若调至共振后峰值仍显著低于本例预测，应分别检查
+驱动强度的空间分布、额外退相干与读出误差。仅凭一个较低的峰值，不能确定失谐的大小或符号。
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}
+ \begin{axis}[
+   width=.96\linewidth,height=52mm,xmin=-220,xmax=220,ymin=0,ymax=.54,
+   xlabel={失谐 $\Delta/(2\pi)$（kHz）},ylabel={稳态激发概率},
+   xtick={-200,-100,0,100,200},ytick={0,.25,.5},
+   axis lines=left,tick align=outside,tick label style={font=\small},
+   label style={font=\small},axis line style={StarkGray},
+   ymajorgrids=true,grid style={StarkPale,thin}]
+   \addplot[StarkTeal,very thick,domain=-220:220,samples=181] {10000/(20400+4*x^2)};
+   \draw[StarkGray,densely dotted]
+     (axis cs:-71.414,0) -- (axis cs:-71.414,.245098)
+     (axis cs:71.414,0) -- (axis cs:71.414,.245098);
+   \draw[<->,StarkBlue,thick] (axis cs:-71.414,.245098) -- (axis cs:71.414,.245098)
+     node[midway,below=2pt,font=\small] {$142.83\khz$};
+   \fill[StarkGold] (axis cs:60,.287356) circle[radius=2.3pt]
+     node[above right,font=\small] {$60\khz,\ 28.74\%$};
+ \end{axis}
+\end{tikzpicture}
+\caption{由\starkeqref{eq:ss}得到的功率展宽谱。箭头连接两个半高点，
+圆点表示与\starkfigref{fig:pulse}相同的失谐。}
+\label{fig:linewidth}
+\end{figure}
+
+\appendix
+\chapter{数值复算与误差检查}\label{app:check}
+\section{用增广矩阵消去常数项}\label{sec:matrix}
+时间以 $\mu\mathrm{s}$ 为单位，令
+$\bm x=(u,v,w,1)^{\mathsf T}$。对矩形脉冲，参数均为常数，
+因此\starkeqref{eq:bloch}可以写成
+\begin{equation}
+ \bm x(t)=\ee^{Bt}\bm x(0),\qquad
+ B=\begin{pmatrix}
+  -\Gamma/2&\Delta&0&0\\
+  -\Delta&-\Gamma/2&-\Omega&0\\
+  0&\Omega&-\Gamma&-\Gamma\\
+  0&0&0&0
+ \end{pmatrix}.
+ \label{eq:B}
+\end{equation}
+取 $\bm x(0)=(0,0,-1,1)^{\mathsf T}$，
+用矩阵指数算出第三分量，再换算为布居。
+\starkfigref{fig:pulse}的实线按 $0.25\us$ 采样，首峰另用连续时间求解。
+\snote{可用 SciPy 的 \texttt{expm} 求矩阵指数。数值表给出概率，换算成百分数时乘以 100。}
+
+\begin{table}[htbp]
+\centering
+\caption{三种条件的激发概率。后两列取相同的失谐。}
+\label{tab:compare}
+\small
+\renewcommand{\arraystretch}{1.13}
+\begin{tabular*}{.98\linewidth}{@{\extracolsep{\fill}}rrrr@{}}
+\toprule
+$t$（$\mu\mathrm{s}$） & 共振，无衰减 & 失谐，无衰减 & 失谐，有衰减\\
+\midrule
+ 0.0 & 0.00000 & 0.00000 & 0.00000\\
+ 2.5 & 0.50000 & 0.46254 & 0.39910\\
+ 5.0 & 1.00000 & 0.68631 & 0.55650\\
+ 7.5 & 0.50000 & 0.10827 & 0.20866\\
+10.0 & 0.00000 & 0.18287 & 0.23091\\
+15.0 & 1.00000 & 0.36930 & 0.32207\\
+20.0 & 0.00000 & 0.54956 & 0.32903\\
+\bottomrule
+\end{tabular*}
+\end{table}
+
+\section{解析极限与步长收敛}\label{sec:error}
+用\starkeqref{eq:lindblad}直接演化密度矩阵，独立检查\starkeqref{eq:B}。
+在 $0$ 至 $20\us$ 的 $81$ 个采样点上，
+两条路径的激发概率之差均小于 $10^{-12}$。
+分别令 $\Gamma=0$ 和 $\Delta=0$，
+数值解也与\starkeqref{eq:closed}和\starkeqref{eq:res}一致。
+
+再用经典四阶 Runge--Kutta 法求解失谐且有衰减的情形。
+取步长 $0.2$、$0.1$、$0.05\us$，各自网格上相对矩阵指数解的最大绝对误差
+依次为 $4.57\times10^{-6}$、$2.83\times10^{-7}$ 和 $1.76\times10^{-8}$。
+步长减半后误差约缩小 $16$ 倍，符合四阶收敛。
+\end{document}

@@ -1,0 +1,193 @@
+% XeLaTeX. Adapted from the Stark Physics Notes v21 palette and authoring commands.
+% Long: \documentclass[11pt,oneside,openany]{book} \usepackage{labtwin}
+% Short: \documentclass[11pt]{article} \usepackage[short]{labtwin}
+% Run XeLaTeX until page references and the table of contents settle.
+\NeedsTeXFormat{LaTeX2e}
+\ProvidesPackage{labtwin}[2026/12/19 Bilingual laboratory notes]
+\RequirePackage{iftex}
+\RequireXeTeX
+\newif\iflab@short
+\newif\iflab@fandol
+\DeclareOption{short}{\lab@shorttrue}
+\DeclareOption{fandol}{\lab@fandoltrue}
+\ProcessOptions\relax
+\@ifundefined{chapter}{\lab@shorttrue}{}
+\RequirePackage[a4paper,inner=22mm,outer=43mm,top=26mm,bottom=26mm,
+  marginparwidth=27mm,marginparsep=5mm,headheight=24pt,headsep=8mm]{geometry}
+\RequirePackage{amsmath,mathtools,amssymb,bm}
+\RequirePackage{lmodern}
+\RequirePackage{fontspec}
+\RequirePackage{xeCJK}
+\RequirePackage{xcolor,graphicx,booktabs}
+\RequirePackage{titlesec,titletoc,fancyhdr,needspace,marginfix}
+\RequirePackage{hyperref,bookmark}
+
+% Prefer static CJK families with real regular and bold faces. The Fandol files
+% come with TeX Live's Chinese collection and keep the template portable.
+\newcommand{\lab@serif}{\setCJKmainfont[BoldFont=FandolSong-Bold.otf,ItalicFont=FandolKai-Regular.otf]{FandolSong-Regular.otf}}
+\newcommand{\lab@sans}{\setCJKsansfont[BoldFont=FandolHei-Bold.otf]{FandolHei-Regular.otf}}
+\iflab@fandol
+  \lab@serif\lab@sans
+\else
+  \IfFontExistsTF{Source Han Serif SC}{\setCJKmainfont{Source Han Serif SC}}{%
+    \IfFontExistsTF{Noto Serif CJK SC}{\setCJKmainfont{Noto Serif CJK SC}}{\lab@serif}}
+  \IfFontExistsTF{Source Han Sans SC}{\setCJKsansfont{Source Han Sans SC}}{%
+    \IfFontExistsTF{Noto Sans CJK SC}{\setCJKsansfont{Noto Sans CJK SC}}{\lab@sans}}
+\fi
+\setCJKmonofont{FandolFang-Regular.otf}
+\xeCJKsetup{PunctStyle=quanjiao}
+\definecolor{StarkTeal}{HTML}{1F7A7A}
+\definecolor{StarkFocus}{HTML}{145F5F}
+\definecolor{StarkBlue}{HTML}{385A8A}
+\definecolor{StarkGray}{HTML}{52616C}
+\definecolor{StarkPale}{HTML}{D2E3E3}
+\definecolor{StarkTint}{HTML}{E0F0EF}
+\definecolor{StarkGold}{HTML}{B67D24}
+\hypersetup{unicode=true,colorlinks=true,linkcolor=StarkBlue,citecolor=StarkTeal,
+  urlcolor=StarkTeal,pdfborder={0 0 0},bookmarksnumbered=true,bookmarksopen=true,
+  bookmarksopenlevel=1,pdfdisplaydoctitle=true,linktoc=all}
+\renewcommand{\contentsname}{目录}
+\renewcommand{\figurename}{图}
+\renewcommand{\tablename}{表}
+\renewcommand{\appendixname}{附录}
+\@ifundefined{chapter}{}{\renewcommand{\chaptername}{章}}
+\@ifundefined{bibname}{}{\renewcommand{\bibname}{参考文献}}
+\@ifundefined{refname}{}{\renewcommand{\refname}{参考文献}}
+\setcounter{secnumdepth}{2}
+\setcounter{tocdepth}{2}
+\setlength{\parindent}{2em}
+\setlength{\parskip}{0.31em plus 0.1em minus 0.1em}
+\setlength{\emergencystretch}{2.2em}
+\setlength{\marginparpush}{12pt}
+\linespread{1.23}
+\raggedbottom
+\clubpenalty=8000
+\widowpenalty=8000
+\displaywidowpenalty=6000
+\AtBeginDocument{%
+  \setlength{\abovedisplayskip}{0.65em plus 0.2em minus 0.1em}%
+  \setlength{\belowdisplayskip}{0.65em plus 0.2em minus 0.1em}%
+  \setlength{\abovedisplayshortskip}{0.38em plus 0.2em minus 0.1em}%
+  \setlength{\belowdisplayshortskip}{0.48em plus 0.2em minus 0.1em}%
+}
+
+% A short, stable running title prevents long section names hitting page numbers.
+\newcommand{\lab@running}{}
+\newcommand{\labrunning}[1]{\gdef\lab@running{#1}}
+\newcommand{\lab@head}{%
+  \fancyhf{}%
+  \fancyhead[L]{\small\sffamily\color{StarkGray}\lab@running}%
+  \fancyhead[R]{\small\sffamily\bfseries\color{StarkTeal}\thepage}%
+  \renewcommand{\headrulewidth}{0.45pt}%
+  \renewcommand{\headrule}{\hbox to\headwidth{\color{StarkTeal}\leaders\hrule height\headrulewidth\hfill}}}
+\pagestyle{fancy}
+\lab@head
+\fancypagestyle{plain}{\lab@head}
+\@ifundefined{chapter}{}{%
+  \titleformat{\chapter}[display]
+    {\normalfont\centering}
+    {\fontsize{36}{39}\selectfont\sffamily\bfseries\color{StarkPale}\thechapter}
+    {0.15em}{\fontsize{22}{28}\selectfont\sffamily\bfseries}
+  \titlespacing*{\chapter}{0pt}{0pt}{6mm}
+  \titleformat{name=\chapter,numberless}[block]
+    {\normalfont\centering\fontsize{22}{28}\selectfont\sffamily\bfseries}
+    {}{0pt}{}
+  \titlespacing*{name=\chapter,numberless}{0pt}{4mm}{6mm}}
+\titleformat{\section}[hang]
+  {\normalfont\Large\sffamily\bfseries}
+  {\color{StarkTeal}\thesection}{0.7em}{}
+\titlespacing*{\section}{0pt}{2.1ex plus 0.6ex minus 0.2ex}{0.95ex}
+\titleformat{\subsection}[hang]
+  {\normalfont\large\sffamily\bfseries}
+  {\color{StarkBlue}\thesubsection}{0.7em}{}
+\titlespacing*{\subsection}{0pt}{1.7ex plus 0.4ex minus 0.2ex}{0.7ex}
+
+% Absolute indents keep the number gutter independent of the label font.
+% The number box is inside the text block. Continuation lines align to the title.
+\contentsmargin{10mm}
+\newcommand{\lab@leaders}{\color{StarkGray}\titlerule*[0.77pc]{.}\contentspage}
+\iflab@short
+  \titlecontents{section}[13mm]{\addvspace{0.7em}\sffamily\bfseries}
+    {\contentslabel[\color{StarkTeal}\thecontentslabel]{13mm}}{}{\lab@leaders}
+  \titlecontents{subsection}[29mm]{\small}
+    {\contentslabel{16mm}}{}{\lab@leaders}
+\else
+  \titlecontents{chapter}[13mm]{\addvspace{0.95em}\large\sffamily\bfseries\color{StarkBlue}}
+    {\contentslabel[\color{StarkTeal}\thecontentslabel]{13mm}}{\hspace*{-13mm}}{\lab@leaders}
+  \titlecontents{section}[28mm]{\addvspace{0.24em}\normalsize}
+    {\contentslabel{15mm}}{}{\lab@leaders}
+  \titlecontents{subsection}[48mm]{\small}
+    {\contentslabel{20mm}}{}{\lab@leaders}
+\fi
+
+% Four arguments match v21. The optional cover illustration stays in the source.
+\newcommand{\lab@art}{}
+\newcommand{\labcoverart}[1]{\gdef\lab@art{#1}}
+\newcommand{\starktitlepage}[4]{%
+  \iflab@short
+    \par\begingroup\centering
+    {\LARGE\bfseries\sffamily #1\par}
+    {\large\color{StarkFocus}#2\par}
+    {\small\sffamily\color{StarkGray}#3\quad #4\par}
+    \endgroup\medskip
+  \else
+    \hypersetup{pageanchor=false}%
+    \begin{titlepage}
+      \thispagestyle{empty}
+      % Compensate for the outer margin on a single-sided title page.
+      \noindent\makebox[\linewidth][l]{\begin{minipage}[t][.965\textheight][t]{\dimexpr\linewidth+\marginparsep+\marginparwidth-11mm\relax}
+        \centering
+        \vspace*{.19\textheight}
+        {\fontsize{28}{36}\selectfont\bfseries\sffamily #1\par}
+        \vspace{4mm}
+        {\color{StarkTeal}\rule{.63\linewidth}{0.6pt}\par}
+        \vspace{1.5mm}
+        {\Large #2\par}
+        {\color{StarkTeal}\rule{.63\linewidth}{0.6pt}\par}
+        \vfill
+        \lab@art\par
+        \vfill
+        {\large\sffamily\color{StarkFocus}#3\par}
+        {\normalsize\color{StarkGray}#4\par}
+      \end{minipage}}\par
+    \end{titlepage}
+    \hypersetup{pageanchor=true}%
+  \fi
+}
+
+% In a display, use \snotemark followed by \snotetext after the display.
+% A margin marker must never replace the active equation's reference target.
+\newcounter{starksidenote}
+\newcommand{\starknotebox}[1]{\fontsize{9}{11.5}\selectfont\color{StarkGray}\raggedright
+  \setlength{\parskip}{0.12em}\setlength{\emergencystretch}{2em}\hspace{0pt}#1}
+\newcommand{\starksidepar}[1]{\marginpar{\vspace{0pt}\starknotebox{#1}\par}}
+\newcommand{\sidemark}[1]{\ifmmode{}^{\text{\color{StarkTeal}\scriptsize\sffamily #1}}%
+  \else\textsuperscript{\color{StarkTeal}\footnotesize\sffamily #1}\fi}
+\newcommand{\snotemark}{\ifmeasuring@\else\stepcounter{starksidenote}\fi\sidemark{S\thestarksidenote}}
+\newcommand{\snotetextmanual}[2]{\starksidepar{\sffamily\textcolor{StarkTeal}{\bfseries #1}\enspace #2}}
+\newcommand{\snotetext}[1]{\snotetextmanual{S\thestarksidenote}{#1}}
+\newcommand{\snotemarkmanual}[1]{\sidemark{#1}}
+\newcommand{\snotemanual}[2]{\sidemark{#1}\snotetextmanual{#1}{#2}}
+\newcommand{\snote}[1]{\snotemark\snotetext{#1}}
+\newcommand{\markedmargin}[2]{\snotemanual{#1}{#2}}
+\newcommand{\markedsubmargin}[2]{\snotemanual{#1}{#2}}
+\newcommand{\starksidenote}[1]{\snote{#1}}
+
+\newcommand{\tfocus}[1]{\textcolor{StarkFocus}{\bfseries #1}}
+\newcommand{\starkfocusbox}[1]{\begingroup\setlength{\fboxsep}{4pt}%
+  \colorbox{StarkTint}{$\displaystyle\color{StarkFocus}\vphantom{\dfrac{1}{1}}#1$}\endgroup}
+\providecommand{\focusbox}[1]{\starkfocusbox{#1}}
+\newcommand{\starkeqref}[1]{\hyperref[#1]{式~\textup{(\ref*{#1})}}}
+\newcommand{\starksecref}[1]{\hyperref[#1]{第~\ref*{#1}~节}}
+\newcommand{\starkfigref}[1]{\hyperref[#1]{图~\ref*{#1}}}
+\newcommand{\starktabref}[1]{\hyperref[#1]{表~\ref*{#1}}}
+\providecommand{\diff}{\mathop{}\!\mathrm{d}}
+\providecommand{\ii}{\mathrm{i}}
+\providecommand{\ee}{\mathrm{e}}
+\providecommand{\order}{\mathcal{O}}
+\providecommand{\bra}[1]{\left\langle #1\right|}
+\providecommand{\ket}[1]{\left|#1\right\rangle}
+\providecommand{\state}[3]{\left\langle #1\middle|#2\middle|#3\right\rangle}
+\providecommand{\reducedstate}[3]{\left\langle #1\middle\Vert#2\middle\Vert#3\right\rangle}
+\providecommand{\operator}[2]{\left|#1\middle\rangle\middle\langle#2\right|}
+\endinput
