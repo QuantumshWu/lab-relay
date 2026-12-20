@@ -1,6 +1,8 @@
 # LabTwin 1.3.0
 
-**给同学只发 `LabTwin.exe`。** 首次部署自动从 GitHub 容器仓库下载一个约 1.8 GB 的预构建镜像，含 Hermes、飞书、Python 科学计算、XeLaTeX、中文字体和物理报告模板。同机多个机器人复用，首次生成 PDF 也无需另装软件。
+**[下载 LabTwin.exe · Windows x64](https://github.com/QuantumshWu/lab-relay/releases/latest/download/LabTwin.exe)**　[快速入门](docs/start.md) · [版本与校验值](VERIFICATION.md)
+
+只需把 EXE 发给同学。首次部署自动从 GitHub 容器仓库下载一个约 1.8 GB 的预构建镜像，含 Hermes、飞书、Python 科学计算、XeLaTeX、中文字体和物理报告模板。同机多个机器人复用，首次生成 PDF 也无需另装软件。请将个人 `Knowledge` 目录留在自己电脑上。
 
 用一个 Windows 窗口配置本机 Codex 或 Claude Code，整理个人研究方法，部署有独立飞书身份的 Hermes 机器人。每位成员拥有独立的应用、知识、会话与容器工作卷。
 
