@@ -1,39 +1,85 @@
 """Hermes plugin. The gateway can submit a command, but never executes one here."""
+import asyncio
 import json
 import os
+import re
+from pathlib import Path
 import socket
 
 
 def run(args, **kwargs):
+    from . import delivery, feishu_actions
+    try:
+        ctx=kwargs.get("ctx")
+        if ctx is None:ctx=feishu_actions.identity()
+        task=args.get("task")
+        scope=feishu_actions.workspace_id(ctx,task)
+    except Exception:
+        return json.dumps({"error":"Missing authorized Feishu session."})
+    staging=not kwargs.get("background") and delivery.find(ctx) is not None
+    if staging:delivery.stage(ctx,"正在执行计算并生成结果…")
     timeout = args.get("timeout") or 180
     seconds = min(3600, max(1, timeout)) if isinstance(timeout, int) else 180
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
-            client.settimeout(seconds+25)
+            client.settimeout(seconds+85)
             client.connect("/run/lab-work/command.sock")
-            request = {"command":args["command"], "timeout":seconds}
+            request = {"command":args["command"],"timeout":seconds,"scope":scope,
+                       "collect":True}
             client.sendall((json.dumps(request,ensure_ascii=False)+"\n").encode("utf8"))
             with client.makefile("rb") as stream:
                 result = json.loads(stream.readline(600000))
+            if staging and result.get("artifacts"):
+                result["delivery"]=delivery.attach(ctx,result["artifacts"],
+                    lambda path:feishu_actions.work_file(path,ctx=ctx,task=task))
             return json.dumps(result, ensure_ascii=False)
     except Exception:
         return json.dumps({"error":"LabRelay work container unavailable. Check its service."})
+
+
+async def async_admitted(**kwargs):
+    # Hermes invokes sync hooks inline. Never wait on bash, SDK I/O or a
+    # work-service slot on the gateway event loop.
+    return await asyncio.to_thread(on_admitted,**kwargs)
 
 
 def on_admitted(platform="", text="", source=None, **kwargs):
     # Only the real Feishu text after Hermes' admission gate. A later LLM
     # request can also include onboarding notes, memory and quoted history;
     # never send that expanded content to a shell as a literal user command.
-    if platform != "feishu" or not isinstance(text, str) or not text.startswith(("!run ", "!run\n", "!run\r\n")):
+    if platform!="feishu" or not isinstance(text,str) or not isinstance(source,dict):return None
+    source=dict(source)
+    if kwargs.get("message_id"):source["message_id"]=kwargs["message_id"]
+    if text.strip() in ("飞书自检","!feishu"):
+        from .feishu_actions import scopes,authorized,Problem
+        if not authorized(source):return {"action":"handled"}
+        try:
+            audit=scopes()
+            msg="已核对 "+str(audit["verified"])+" 项应用权限。"
+            if audit["missing"]:msg+="以下权限未确认开通，请在飞书后台核对并发布。\n"+"\n".join(audit["missing"])
+        except Problem as problem:msg=str(problem)
+        except Exception:msg="飞书权限查询暂不可用。"
+        return {"action":"handled","reply":msg}
+    if re.fullmatch(r"(确认|取消)\s+[a-f0-9]{8}",text.strip()):
+        from .feishu_actions import confirm
+        return {"action":"handled","reply":confirm(text,source)}
+    if re.match(r"^!(?:bg|jobs|job|get|share)(?:\s|$)",text):
+        from .feishu_actions import workspace_command
+        return {"action":"handled","reply":workspace_command(text,source)}
+    if not text.startswith(("!run ", "!run\n", "!run\r\n")):
         return None
-    allowed = {s.strip() for s in os.getenv("FEISHU_ALLOWED_USERS","").split(",") if s.strip().startswith("ou_")}
-    if not isinstance(source,dict) or source.get("user_id") not in allowed or source.get("is_bot"):
+    if __package__:
+        from .feishu_actions import authorized
+        permitted=authorized(source)
+    else:
+        permitted=not source.get("is_bot") and source.get("user_id") in os.getenv("FEISHU_ALLOWED_USERS","").split(",")
+    if not permitted:
         return {"action":"handled"}
     command = text[5:].strip()
     if not command:
         return {"action":"handled","reply":"在 !run 后面输入要执行的 Bash 命令。"}
     try:
-        result = json.loads(run({"command":command,"timeout":180}))
+        result = json.loads(run({"command":command,"timeout":180},direct=True,ctx=source))
         output = result.get("error") or result.get("output") or "（无输出）"
         if result.get("timed_out"):
             output = "执行超时\n" + output
@@ -47,16 +93,49 @@ def on_admitted(platform="", text="", source=None, **kwargs):
     return {"action":"handled","reply":reply}
 
 
+LIBRARY = Path("/opt/data/labrelay")
+
+
+def reference(args, **kwargs):
+    """Look up an opaque ID from this instance's active Hermes catalog only."""
+    try:
+        key = args["id"]
+        if not re.fullmatch(r"v[0-9]+-[0-9]+", key):
+            raise ValueError
+        relative = json.loads((LIBRARY / "index.json").read_text("utf8"))[key]
+        if not re.fullmatch(r"(skills/[0-9a-f]{64}/SKILL|memories/[0-9a-f]{64}/MEMORY)\.md", relative):
+            raise ValueError
+        path = (LIBRARY / relative).resolve(strict=True)
+        if not path.is_relative_to(LIBRARY) or path.stat().st_size > 256000:
+            raise ValueError
+        return json.dumps({"id":key,"body":path.read_text("utf8")},ensure_ascii=False)
+    except (KeyError, TypeError, OSError, ValueError):
+        return json.dumps({"error":"Entry unavailable. Use the current Hermes catalog."})
+
+
 def register(ctx):
+    from . import feishu_actions as office
+    from . import research
+    research.register(ctx)
     if os.getenv("LABRELAY_GATEWAY") == "1":
         from .feishu_link import install
         install()
-    ctx.register_hook("post_gateway_admission", on_admitted)
+    ctx.register_hook("post_gateway_admission", async_admitted)
+    ctx.register_tool(name="lab_feishu",toolset="lab_shell",
+        schema={"name":"lab_feishu","description":office.SPEC,"parameters":{
+            "type":"object","properties":{"request":{"type":"string","description":"Single JSON object with op and arguments."}},
+            "required":["request"]}},handler=office.tool,check_fn=lambda:True,default_platforms=("feishu",))
     schema = {"name":"lab_shell",
-              "description":"Execute a complete Bash program inside this robot's Linux work container. Working directory /workspace persists. Supports Python, scripts, arbitrary installed commands and files. Return stdout, stderr and exit status. The Linux work container has no Windows host or gateway credentials.",
+              "description":"Execute Bash in a persistent, private Feishu conversation directory. Use relative paths or $LABTWIN_WORKSPACE. Save plots and deliverables directly under $LABTWIN_OUTPUT_DIR. Use background for lengthy scripts. Optional task selects that conversation's separate job workspace. No Windows host or gateway credentials.",
               "parameters":{"type":"object","properties":{
                   "command":{"type":"string","description":"Complete Bash program."},
+                  "task":{"type":"string","description":"Optional workspace ID returned by a previous task in this same session."},
                   "timeout":{"type":"integer","minimum":1,"maximum":3600,"description":"Seconds. Default 180."}
               },"required":["command"]}}
     ctx.register_tool(name="lab_shell",toolset="lab_shell",schema=schema,handler=run,
                       check_fn=lambda: True,default_platforms=("feishu",))
+
+    ctx.register_tool(name="lab_reference",toolset="lab_shell",
+                      schema={"name":"lab_reference","description":"Read one approved Hermes skill or memory by ID from the SOUL catalog.",
+                              "parameters":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}},
+                      handler=reference,check_fn=lambda: True,default_platforms=("feishu",))

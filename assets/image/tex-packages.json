@@ -1,0 +1,234 @@
+{
+  "pool/main/a/apache-pom/libapache-pom-java_33-2_all.deb": {
+    "sha256": "e9100810f0e4ee1cac1e8661c4fece6efabbb44ac7aeaee94438e1ac4538987e",
+    "size": 5852
+  },
+  "pool/main/a/auctex/preview-latex-style_13.2-1.1_all.deb": {
+    "sha256": "66191568c07fb4760c4fd936752c40768fa300aa1df47655523539c965cf8cab",
+    "size": 349564
+  },
+  "pool/main/c/commons-parent/libcommons-parent-java_56-1_all.deb": {
+    "sha256": "0dcdc9207d1129e52e36ef18a0ab015b1b5138c19885c6a59dcc8a9fb590b683",
+    "size": 10816
+  },
+  "pool/main/f/fonts-arphic-bkai00mp/fonts-arphic-bkai00mp_2.10-21_all.deb": {
+    "sha256": "9f690d1a8716efcec2cea968f18a053e3f081d23eee0864e85c1d8922497c05a",
+    "size": 4954376
+  },
+  "pool/main/f/fonts-arphic-bsmi00lp/fonts-arphic-bsmi00lp_2.10-18_all.deb": {
+    "sha256": "b65868025063cb0457fa21bdc45f2a4d742be67d073f585d4c8300d1d37711ca",
+    "size": 3832504
+  },
+  "pool/main/f/fonts-arphic-gbsn00lp/fonts-arphic-gbsn00lp_2.11-16_all.deb": {
+    "sha256": "f3d0e32e0c938796f983cf4a9735c31c680c66fcdc3a6107098d5605b51d744b",
+    "size": 1725032
+  },
+  "pool/main/f/fonts-arphic-gkai00mp/fonts-arphic-gkai00mp_2.11-16_all.deb": {
+    "sha256": "7c5452a4f5ce4eb351ceb25ee9ae359c8b094c2fd68955b9c93bd34c315bebf1",
+    "size": 2292620
+  },
+  "pool/main/f/fonts-gfs-baskerville/fonts-gfs-baskerville_1.1-6_all.deb": {
+    "sha256": "81d6c2748c1da201dfe57d8d123a2f6042d0bb64c2e882dbebadce205f55a102",
+    "size": 43684
+  },
+  "pool/main/f/fonts-gfs-porson/fonts-gfs-porson_1.1-7_all.deb": {
+    "sha256": "5421bc4e09a991cca083aa75e08a4b40475dad383cbf8c439829f6205cdba630",
+    "size": 33816
+  },
+  "pool/main/f/fonts-noto-cjk/fonts-noto-cjk_20240730+repack1-1_all.deb": {
+    "sha256": "f5dc28a754e17327d99f0a612134d92c8dd6187314ae967cb77f25df60860139",
+    "size": 56674044
+  },
+  "pool/main/i/icu/libicu76_76.1-4_amd64.deb": {
+    "sha256": "c1bf762996de9ecba9b9d871e4928a8090f023a3e9e7fa3240b3d90f892a01dc",
+    "size": 9722072
+  },
+  "pool/main/l/lmodern/fonts-lmodern_2.005-1_all.deb": {
+    "sha256": "027cd4ddc91b9254bd7fd9b9ce55d58c095319f691d4d7cbd09d2e4a99c58398",
+    "size": 4540004
+  },
+  "pool/main/l/lmodern/lmodern_2.005-1_all.deb": {
+    "sha256": "a87ada29e88cc85d0b51fa20c7c02101538caec81fcf3ef43aaeee54557795dd",
+    "size": 9480156
+  },
+  "pool/main/libc/libcommons-logging-java/libcommons-logging-java_1.3.0-2_all.deb": {
+    "sha256": "96cc77f66fce47bab9f804e639dffb152ac5815843167633cfa0b8ea1301aae1",
+    "size": 68552
+  },
+  "pool/main/libf/libfontenc/libfontenc1_1.1.8-1+b2_amd64.deb": {
+    "sha256": "49f7330e1bbe3f48946fee5c07870df660374f9f77b378840d6edf1a3b3444cd",
+    "size": 23328
+  },
+  "pool/main/libi/libice/libice6_1.1.1-1_amd64.deb": {
+    "sha256": "38185997162793b5dfb768644badc57852879784a2f9d83c6c4e47efa5e36698",
+    "size": 65376
+  },
+  "pool/main/libp/libpaper/libpaper-utils_2.2.5-0.3+b2_amd64.deb": {
+    "sha256": "b592f22ad722b5fccc98e2cf6b207997a5f561cd1e6c163c28b346b1d0602606",
+    "size": 16476
+  },
+  "pool/main/libp/libpaper/libpaper2_2.2.5-0.3+b2_amd64.deb": {
+    "sha256": "59a0dfce63ebc91dad24a5237d7f8c22b93d990b00c7fdc2f4edc9fa4ebb07e1",
+    "size": 16652
+  },
+  "pool/main/libp/libpdfbox-java/libfontbox-java_1.8.16-5_all.deb": {
+    "sha256": "ab0ba39289f779cd4d3fcdfbe590610c02b54ac4460c6defb9ce71624e66fe6a",
+    "size": 210948
+  },
+  "pool/main/libp/libpdfbox-java/libpdfbox-java_1.8.16-5_all.deb": {
+    "sha256": "ad250982a9255870339ae356b8803523421850e380d664bbe8b91ee0366ecf29",
+    "size": 5526720
+  },
+  "pool/main/libs/libsm/libsm6_1.2.6-1_amd64.deb": {
+    "sha256": "03038b3002e6f44322554e335d60d8ff87acfcf2e21c904b6866610a9913ee00",
+    "size": 37264
+  },
+  "pool/main/libt/libtext-charwidth-perl/libtext-charwidth-perl_0.04-11+b4_amd64.deb": {
+    "sha256": "3a1d44df306e0252e8a16df07eba457bc9f2ef736ee890a1c35ffdfd548eafa0",
+    "size": 9476
+  },
+  "pool/main/libt/libtext-wrapi18n-perl/libtext-wrapi18n-perl_0.06-10_all.deb": {
+    "sha256": "17f98c7c09af8ac3bdbfd5a5dad32f3f51c71b02cdfc411366f49092a395de85",
+    "size": 8808
+  },
+  "pool/main/libx/libxaw/libxaw7_1.0.16-1_amd64.deb": {
+    "sha256": "e79f3ab51ecbbfd3414a0568a8947ac59a29c30d631e6c7b6e07ea46e688c047",
+    "size": 211848
+  },
+  "pool/main/libx/libxmu/libxmu6_1.1.3-3+b4_amd64.deb": {
+    "sha256": "cfdf1dee8f9abd87f503222fc8b04a30ce820fb1255247b7c3a28ff9c244431a",
+    "size": 58972
+  },
+  "pool/main/libx/libxpm/libxpm4_3.5.17-1+deb13u1_amd64.deb": {
+    "sha256": "d2f8933b552e7a282bbc32bc7545628195c4a3692a20ad0e232cc5fee9130790",
+    "size": 55912
+  },
+  "pool/main/libx/libxt/libxt6t64_1.2.1-1.2+b2_amd64.deb": {
+    "sha256": "a1f4557c03113681ee24863495adc244cecec95fe3ab7256ce76e87320157300",
+    "size": 188232
+  },
+  "pool/main/m/mpfi/libmpfi0_1.5.4+ds-4_amd64.deb": {
+    "sha256": "53937c2bfad6fff237d18ec11f872d90140bc6b1552af0d4651576c61754d378",
+    "size": 35456
+  },
+  "pool/main/p/poppler-data/poppler-data_0.4.12-1_all.deb": {
+    "sha256": "7951512a24fc4ea05c246a0f9891dd1ec9844a886de6550ebd8c50e57db5441d",
+    "size": 1601364
+  },
+  "pool/main/p/potrace/libpotrace0_1.16-2+b2_amd64.deb": {
+    "sha256": "f94d5ad7f408fdc7fe25d56a52150ecf01169e0892d4242293ba99e8cb6c2dc5",
+    "size": 25560
+  },
+  "pool/main/s/sensible-utils/sensible-utils_0.0.25_all.deb": {
+    "sha256": "873a9b73c3478cc3148cdbf5cc2084949a0a8e4fa16131d1cbc895d2f1f3470e",
+    "size": 24992
+  },
+  "pool/main/t/t1utils/t1utils_1.41-4_amd64.deb": {
+    "sha256": "432b272dab8777fe4cafcd12384bdc209bf266013d9e35cd47d5033cefbcc31c",
+    "size": 62116
+  },
+  "pool/main/t/teckit/libteckit0_2.5.12+ds1-1+b1_amd64.deb": {
+    "sha256": "375223ce6f06f273d4411dc84fb1e3c378e5074d06b82372df7965586f706367",
+    "size": 341408
+  },
+  "pool/main/t/teckit/teckit_2.5.12+ds1-1+b1_amd64.deb": {
+    "sha256": "e7d9fd9ea2410211359ee0ffe5842c196afb787cc49ed414773dc5a9d766cf9c",
+    "size": 714180
+  },
+  "pool/main/t/tex-common/tex-common_6.19_all.deb": {
+    "sha256": "1c48879c28dbf1e8b92bf6a5baae07b691ef617f5368d54b200878941bde51a2",
+    "size": 29432
+  },
+  "pool/main/t/texlive-base/texlive-base_2024.20250309-1_all.deb": {
+    "sha256": "358b85d97da96193f217613bbf49909114e6dec5b0a728b5c81fdcfd9f8dad62",
+    "size": 23054552
+  },
+  "pool/main/t/texlive-base/texlive-fonts-recommended_2024.20250309-1_all.deb": {
+    "sha256": "f96805afa6f936b18c24fcaaf9de63b4b02f43de71b9195647ba01c11336b601",
+    "size": 4989440
+  },
+  "pool/main/t/texlive-base/texlive-latex-base_2024.20250309-1_all.deb": {
+    "sha256": "bd7a20049753ad6090aa0cf5b52d2b1f90b2bbd6aaff70db9b037c4ff93ae27d",
+    "size": 1293776
+  },
+  "pool/main/t/texlive-base/texlive-latex-recommended_2024.20250309-1_all.deb": {
+    "sha256": "6eb7e1f3cfbe4993817757bc68132a4d7171bdd500084eea9b4d0040c7477d96",
+    "size": 8745148
+  },
+  "pool/main/t/texlive-base/texlive-pictures_2024.20250309-1_all.deb": {
+    "sha256": "e687c9456cf9c7e5133f4599d570409143bcf7b01f8a7a4f4f464bee4acacebb",
+    "size": 17033180
+  },
+  "pool/main/t/texlive-base/texlive-xetex_2024.20250309-1_all.deb": {
+    "sha256": "7a51d3e9f389e98d246e0ad49c181621751a3a1cdd858ca4324e6a57d8e54e10",
+    "size": 11309528
+  },
+  "pool/main/t/texlive-bin/libkpathsea6_2024.20240313.70630+ds-6_amd64.deb": {
+    "sha256": "b94ee0f3669cce866843372ca9920648641d34836058cd51639d2318aeead26b",
+    "size": 157012
+  },
+  "pool/main/t/texlive-bin/libptexenc1_2024.20240313.70630+ds-6_amd64.deb": {
+    "sha256": "1f9514cc31b9469e1daffbb3d597890e900d977059568bf61e08b57d39f899e5",
+    "size": 49260
+  },
+  "pool/main/t/texlive-bin/libsynctex2_2024.20240313.70630+ds-6_amd64.deb": {
+    "sha256": "90e0340c997027dd4c3ec7cbe4f67155e1bd97316d3e1d1e9a5909fa5e3e641b",
+    "size": 62868
+  },
+  "pool/main/t/texlive-bin/libtexlua53-5_2024.20240313.70630+ds-6_amd64.deb": {
+    "sha256": "b7c220fe1d7661bc1a36d09993486b9facc157041aee3e7ade67b67b0531f74a",
+    "size": 114156
+  },
+  "pool/main/t/texlive-bin/texlive-binaries_2024.20240313.70630+ds-6_amd64.deb": {
+    "sha256": "11e32b06e18c07645f0cf80cc5e1779129753c7d4f225ea5ad972e348257107b",
+    "size": 8445956
+  },
+  "pool/main/t/texlive-extra/texlive-latex-extra_2024.20250309-2_all.deb": {
+    "sha256": "179c1edecb716ee11420b512bf5e4ba13c30a51eb131fffb6993053511cfa40b",
+    "size": 25169588
+  },
+  "pool/main/t/texlive-extra/texlive-science_2024.20250309-2_all.deb": {
+    "sha256": "452596eb7ab5ee08ff1664a8586e243e561ff675abb88d2f764b38113c688adc",
+    "size": 3937244
+  },
+  "pool/main/t/texlive-lang/texlive-lang-chinese_2024.20250309-1_all.deb": {
+    "sha256": "583cd26483b79d32191a8d0a198e80546415d6eca4f23a4bedd253ebdb661291",
+    "size": 53581492
+  },
+  "pool/main/t/texlive-lang/texlive-lang-cjk_2024.20250309-1_all.deb": {
+    "sha256": "56c795c17b392766c66132f469aab024c374eb92848685ab1d66072a14115b66",
+    "size": 3944532
+  },
+  "pool/main/t/texlive-lang/texlive-lang-greek_2024.20250309-1_all.deb": {
+    "sha256": "4b7db5cfa0a2bdc9ad667522392b35203121a2ab85e726e35a5f0ef7d6e6c843",
+    "size": 79153368
+  },
+  "pool/main/t/tipa/tipa_1.3-21_all.deb": {
+    "sha256": "083ae34ad9ec4dccaece184c9cc00b7b01ceb7a690a00c97b08f22c07fe04905",
+    "size": 2973812
+  },
+  "pool/main/u/ucf/ucf_3.0052_all.deb": {
+    "sha256": "ab5a6d5a621ad07034ce29d0c2587e6e267ecd2975458b2c8a7d0ada77dcb95b",
+    "size": 43296
+  },
+  "pool/main/x/xdg-utils/xdg-utils_1.2.1-2_all.deb": {
+    "sha256": "01dd31db093f1e810824519200112ec3fd447ba0341f7213244525eaa289355e",
+    "size": 75840
+  },
+  "pool/main/x/xfonts-encodings/xfonts-encodings_1.0.4-2.2_all.deb": {
+    "sha256": "56143f317d241b6dee0275aa1066df936a776810d3bb83fe58563965d9bbe3d3",
+    "size": 577104
+  },
+  "pool/main/x/xfonts-utils/xfonts-utils_7.7+7_amd64.deb": {
+    "sha256": "36e77ba3fd25a42d4b807808de93eba87c0bd53981ee94d27da4cee502387f35",
+    "size": 93340
+  },
+  "pool/main/x/xorg/x11-common_7.7+24+deb13u1_all.deb": {
+    "sha256": "57a981938506b26dc552f19cafeaa8c04e9b59dc7508509151f8507a9d4e5f24",
+    "size": 216864
+  },
+  "pool/main/z/zziplib/libzzip-0-13t64_0.13.78+dfsg.1-0.1_amd64.deb": {
+    "sha256": "1e307e634126a69d468f71c71c50c295764945c1da6b7c12cc622f042d69639a",
+    "size": 58972
+  }
+}

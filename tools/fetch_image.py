@@ -11,7 +11,7 @@ import tempfile
 import time
 
 import requests
-from image import HERMES, COMMIT, WHEELS, hash_file
+from image import HERMES, COMMIT, WHEELS, SCIENCE, FONTS, hash_file
 
 REPO="nousresearch/hermes-agent"
 BASE="https://registry-1.docker.io/v2/"+REPO+"/"
@@ -84,11 +84,15 @@ def base_image(cache):
         list(pool.map(download,inputs.items()))
 
 def dependencies(cache):
+    obtain("https://github.com/larksuite/cli/releases/download/v1.0.101/lark-cli-1.0.101-linux-amd64.tar.gz",
+           cache/"lark.tar.gz","39bdfb5e290bd81061117b66d994f2cdf160a23139ee7bb2e01301c4e3253334")
     # The release tool verifies the embedded commit and the selected Feishu file
     # tree, independent of nondeterministic GitHub ZIP timestamps and comments.
     obtain("https://codeload.github.com/NousResearch/hermes-official-plugins/zip/"+COMMIT,cache/"plugin.zip",None)
-    for filename,h in WHEELS.items():
-        p=cache/"wheels"/filename
+    for name,(path,checksum) in FONTS.items():
+        obtain("https://raw.githubusercontent.com/notofonts/noto-cjk/Sans2.004/"+path,cache/name,checksum)
+    for filename,h in {**WHEELS,**SCIENCE}.items():
+        p=cache/("science" if filename in SCIENCE else "wheels")/filename
         if p.is_file() and hash_file(p)==h:continue
         name,ver=filename.split("-")[:2]
         r=requests.get("https://pypi.org/pypi/"+name+"/"+ver+"/json",timeout=30)

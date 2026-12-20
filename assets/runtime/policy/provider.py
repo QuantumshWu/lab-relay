@@ -1,8 +1,8 @@
 """A per-container, loopback-only Hermes model endpoint.
 
 The sole upstream transport is the Windows owner's 'docker exec -i' pipe.
-It carries text messages and a two-field model response, never host commands,
-paths, executable names, account tokens or SDK authentication headers.
+Frames carry a generated request ID and either a model turn or a report.
+The client cannot supply executable names, host options or request IDs.
 """
 from __future__ import annotations
 
@@ -12,41 +12,148 @@ import time
 import uuid
 import threading
 import queue
+import re
+from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 MODEL = "labrelay-local"
 LIMIT = 2_000_000
+MAX_SOURCE = 150_000
+MAX_PDF = 4_000_000
+MAX_REPLY = MAX_PDF + 4096
 
 
 def send_frame(value):
     line = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
-    if len(line.encode()) > LIMIT:
+    if len(line.encode()) + 1 > LIMIT:
         raise ValueError("frame size")
-    sys.stdout.buffer.write(line.encode() + b"\n")
+    data = memoryview(line.encode() + b"\n")
+    while data:
+        n = sys.stdout.buffer.write(data)
+        if not n:
+            raise ConnectionError("owner disconnected")
+        data = data[n:]
     sys.stdout.buffer.flush()
 
 
-answers = queue.Queue(maxsize=1)
-model_lock = threading.Lock()
+class Busy(Exception):
+    pass
 
 
-def read_owner(http):
-    try:
-        while True:
-            line = sys.stdin.buffer.readline(LIMIT + 1)
-            if not line or len(line) > LIMIT or not line.endswith(b"\n"):
+class Bridge:
+    """Bound waiting callers separately from active work. Serialize writes,
+    never the model calls. A late, duplicate or unknown reply has no recipient.
+    """
+    def __init__(self, width, queue_timeout=60, reply_timeout=255, compile_timeout=180):
+        if type(width) is not int or not 1 <= width <= 16:
+            raise ValueError("invalid parallelism")
+        self.width = width
+        self.queue_timeout = queue_timeout
+        self.reply_timeout = reply_timeout
+        self.compile_timeout = compile_timeout
+        self.changed = threading.Condition()
+        self.waiting = deque()
+        self.compile_waiting = deque()
+        self.pending = {}
+        self.outgoing = queue.Queue(maxsize=width+1)
+        self.closed = False
+
+    def exchange(self, payload):
+        key = uuid.uuid4().hex
+        answer = queue.Queue(maxsize=1)
+        frame = {**payload, "request_id": key}
+        report = payload["type"] == "compile"
+        waiting = self.compile_waiting if report else self.waiting
+        width = 1 if report else self.width
+        timeout = self.compile_timeout if report else (790 if payload.get("long_turn") else self.reply_timeout)
+        def ready():
+            # PDF compilation runs in a separate short-lived container. It must
+            # never take a model slot or block the head of the model queue.
+            return self.closed or (waiting[0] == key and
+                                   sum(r == report for r,_ in self.pending.values()) < width)
+        if len(json.dumps(frame, ensure_ascii=False, separators=(",", ":")).encode())+1 > LIMIT:
+            raise ValueError("frame size")
+        with self.changed:
+            if len(waiting) >= width * 8:
+                raise Busy()
+            waiting.append(key)
+            try:
+                admitted = self.changed.wait_for(ready, timeout=self.queue_timeout)
+                if self.closed:
+                    raise ConnectionError("owner disconnected")
+                if not admitted:
+                    raise Busy()
+                try:
+                    self.outgoing.put_nowait(frame)
+                except queue.Full:
+                    raise Busy() from None
+                self.pending[key] = (report,answer)
+            finally:
+                waiting.remove(key)
+                self.changed.notify_all()
+        try:
+            try:
+                response = answer.get(timeout=timeout)
+            except queue.Empty:
+                raise TimeoutError("owner response timed out") from None
+            if response is None:
+                raise ConnectionError("owner disconnected")
+            return response
+        finally:
+            with self.changed:
+                self.pending.pop(key, None)
+                self.changed.notify_all()
+
+    def accept(self, frame):
+        key = frame.pop("request_id")
+        if not isinstance(key, str) or not re.fullmatch("[0-9a-f]{32}", key):
+            raise ValueError("bad response id")
+        with self.changed:
+            target = self.pending.pop(key, None)
+            if target is not None:
+                _,answer = target
+                answer.put_nowait(frame)
+                self.changed.notify_all()
+
+    def close(self):
+        with self.changed:
+            if self.closed:
                 return
-            answers.put(json.loads(line), timeout=2)
-    finally:
-        http.shutdown()
+            self.closed = True
+            for _,answer in self.pending.values():
+                answer.put_nowait(None)
+            self.pending.clear()
+            self.changed.notify_all()
+
+    def write_owner(self, http):
+        try:
+            while not self.closed:
+                try:
+                    frame = self.outgoing.get(timeout=1)
+                except queue.Empty:
+                    continue
+                with self.changed:
+                    if frame["request_id"] not in self.pending:
+                        continue
+                send_frame(frame)
+        finally:
+            self.close()
+            http.shutdown()
+
+    def read_owner(self, http):
+        try:
+            while not self.closed:
+                line = sys.stdin.buffer.readline(MAX_REPLY+1)
+                if not line or len(line)>MAX_REPLY or not line.endswith(b"\n"):
+                    break
+                self.accept(json.loads(line))
+        finally:
+            self.close()
+            http.shutdown()
 
 
 def exchange(payload):
-    # Serialize the single owner-model stream. Independent !run requests
-    # can still complete while a natural-language turn is waiting for a model.
-    with model_lock:
-        send_frame(payload)
-        return answers.get()
+    return bridge.exchange(payload)
 
 
 def flatten(content):
@@ -67,15 +174,99 @@ def convert(body):
         content = flatten(item.get("content"))
         for tool in item.get("tool_calls") or []:
             function = tool.get("function") or {}
-            if function.get("name") == "lab_shell":
-                content += "\nlab_shell " + function.get("arguments", "")
+            if function.get("name") in ("lab_shell", "lab_reference", "lab_feishu", "lab_delegate", "lab_report"):
+                content += "\n" + function["name"] + " " + function.get("arguments", "")
         if content:
             messages.append({"role":role,"content":content})
     if not messages:
         raise ValueError("empty prompt")
-    allow = body.get("tool_choice") != "none" and any(
-        (t.get("function") or {}).get("name") == "lab_shell" for t in body.get("tools") or [])
-    return {"type":"completion","messages":messages,"shell":allow}
+    tools = {f.get("name"): f for t in body.get("tools") or [] if (f := t.get("function"))}
+    if body.get("tool_choice") == "none":
+        tools.clear()
+    question=next((m["content"] for m in reversed(messages) if m["role"]=="user"),"")
+    extended=bool(body.get("labtwin_research") is True or
+                  "lab_report" in tools and re.search(r"pdf|[xluae]*latex|lab_report|排版|报告|讲义|推导|文稿|论文",question,re.I))
+    return {"type":"completion","messages":messages,"long_turn":extended,
+            "shell":"lab_shell" in tools, "reference":"lab_reference" in tools,
+            "delegate":"lab_delegate" in tools, "report":"lab_report" in tools,
+            "feishu":tools.get("lab_feishu",{}).get("description","")[:4000]}
+
+
+_WORK = r"/workspace/(?:[\w.()-]+/)*[\w.() -]+?\.(?:png|jpe?g|gif|webp|csv|pdf|zip|xlsx|pptx|docx|py|svg|txt|md|json|ipynb|tsv|np[yz])"
+_MEDIA = re.compile(r"(?:MEDIA\s*[:：]\s*[\x60\"']?|\!?\[[^\]\n]*\]\(|\x60|(?<![\w/]))("+_WORK+r")(?:[\x60\"']|\))?(?![\w./])",re.I)
+
+
+_WANT_PLOT = re.compile(
+    r"(?:画|绘制|生成|给|显示|展示|输出|做|补|发).{0,22}(?:曲线|图像|图表|示意图|散点图|光谱|振荡图|张图|幅图|个图|这图|作图)"
+    r"|画一下|画出来|画图|作图|可视化|图呢|图在哪里|拉比.{0,12}给我看|算.{0,30}(?:振荡|衍射|光谱|曲线).{0,12}(?:看|展示)"
+    r"|\b(?:plot|graph|visuali[sz]e|scatterplot|histogram)\b",re.I)
+_SKIP_PLOT = re.compile(r"(?:不用|无需|不必|不要|先不|不想).{0,12}(?:画|图|绘制|可视化)|只(?:要|给|用|需).{0,6}(?:公式|文字|代码|数据)|\b(?:no plot|code only|text only|don.t plot)\b",re.I)
+_PICTURE = re.compile(r"\.(?:png|jpe?g|gif|webp)$",re.I)
+
+
+def output_context(request):
+    """Consult delivery results only from the current user turn. Ignore stdout,
+    earlier replies and copied code. Tool results can be top-level or nested."""
+    staged=set()
+    attempts=set()
+    question=""
+    for m in reversed(request["messages"]):
+        if m["role"]=="user":
+            question=m["content"]
+            break
+        if m["role"]=="assistant":
+            for line in m["content"].splitlines():
+                if not line.startswith("lab_feishu "):continue
+                try:
+                    action=json.loads(json.loads(line[11:])["request"])
+                    if action.get("op")=="attach":
+                        attempts.update(p for p in action.get("files",[]) if isinstance(p,str))
+                except (ValueError,TypeError,KeyError,AttributeError):pass
+        if m["role"]!="tool":continue
+        try:
+            data=json.loads(m["content"])
+            info=data.get("delivery",data)
+            staged.update(p for p in info.get("staged",[]) if isinstance(p,str))
+        except (ValueError,TypeError,AttributeError):pass
+    return question,staged,attempts
+
+
+def attachment_turn(request,reply,context=None):
+    """Resolve explicit MEDIA and plot links against the current work service.
+    A path mentioned in a discussion is not authorization to send a file."""
+    text=reply["value"]
+    hits=list(_MEDIA.finditer(text))
+    if not hits:return None
+    question,staged,attempted=context or output_context(request)
+    matches=[]
+    for match in hits:
+        path=match[1]
+        if any(part.startswith(".") for part in path.split("/")):continue
+        explicit=match[0].upper().startswith(("MEDIA","!["))
+        wants=bool(_WANT_PLOT.search(question)) and not _SKIP_PLOT.search(question)
+        if explicit or wants and _PICTURE.search(path) or re.search("发给我|给我下载|附带|下载|附件|传给我|发送|attach",question,re.I):
+            if path not in matches:matches.append(path)
+    requested=[p for p in matches if p not in attempted and p.rsplit("/",1)[1] not in staged]
+    if request["feishu"] and requested and len(attempted)<8:
+        item=json.dumps({"op":"attach","files":requested[:8]},ensure_ascii=False)
+        return {"type":"function","id":"call_"+uuid.uuid4().hex,
+                "function":{"name":"lab_feishu","arguments":json.dumps({"request":item},ensure_ascii=False)}}
+    if matches or staged:
+        reply["value"]=_MEDIA.sub(lambda m:"" if m[1] in matches or m[1].rsplit("/",1)[1] in staged else m[0],text).strip() or (
+            "结果见附件。" if staged else "文件未能交付，请检查工作区。")
+    return None
+
+
+def needs_plot(request,reply,ctx):
+    question,staged,attempted=ctx
+    if (any(name.lower().endswith(".pdf") for name in staged)
+        and not re.search(r"\bpng\b|单独.{0,4}(?:图片|图表)|另附.{0,4}图",question,re.I)):
+        return False
+    return (request["shell"] and request["feishu"] and reply.get("action")=="answer"
+        and not attempted and not any(_PICTURE.search(p) for p in staged)
+        and _WANT_PLOT.search(question) and not _SKIP_PLOT.search(question)
+        and not _MEDIA.search(reply["value"])
+        and not re.search(r"请提供|请补充|还需|缺少|缺失|无法|失败|请上传|请确认|[?？]\s*$",reply["value"]))
 
 
 def completion(body):
@@ -84,17 +275,44 @@ def completion(body):
     if latest["role"]=="user" and latest["content"].startswith(("!run ","!run\n","!run\r\n")):
         # A timed-out plugin must never be replayed as an LLM-generated tool call.
         return {"role":"assistant","content":"未能确认本次执行结果。请核对工作文件，避免重复执行。"}, "stop"
-    reply = exchange(request)
+    try:
+        reply = exchange(request)
+    except TimeoutError:
+        return {"role":"assistant","content":"本轮模型等待超时。请让我根据已有结果继续，避免重复执行任务。"},"stop"
+    if reply.get("action")=="error" and "超时" in str(reply.get("message","")):
+        # A transport-level 502 causes an immediate non-streaming replay of
+        # the entire draft, followed by multiple automatic retries.
+        return {"role":"assistant","content":"本轮模型生成超时。请让我从已有结果继续，未自动重做计算。"},"stop"
     if not isinstance(reply.get("value"),str) or not reply["value"].strip():
         raise ValueError("no model output")
-    if reply.get("action") == "shell" and request["shell"]:
-        command = json.dumps({"command":reply["value"]}, ensure_ascii=False)
+    ctx=output_context(request)
+    if needs_plot(request,reply,ctx):
+        # Exactly one model correction per missed final, no automatic command
+        # replay. The model chooses a new plotting action or explains the gap.
+        supplement={"role":"developer","content":
+            "The user requested a visual demonstration. No image is staged for this turn. "
+            "Use one lab_shell action to compute and save the requested plot as a PNG in "
+            "os.environ['LABTWIN_OUTPUT_DIR'], using existing data when available. "
+            "Do not repeat any side effects or invent experimental data. If inputs are missing "
+            "explain what is needed. Do not claim that an image was sent."}
+        corrected=exchange({**request,"messages":[*request["messages"],supplement]})
+        if corrected.get("action") in ("answer","shell","delegate","report") and isinstance(corrected.get("value"),str) and corrected["value"].strip():
+            reply=corrected
+        if needs_plot(request,reply,ctx):
+            reply["value"]="本次未能生成可发送的图片。\n\n"+reply["value"]
+    action = reply.get("action")
+    fields = {"delegate":"task", "report":"source", "feishu":"request", "reference":"id", "shell":"command"}
+    if action in fields and request[action]:
+        arguments = json.dumps({fields[action]:reply["value"]}, ensure_ascii=False)
         call = {"type":"function","id":"call_"+uuid.uuid4().hex,
-                "function":{"name":"lab_shell","arguments":command}}
+                "function":{"name":"lab_"+action,"arguments":arguments}}
         return {"role":"assistant","content":None,"tool_calls":[call]}, "tool_calls"
     if reply.get("action") != "answer":
         raise ValueError("invalid model turn")
-    return {"role":"assistant","content":reply["value"].replace("MEDIA:", "MEDIA：")}, "stop"
+    attachment=attachment_turn(request,reply,ctx)
+    if attachment:return {"role":"assistant","content":None,"tool_calls":[attachment]},"tool_calls"
+    clean=re.sub(r"(?im)^\s*MEDIA\s*[:：].*$","",reply["value"]).strip()
+    return {"role":"assistant","content":clean or "未能传送指定文件。"}, "stop"
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -116,13 +334,27 @@ class Handler(BaseHTTPRequestHandler):
         self.result({},404)
 
     def do_POST(self):
-        if self.path!="/v1/chat/completions":
+        compile_report = self.path=="/v1/compile"
+        if not compile_report and self.path!="/v1/chat/completions":
             return self.result({},404)
         try:
+            self.connection.settimeout(20)
             n=int(self.headers.get("Content-Length","0"))
             if n<1 or n>LIMIT:
-                return self.result({"error":{"message":"Request too large."}},413)
+                return self.result({"ok":False,"error":"Request too large."} if compile_report
+                                   else {"error":{"message":"Request too large."}},413)
             body=json.loads(self.rfile.read(n))
+            if compile_report:
+                source=body.get("source") if isinstance(body,dict) else None
+                if not isinstance(source,str) or not source.strip() or len(source.encode())>MAX_SOURCE:
+                    return self.result({"ok":False,"error":"报告源码为空或超过 150,000 字节。"},400)
+                report=exchange({"type":"compile","source":source})
+                if report.get("ok") is True:
+                    pdf=report.get("pdf")
+                    if not isinstance(pdf,str) or not pdf or len(pdf.encode())>MAX_PDF:
+                        raise ValueError("Invalid report")
+                    return self.result({"ok":True,"pdf":pdf})
+                return self.result({"ok":False,"error":str(report.get("error","报告编译未完成。"))[:4096]})
             msg, finish=completion(body)
             stream=bool(body.get("stream"))
             fields={"id":"chatcmpl-"+uuid.uuid4().hex, "created":int(time.time()), "model":MODEL,
@@ -136,8 +368,14 @@ class Handler(BaseHTTPRequestHandler):
                 data=part(msg)+part({},finish)+"data: [DONE]\n\n"
                 return self.result(data.encode(),mime="text/event-stream")
             self.result({**fields,"choices":[{"index":0,"message":msg,"finish_reason":finish}]})
-        except Exception:
-            self.result({"error":{"message":"LabRelay local model is unavailable. Check the selected CLI."}},502)
+        except Exception as exc:
+            if isinstance(exc,Busy):
+                code,message=429,"LabTwin 工作队列已满，请稍后重试。"
+            elif isinstance(exc,TimeoutError):
+                code,message=504,"LabTwin 等待本机助手超时。"
+            else:
+                code,message=502,"LabTwin 本机助手不可用，请检查连接。"
+            self.result({"ok":False,"error":message} if compile_report else {"error":{"message":message}},code)
 
 
 class Server(ThreadingHTTPServer):
@@ -145,8 +383,19 @@ class Server(ThreadingHTTPServer):
         pass
 
 
-if __name__ == "__main__":
-    with Server(("127.0.0.1",18761),Handler) as http:
-        send_frame({"type":"ready","version":1})
-        threading.Thread(target=read_owner,args=(http,),daemon=True).start()
+def serve(port=18761):
+    global bridge
+    with Server(("127.0.0.1",port),Handler) as http:
+        send_frame({"type":"ready","version":2})
+        config=json.loads(sys.stdin.buffer.readline(1024))
+        if config.get("type")!="configure" or config.get("version")!=2:
+            raise ValueError("Invalid bridge configuration")
+        bridge=Bridge(config.get("parallelism"))
+        send_frame({"type":"started","version":2,"port":http.server_port})
+        for worker in (bridge.read_owner,bridge.write_owner):
+            threading.Thread(target=worker,args=(http,),daemon=True).start()
         http.serve_forever(poll_interval=0.35)
+
+
+if __name__ == "__main__":
+    serve()

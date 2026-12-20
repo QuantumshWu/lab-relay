@@ -1,7 +1,7 @@
 # One project directory per expert. Started by LabRelay with the local Docker engine.
 services:
   hermes:
-    image: labrelay/hermes-feishu:1.0.4-2.0.1-r1
+    image: ghcr.io/quantumshwu/labrelay-hermes-feishu:1.0.4-2.0.1-r7
     pull_policy: never
     depends_on:
       work:
@@ -18,7 +18,7 @@ services:
       FEISHU_GROUP_POLICY: "allowlist"
       FEISHU_REQUIRE_MENTION: "true"
       FEISHU_ALLOW_BOTS: "none"
-      FEISHU_REACTIONS: "false"
+      FEISHU_REACTIONS: "true"
       HERMES_FEISHU_TEXT_BATCH_MAX_MESSAGES: "1"
       HERMES_FEISHU_TEXT_BATCH_DELAY_SECONDS: "0.15"
       HERMES_FEISHU_TEXT_BATCH_SPLIT_DELAY_SECONDS: "0.15"
@@ -41,6 +41,11 @@ services:
       - type: bind
         source: ./policy/guard.py
         target: /opt/lab/policy/guard.py
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ./policy/permission_batch.py
+        target: /opt/lab/policy/permission_batch.py
         read_only: true
         bind: {create_host_path: false}
       - type: bind
@@ -94,13 +99,18 @@ services:
       driver: json-file
       options: {max-size: "5m", max-file: "2"}
   work:
-    image: labrelay/hermes-feishu:1.0.4-2.0.1-r1
+    image: ghcr.io/quantumshwu/labrelay-hermes-feishu:1.0.4-2.0.1-r7
     pull_policy: never
     init: true
     entrypoint: ["/opt/hermes/.venv/bin/python", "-I", "-B", "-u", "/opt/lab/worker.py"]
     command: []
     working_dir: /workspace
     volumes:
+      - type: bind
+        source: ./resources
+        target: /references
+        read_only: true
+        bind: {create_host_path: false}
       - type: bind
         source: ./policy/worker.py
         target: /opt/lab/worker.py

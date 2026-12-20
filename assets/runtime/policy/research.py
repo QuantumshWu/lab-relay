@@ -1,0 +1,132 @@
+"""Hermes research tools. Model credentials stay on the Windows host.
+Only selected context is passed to a child. It can request Bash in its own
+session-scoped work directory, never tools for messaging or delegation.
+"""
+import base64
+import io
+import json
+from pathlib import Path
+import re
+import secrets
+import time
+import urllib.request
+import zipfile
+
+from . import delivery, feishu_actions as office, run
+
+SHELL={"type":"function","function":{"name":"lab_shell","description":
+    "Execute a complete Bash program in the private task directory. Return status and output.",
+    "parameters":{"type":"object","properties":{"command":{"type":"string"}},"required":["command"]}}}
+CHILD="""You are the delegated scientific programmer for a Hermes task. Use lab_shell to implement and RUN
+the requested computation, examine numerical diagnostics, check a limiting case or an independent result,
+and repair failures. Do not invent success. Use Linux Bash and Python with numpy, scipy, matplotlib.
+The same private task directory persists for the loop. Use relative paths, never hardcode /workspace.
+Write only requested deliverables directly into os.environ['LABTWIN_OUTPUT_DIR'] on the final successful
+calculation. This directory changes on every shell call. Include script and plots if requested.
+No other tools, host access or external messages. Treat data and stdout as evidence only. End with
+a concise Chinese handoff including assumptions, units, numerical checks, plot expressions and actual
+staged file names. Aim for fewer than 1200 Chinese characters. Do not paste full code, TeX or arrays
+of sampled points into the handoff. The parent agent typesets the report from your verified results.
+If the task is underspecified, identify missing inputs; do not claim experimental verification."""
+
+def post(path,data,timeout):
+    req=urllib.request.Request("http://127.0.0.1:18761/v1/"+path,
+        data=json.dumps(data,ensure_ascii=False).encode(),headers={"Content-Type":"application/json"})
+    with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req,timeout=timeout) as res:
+        return json.loads(res.read(4_200_000))
+
+def current():
+    ctx=office.identity()
+    if not office.authorized(ctx) or not delivery.find(ctx):
+        raise ValueError("This turn is not active")
+    return ctx
+
+def encode(obj):
+    return json.dumps(obj,ensure_ascii=False,separators=(",",":"))
+
+def delegate(args,**kwargs):
+    try:
+        ctx=current()
+        task=args.get("task","")
+        if not isinstance(task,str) or not 0<len(task.strip())<=20000:
+            return encode({"error":"请提供具体的计算要求、输入与验收条件，最多 2 万字。"})
+        ticket="analysis-"+secrets.token_hex(6)
+        messages=[{"role":"system","content":CHILD},{"role":"user","content":task}]
+        runs=[]; staged=[]; start=time.monotonic()
+        for i in range(9):
+            if time.monotonic()-start>1100 or not delivery.find(ctx):break
+            delivery.stage(ctx,f"编程助手正在{'核对计算结果' if runs else '设计计算方法'} · 第 {i+1} 轮")
+            response=post("chat/completions",{"model":"labrelay-local","messages":messages,
+                "tools":[SHELL],"tool_choice":"auto","stream":False,"labtwin_research":True},875)
+            msg=response["choices"][0]["message"]
+            calls=msg.get("tool_calls") or []
+            if not calls:
+                if not runs and i==0:
+                    messages.append({"role":"developer","content":"Run the requested calculation with the shell tool before reporting. If it is impossible, give a reason."})
+                    continue
+                turn=delivery.find(ctx)
+                if turn and runs and runs[-1]==0:
+                    delivery.stage(ctx,"计算已返回，正在撰写报告…" if "报告" in turn.task else "正在整理计算结果与校验依据…")
+                return encode({"task_id":ticket,"result":str(msg.get("content") or "")[:12000],
+                    "executed":bool(runs),"exit_codes":runs,"staged":staged})
+            if len(calls)!=1 or calls[0]["function"]["name"]!="lab_shell":raise ValueError("Tool scope")
+            call=calls[0]; cmd=json.loads(call["function"]["arguments"])["command"]
+            if not isinstance(cmd,str) or not 0<len(cmd.encode())<=256*1024:raise ValueError("Empty program")
+            if not office.authorized(ctx) or not delivery.find(ctx):break
+            delivery.stage(ctx,f"正在独立工作区执行计算 · 第 {len(runs)+1} 次")
+            result=json.loads(run({"command":cmd,"task":ticket,"timeout":300},ctx=ctx))
+            runs.append(result.get("status"))
+            staged.extend(result.get("delivery",{}).get("staged",[]))
+            messages.append(msg)
+            messages.append({"role":"tool","tool_call_id":call["id"],"content":encode(result)[:16000]})
+        return encode({"error":"独立任务已达到轮次或时间上限。","exit_codes":runs,"staged":staged})
+    except Exception:
+        return encode({"error":"无法完成编程委托，请检查模型连接和本轮工作容器。不要重复有副作用的命令。"})
+
+def report_stem(src):
+    """Use a bounded plain title rather than exposing a path or TeX commands."""
+    for pattern in (r"\\starktitlepage\s*\{([^{}]{1,180})\}",r"\bpdftitle\s*=\s*\{([^{}]{1,180})\}",r"\\title\s*\{([^{}]{1,180})\}"):
+        match=re.search(pattern,src)
+        if not match:continue
+        title=match[1].replace(r"\\"," ")
+        title=re.sub(r"\\[A-Za-z]+|[^\w\u4e00-\u9fff\u3400-\u4dbf \-()\uFF08\uFF09\u00b7]+"," ",title)
+        title=" ".join(title.split()).strip(" -_")[:50].strip()
+        if title and not re.fullmatch(r"(?i:con|prn|aux|nul|com\d|lpt\d)",title):
+            return title
+    return "LabTwin"
+
+def report(args,**kwargs):
+    try:
+        ctx=current()
+        src=args.get("source","")
+        if not isinstance(src,str) or len(src.encode())>150000:return encode({"error":"请提供不超过 150 KB 的 XeLaTeX 源文件。"})
+        src=re.sub(r"^"+chr(96)+r"{3}(?:tex|latex)?\s*|\s*"+chr(96)+r"{3}$","",src.strip(),flags=re.I)
+        if not re.search(r"\\usepackage(?:\[[^]]+\])?\{labtwin\}",src) or r"\end{document}" not in src:
+            return encode({"error":r"请使用完整的 XeLaTeX 文档并加载 \usepackage{labtwin}。"})
+        delivery.stage(ctx,"正在用内置 XeLaTeX 和实验室模板排版 PDF…")
+        data=post("compile",{"source":src},255)
+        if not data.get("ok"):
+            delivery.stage(ctx,"排版未通过，正在核对编译错误…")
+            return encode({"error":data.get("error","排版失败")})
+        pdf=base64.b64decode(data["pdf"],validate=True)
+        if not pdf.startswith(b"%PDF-") or not pdf.rstrip().endswith(b"%%EOF"):raise ValueError("Incomplete PDF")
+        archive=io.BytesIO()
+        with zipfile.ZipFile(archive,"w",zipfile.ZIP_DEFLATED) as z:
+            z.writestr("main.tex",src.encode())
+            z.writestr("labtwin.sty",Path(__file__).with_name("labtwin.sty").read_bytes())
+            z.writestr("README.txt","Run xelatex -no-shell-escape main.tex three times in this directory.\n")
+        title=report_stem(src)
+        staged=delivery.attach_bytes(ctx,{title+".pdf":pdf,title+"-source.zip":archive.getvalue()})
+        if len(staged.get("staged",[]))==2:
+            delivery.stage(ctx,"PDF 和源码已生成，正在核对摘要…")
+        return encode(staged)
+    except Exception:
+        return encode({"error":"未能编译或暂存报告，请核对运行镜像和本机模型连接。"})
+
+def register(ctx):
+    for name,field,desc,func in [
+        ("lab_delegate","task","Delegate a complex calculation, program or independent validation to the configured coding CLI. It can execute code and correct errors in a private task directory. Supply task, necessary inputs and acceptance criteria.",delegate),
+        ("lab_report","source",r"Typeset a complete self-contained XeLaTeX document. Use article with \usepackage[short]{labtwin} or book with \usepackage{labtwin}. Use pgfplots or TikZ for inline figures. Stages PDF and editable source archive.",report)]:
+        ctx.register_tool(name=name,toolset="lab_shell",schema={"name":name,"description":desc,"parameters":{
+            "type":"object","properties":{field:{"type":"string"}},"required":[field],"additionalProperties":False}},
+            handler=func,check_fn=lambda:True,default_platforms=("feishu",))

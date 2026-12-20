@@ -209,7 +209,7 @@ def check_runtime():
     discover_plugins()
     require(set(_get_platform_tools(config, "feishu")) == {"lab_shell"}, 24)
     from tools.registry import registry
-    require(registry.get_entry("lab_shell") is not None, 24)
+    require(all(registry.get_entry(t) is not None for t in ("lab_shell", "lab_reference", "lab_feishu", "lab_delegate", "lab_report")), 24)
     from hermes_cli.lifecycle import has_hook
     require(has_hook("post_gateway_admission"), 24)
     gateway = load_gateway_config(strict=True)
@@ -241,6 +241,8 @@ def main(args):
         require(args in ([], ["--check"]), 25)
         with open(os.devnull, "w") as sink, contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink):
             check_runtime()
+            office=next(mod for name,mod in list(sys.modules.items()) if name.endswith(".lab_shell.feishu_actions"))
+            office.bootstrap()
             if not args:
                 record_bundled_platform()
     except Refused as error:

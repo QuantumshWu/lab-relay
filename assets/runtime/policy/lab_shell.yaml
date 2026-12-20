@@ -4,5 +4,9 @@ version: 1.0.0
 description: Run Bash and Python in the current robot's persistent Docker workspace.
 provides_tools:
   - lab_shell
+  - lab_reference
+  - lab_feishu
+  - lab_delegate
+  - lab_report
 provides_hooks:
   - post_gateway_admission
