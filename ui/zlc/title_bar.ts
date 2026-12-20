@@ -16,10 +16,7 @@ export class TitleBar {
 
   constructor() {
     const mark = element("img", "title-bar-mark");
-    const icon = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">' +
-      '<path fill="#126bc5" d="M5 7h22a3 3 0 0 1 3 3v13a3 3 0 0 1-3 3H14l-7 5v-5H5a3 3 0 0 1-3-3V10a3 3 0 0 1 3-3Z"/>' +
-      '<path d="M7 17h4l2-5 4 9 2-4h5" stroke="white" stroke-width="2" fill="none" stroke-linejoin="round" stroke-linecap="round"/>' +
-      '<circle cx="16" cy="3" r="2.4" fill="#126bc5"/><path d="M16 4v6" stroke="#126bc5" stroke-width="2"/></svg>';
+    const icon = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><path fill="#1856b1" d="M2 8 12 2l10 6v6l-10-6-5 3v10l5 3 5-3v6l-5 3-10-6Z"/><path fill="#059691" d="M30 24 20 30l-10-6v-6l10 6 5-3V11l-5-3-5 3V5l5-3 10 6Z"/></svg>';
     mark.src = "data:image/svg+xml," + encodeURIComponent(icon);
     mark.alt = "";
     mark.draggable = false;
@@ -33,7 +30,7 @@ export class TitleBar {
       this.buttons.set(name, button);
       this.root.append(button);
     }
-    this.title.textContent = "LabRelay";
+    this.title.textContent = "LabTwin";
   }
 
   accept(caption: CaptionState): void {

@@ -1,7 +1,9 @@
-//! The selected native agent owns the task. LabRelay provides the desktop, optional
+//! The selected native agent owns the task. LabTwin provides the desktop, optional
 //! local data dialogs, and a restart-safe summary. No shell command dispatcher.
 mod session;
+mod study;
 mod quick;
+mod permissions;
 use crate::{bridge,cli,workspace};
 use serde_json::{Value,json};
 use std::{collections::BTreeSet, fs, io::{Read,Write},path::PathBuf,process::Child,
@@ -16,9 +18,9 @@ static CURRENT:OnceLock<Mutex<Option<Session>>>=OnceLock::new();
 fn jobs()->MutexGuard<'static,Option<Session>>{CURRENT.get_or_init(||Mutex::new(None)).lock().unwrap_or_else(|e|e.into_inner())}
 fn stamp()->u64{SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64}
 const STOPPED:&str="任务已结束，请重新核对本机状态。";
-const TASKS:[&str;7]=["deploy","knowledge","repair","upgrade","migrate","health","connect"];
+const TASKS:[&str;9]=["plan","distill","deploy","knowledge","repair","upgrade","migrate","health","connect"];
 fn job_root()->Res<PathBuf>{
-    let dir=crate::data()?.join("tasks");
+    let dir=crate::data()?.join("dialog");
     fs::create_dir_all(&dir).map_err(|_|"无法创建任务目录。")?;
     Ok(dir)
 }
@@ -53,9 +55,10 @@ struct State {
 }
 impl State {
     fn push(&mut self,kind:&str,text:&str){
+        let seq=self.ui["rev"].as_u64().unwrap_or(0)+1;
         let items=self.ui["events"].as_array_mut().unwrap();
-        if items.len()>=60 {items.remove(0);}
-        items.push(json!({"time":stamp(),"kind":kind,"text":text.chars().take(if kind=="assistant"{6000}else{2000}).collect::<String>()}));
+        if items.len()>=1000 {items.remove(0);}
+        items.push(json!({"seq":seq,"time":stamp(),"kind":kind,"text":text.chars().take(if kind=="assistant"{6000}else{2000}).collect::<String>()}));
         self.touch()
     }
     fn touch(&mut self){
@@ -69,6 +72,7 @@ impl State {
         data["steps"]=json!(self.ui["steps"].as_array().unwrap().iter()
             .map(|s|json!({"title":s["title"],"state":s["state"]})).collect::<Vec<_>>());
         data["actions"]=json!(self.acts);
+        if self.ui["creating"]==true&&self.ui["created"]!=true{data["id"]=Value::Null;}
         data
     }
     fn save_to(&self,dir:&std::path::Path)->std::io::Result<()>{
@@ -93,7 +97,7 @@ impl State {
         staged
     }
     fn persist(&mut self){
-        if self.ui["task"]=="connect"||cfg!(test){return}
+        if matches!(self.ui["task"].as_str(),Some("connect"|"distill"|"plan"))||cfg!(test){return}
         self.ui["warning"]=match job_root().and_then(|p|self.save_to(&p).map_err(|e|
             format!("无法保存进度（系统错误 {}）。已建档的实例仍可重新检查。",e.raw_os_error().unwrap_or(0)))){
             Ok(())=>Value::Null,Err(e)=>json!(e)
@@ -109,17 +113,20 @@ struct Job{
     state:Mutex<State>,
     wake:Condvar,
     disconnected:std::sync::atomic::AtomicBool,
+    study:Mutex<Option<study::Study>>,
+    scope_signal:std::sync::atomic::AtomicU8,
+    audience_tenant:Mutex<Option<String>>,
     tool:Mutex<()>
 }
 impl Job{
     fn new(cfg:Value)->Session{
         let uid=format!("{}-{}",stamp(),std::process::id());
-        let ui=json!({"run":uid,"kind":cfg["kind"],"task":cfg["task"],"id":cfg["id"],
+        let ui=json!({"creating":cfg["new"]==true,"run":uid,"kind":cfg["kind"],"task":cfg["task"],"id":cfg["id"],
             "active":true,"status":"starting","started":stamp(),"updated":stamp(),"rev":1,"steps":[],"events":[],
             "notice":"正在启动本机助手，等待第一次工具调用。","pending":null,"report":"","summary":""});
         let knowledge_version=cfg["version"].as_u64();
-        Arc::new(Job{cfg,state:Mutex::new(State{ui,handoff:false,knowledge_version,incoming:Default::default(),steering:false,reply:None,counter:0,cancel:false,running:true,
-            completed:None,acts:BTreeSet::new(),calls:0,has_answer:false,acting:false}),wake:Condvar::new(),disconnected:std::sync::atomic::AtomicBool::new(false),tool:Mutex::new(())})
+        Arc::new(Job{cfg,study:Mutex::new(None),state:Mutex::new(State{ui,handoff:false,knowledge_version,incoming:Default::default(),steering:false,reply:None,counter:0,cancel:false,running:true,
+            completed:None,acts:BTreeSet::new(),calls:0,has_answer:false,acting:false}),wake:Condvar::new(),disconnected:std::sync::atomic::AtomicBool::new(false),scope_signal:std::sync::atomic::AtomicU8::new(0),audience_tenant:Mutex::new(None),tool:Mutex::new(())})
     }
     fn lock(&self)->MutexGuard<'_,State>{self.state.lock().unwrap_or_else(|e|e.into_inner())}
     fn snapshot(&self)->Value{self.lock().ui.clone()}
@@ -143,7 +150,7 @@ impl Job{
             }
             // The service is already live at this point. Never time out an
             // owner who stepped away during the private delivery check.
-            let receipt=s.ui["quick"]==true&&s.ui["pending"]["type"]=="delivery";
+            let receipt=s.ui["quick"]==true&&matches!(s.ui["pending"]["type"].as_str(),Some("delivery"|"audience"));
             if !receipt && start.elapsed()>Duration::from_secs(1700){break Err("本人未及时答复，操作未执行。请停止本轮并说明续办入口。".into())}
             s=self.wake.wait_timeout(s,Duration::from_secs(1)).unwrap().0;
         };
@@ -166,6 +173,9 @@ impl Job{
                 }
                 s.has_answer=true;json!({"answer":val})
             }
+            "studyFiles" if self.cfg["task"]=="distill"=>{
+                json!({"selected":a["selected"],"paths":a["paths"]})
+            }
             "binding"=>{
                 match a["mode"].as_str(){
                     Some("qr")=>json!({"mode":"qr"}),
@@ -184,6 +194,23 @@ impl Job{
                 }
             }
             "bindingQr"=>return Err("正在等待飞书授权回调。".into()),
+            "audience"=>{
+                if s.ui["quick"]!=true || !s.acts.contains("all-scopes-verified") || !approved {
+                    return Err("请先完成飞书授权，再确认可使用机器人的成员。".into())
+                }
+                let current=&s.ui["pending"]["access"];
+                let selected=a["tenant"].as_str().ok_or("请选择成员范围。")?;
+                if !selected.is_empty() && current["tenant"]!=selected &&
+                    self.audience_tenant.lock().unwrap().as_deref()!=Some(selected){
+                    return Err("未能核实机构，请刷新通讯录。".into())
+                }
+                if a["revision"]!=current["revision"]{return Err("请刷新后再核对名单。".into())}
+                let mut selection=a.clone();
+                selection["id"]=self.cfg["id"].clone();
+                workspace::deployment_audience("audienceSave",&selection)?;
+                s.acts.insert("audience".into());
+                json!({"approved":true})
+            }
             "access" if approved=>{
                 let users=a["users"].as_array().filter(|v|!v.is_empty()).ok_or("请至少核对一位成员。")?;
                 if users.len()>500||users.iter().any(|x| !x.as_str().is_some_and(|v|
@@ -194,7 +221,8 @@ impl Job{
             }
             _=>json!({"approved":approved})
         };
-        if reply["mode"].is_string(){s.push("answer","已选择飞书绑定方式。")}
+        if reply.get("selected").is_some(){s.push("answer","已记录本次项目资料的学习范围。")}
+        else if reply["mode"].is_string(){s.push("answer","已选择飞书绑定方式。")}
         else{s.push("answer",&crate::output::clean(reply["answer"].as_str().unwrap_or(if reply["approved"]==false{"已拒绝"}else{"已确认"})));}
         s.reply=Some(reply);self.wake.notify_all();Ok(json!({}))
     }
@@ -202,7 +230,7 @@ impl Job{
         let mut s=self.lock();
         if s.running{
             s.cancel=true;s.ui["status"]=json!("stopping");s.ui["pending"]=Value::Null;
-            s.push("stop","已停止接收新指令。正在结束助手；已启动的本机操作需要核对最终状态。");
+            s.push("stop",if self.cfg["task"]=="distill"{"正在保存草稿、阅读进度和访谈。"}else{"已停止接收新指令。正在结束助手，已启动的本机操作需要核对最终状态。"});
             s.persist();self.wake.notify_all();
         }
         Ok(s.ui.clone())
@@ -211,7 +239,7 @@ impl Job{
         let mut s=self.lock();
         s.running=false;s.ui["active"]=json!(false);s.ui["pending"]=Value::Null;
         let (key,detail)=if s.cancel{
-            ("cancelled","任务已停止。已发生的变更不会自动撤销。".to_owned())
+            ("cancelled",if self.cfg["task"]=="distill"{"蒸馏已暂停。目录、已写章节和访谈记录保存在草稿中。"}else{"任务已停止。已发生的变更不会自动撤销。"}.to_owned())
         }else if let Some(e)=err{("failed",e)}
         else if let Some(done)=s.completed{
             (if done{"completed"}else{"blocked"},field(&s.ui,"summary"))
@@ -227,6 +255,28 @@ impl Job{
         s.calls+=1;
         
         if s.calls==1{s.ui["status"]=json!("running");s.ui["notice"]=json!("助手已接入。");s.push("connected","本机助手已连接")}
+        if self.cfg["task"]=="plan"{
+            if !bridge::plan_tools().iter().any(|t|t["name"]==op){return Err("本轮仅讨论新建草稿。请由本人点击部署。".into())}
+            if op=="configure_robot"{
+                let mut profile=s.ui["profileDraft"].clone();
+                for (key,limit) in [("name",80),("domain",80),("scope",300)]{
+                    if let Some(value)=a.get(key){
+                        let v=field(&a,key);
+                        if v.is_empty()||v.encode_utf16().count()>limit||workspace::looks_private(&v){return Err("请核对草稿字段。".into())}
+                        profile[key]=value.clone();
+                    }
+                }
+                if a.get("domain").is_some()&&a.get("scope").is_none(){profile["scope"]=a["domain"].clone()}
+                s.ui["profileDraft"]=profile.clone();s.touch();
+                return Ok(json!({"draft":profile,"deployed":false}))
+            }
+        }
+        if self.cfg["task"]=="distill"{
+            if !bridge::catalogue(true).iter().any(|t|t["name"]==op){return Err("蒸馏任务只允许访问本轮证据与写入草稿。".into())}
+            if op.starts_with("study_")||matches!(op,"ask_user"|"complete_task"){
+                drop(s);return study::dispatch(self,op,&a)
+            }
+        }
         if op!="show_qrcode" && workspace::looks_private(&a.to_string()){
             return Err("内容可能含敏感凭据，请脱敏后再试。".into())
         }
@@ -270,6 +320,7 @@ impl Job{
             }
             "show_report"=>{s.ui["report"]=json!(crate::output::clean(&field(&a,"text")));s.push("report","已回传核验报告")}
             "continue_deployment"=>{
+                if self.cfg["pendingSelection"]==true{return Err("有尚未生效的勾选，请本人点击部署或应用更新。".into())}
                 if self.cfg["task"]!="deploy"||s.ui["quick"]==true||s.steering||!s.incoming.is_empty(){
                     return Err("只可在自定义部署且没有待处理答复时转入自动部署。".into())
                 }
@@ -316,7 +367,7 @@ impl Job{
                 if task=="connect"&&success&&!s.acts.iter().any(|k|k.starts_with("native:")){
                     success=false;msg="窗口问答可用，但本轮没有成功执行原生工具。请查看助手审批与客户端环境。".to_string();
                 }
-                if task=="deploy"&&success&&!s.acts.contains("delivery"){
+                if task=="deploy"&&success&&!s.acts.contains("delivery")&&(self.cfg["chat"]!=true||s.ui["quick"]==true){
                     success=false;msg="尚未在飞书客户端核实消息往返。请用 confirm_delivery 向本人核实，或在绑定应用后续办。".to_owned();
                 }
                 if success {
@@ -325,6 +376,35 @@ impl Job{
                     }
                 }
                 s.completed=Some(success);s.ui["summary"]=json!(msg);s.ui["notice"]=json!("正在接收助手最后的报告…");s.touch()
+            }
+            "configure_robot"=>{
+                if matches!(self.cfg["task"].as_str(),Some("connect"|"health")){return Err("本次操作不修改机器人。".into())}
+                let id=field(&self.cfg,"id");
+                let version=s.knowledge_version;
+                drop(s);
+                let mut current=target(&id)?.ok_or("机器人不存在。")?;
+                let old=workspace::assistant(&id)?.ok_or("请先为机器人选择模型。")?;
+                let mut selected=old.clone();
+                if a.get("client").is_some() && a["client"]!=old["kind"]{
+                    selected=json!({"kind":a["client"],"custom":"","settings":{}});
+                }
+                for k in ["model","effort","speed"]{
+                    if let Some(v)=a.get(k){
+                        if k=="model"&&*v!=old["settings"][k]{selected["settings"]=json!({})}
+                        selected["settings"][k]=if v=="default"{json!("")}else{v.clone()};
+                    }
+                }
+                let bot=robot_choice(&selected)?;
+                if ["name","domain","scope"].iter().any(|k|a.get(*k).is_some()){
+                    let mut update=json!({"id":id,"version":version});
+                    for k in ["name","domain","scope"]{if let Some(v)=a.get(k){update[k]=v.clone()}}
+                    if a.get("domain").is_some()&&a.get("scope").is_none(){update["scope"]=a["domain"].clone()}
+                    current=workspace::handle("profile",&update)?;
+                    self.lock().knowledge_version=current["version"].as_u64();
+                }
+                if bot!=old{store_robot(&id,&bot)?;}
+                self.lock().push("ok","已保存机器人的配置。");
+                return Ok(json!({"name":current["name"],"domain":current["domain"],"kind":bot["kind"],"settings":bot["settings"],"version":current["version"]}))
             }
             "instance_dialog"=>{
                 drop(s);return self.dialog(a)
@@ -347,10 +427,9 @@ impl Job{
         }
         let current=target(&id)?.ok_or("实例已不存在。请重新核对。")?;
         if name=="setup"{
-            let k=field(&self.cfg,"kind");let path=field(&self.cfg,"custom");
-            crate::model::ready(&k,&path)?;
-            workspace::remember_assistant(&id,&k,&path)?;
-            return Ok(json!({"approved":true,"performed":true,"detail":"已接入所选本机助手。无需另选模型。"}))
+            let bot=workspace::assistant(&id)?.ok_or("尚未配置机器人模型。")?;
+            crate::model::ready(&field(&bot,"kind"),&field(&bot,"custom"))?;
+            return Ok(json!({"approved":true,"performed":true,"detail":"已核对机器人独立的模型配置。"}))
         }
         if matches!(name.as_str(),"publish"|"skill"|"rollback")&&self.lock().knowledge_version.is_some_and(|v|current["version"]!=v){
             return Err("知识版本已经变化。请先核对当前版本再开启新的修订。".into())
@@ -396,16 +475,51 @@ fn valid_login(url:&str)->bool{
 }
 
 
+pub(crate) fn robot_choice(raw:&Value)->Res<Value>{
+    let kind=field(raw,"kind");
+    let mut v=raw["settings"].clone();
+    if !v.is_object(){v=json!({})}
+    v["access"]=json!("");
+    let settings=crate::preferences::selection(&kind,&v)?;
+    Ok(json!({"kind":kind,"custom":field(raw,"custom"),"settings":settings}))
+}
+fn store_robot(id:&str,bot:&Value)->Res<()>{
+    workspace::remember_assistant(id,&field(bot,"kind"),&field(bot,"custom"),&bot["settings"])
+}
 fn task_config(a:&Value)->Res<Value>{
     let kind=field(a,"kind");let task=field(a,"task");
     if !matches!(kind.as_str(),"codex"|"claude")||!TASKS.contains(&task.as_str()){return Err("请选择本地助手及任务。".into())}
     let mut cfg=json!({"kind":kind,"task":task,"id":"","custom":field(a,"custom"),
         "quick":task=="deploy" && a["operator"]!=true});
+    cfg["settings"]=crate::preferences::selection(&kind,&a["settings"])?;
     if task=="connect"{return Ok(cfg)}
-    let id=field(a,"id");
-    workspace::path_for(&id)?;
-    let existing=target(&id)?;
+    if task=="plan"||(task=="deploy"&&a["new"]==true&&a["operator"]==true){
+        cfg["task"]=json!("plan");cfg["quick"]=json!(false);cfg["settings"]["planning"]=json!(true);
+        cfg["settings"]["access"]=json!("");
+        for k in ["name","domain","scope","instructions"]{cfg[k]=json!(field(a,k))}
+        return Ok(cfg)
+    }
+    let requested=field(a,"id");
     let new=a["new"]==true;
+    let id=if new{workspace::available_id(&requested)?}else{requested.clone()};
+    workspace::path_for(&id)?;
+    if new{cfg["studyId"]=json!(if crate::knowledge::has_draft(&requested){&requested}else{a["studyId"].as_str().unwrap_or(&requested)});}
+    if task=="distill"{return study::config(cfg,a,&id)}
+    cfg["pendingSelection"]=json!(a["pendingSelection"]==true);
+    let existing=target(&id)?;
+    cfg["chat"]=json!(a["chat"]==true);
+    cfg["replaceRuntime"]=json!(cfg["quick"]==true&&!new&&a["replaceRuntime"]==true);
+    cfg["robot"]=if !new && let Some(bot)=workspace::assistant(&id)?{bot}else{
+        robot_choice(&a["robot"])?
+    };
+    if cfg["quick"]==true&&a["materials"].is_array(){
+        if !new&&existing.as_ref().is_some_and(|p|p["version"]!=a["selectionVersion"]){
+            return Err("知识版本已变，请重新核对勾选。".into())
+        }
+        cfg["materials"]=crate::materials::validate(&a["materials"])?;
+        cfg["attachmentIds"]=a["attachmentIds"].clone();
+        cfg["applySelection"]=json!(true);
+    }
     if new&&(task!="deploy"||existing.is_some()){return Err("实例 ID 已存在或任务不支持建档。请改为续办，或更换 ID。".into())}
     if !new && existing.is_none(){return Err("请先选择已有实例。".into())}
     cfg["id"]=json!(id);cfg["new"]=json!(new);cfg["prepare"]=json!(a["prepare"]==true);
@@ -468,25 +582,66 @@ fn tail(mut pipe:impl Read+Send+'static)->Arc<Mutex<Vec<u8>>>{
 }
 fn execute(job:&Session)->Res<()>{
     let c=&job.cfg;
+    if c["task"]=="plan"{
+        let work=job_root()?.join("draft-chat");
+        fs::create_dir_all(&work).map_err(|_|"无法准备配置对话。")?;
+        return session::run(job,&work,&prompt(c)?)
+    }
+    if c["task"]=="distill"{
+        if let Some(src)=c["studyId"].as_str(){crate::knowledge::copy_draft(src,&field(c,"id"))?}
+        return study::run(job)
+    }
+    if c["task"]=="health"{
+        let id=field(c,"id");
+        let status=crate::inspect_instance(&id)?;
+        let mut state=job.lock();
+        state.completed=Some(true);
+        state.ui["summary"]=json!(format!("Docker {}，网关 {}，飞书 {}。{}",
+            if status["engine"]==true{"已启动"}else{"未就绪"},
+            if status["container"]["running"]==true{"运行中"}else{"未运行"},
+            if status["container"]["feishu"]=="connected"{"已连接"}else{"未连接"},
+            field(&status["diagnostics"],"detail")));
+        return Ok(())
+    }
     let message=if c["quick"]==true{String::new()}else{prompt(c)?};
     let work=if c["task"]=="connect"{
         let p=job_root()?.join("connection-test");
         fs::create_dir_all(&p).map_err(|_|"无法创建助手联调目录。")?;p
     }else{
-        let path=workspace::path_for(&field(c,"id"))?;
-        if c["new"]==true{
+        let id=field(c,"id");
+        let path=workspace::path_for(&id)?;
+        let mut args=c.clone();
+        let apply=c["quick"]==true&&c["applySelection"]==true;
+        if apply{
             job.lock().ready()?;
-            let created=workspace::handle("create",c)?;
-            let mut s=job.lock();s.knowledge_version=created["version"].as_u64();s.acts.insert("create".to_owned());
-            s.push("ok","已准备独立实例和初始资料。");s.persist();
+            if let Some(src)=c["studyId"].as_str(){crate::knowledge::copy_draft(src,&id)?}
+            if c["attachmentIds"].as_array().is_some_and(|v|!v.is_empty()){
+                let files=crate::knowledge::handle("knowledgePin",&json!({"id":id,"files":c["attachmentIds"]}))?;
+                args["materials"].as_array_mut().unwrap().extend(files.as_array().into_iter().flatten().cloned());
+                args["materials"]=crate::materials::validate(&args["materials"])?;
+            }
+        }
+        if c["new"]==true||apply{
+            job.lock().ready()?;
+            let created=workspace::handle(if c["new"]==true{"create"}else{"saveMaterials"},&args)?;
+            {
+                let mut s=job.lock();
+                s.knowledge_version=created["version"].as_u64();
+                if c["new"]==true{s.acts.insert("create".to_owned());s.ui["created"]=json!(true)}
+                if apply{s.ui["materialsApplied"]=json!(true)}
+                s.push("ok",if apply{"已在部署时应用选中的资料。"}else{"已创建独立实例。"});s.persist();
+            }
+            if apply&&let Err(e)=crate::knowledge::handle("knowledgePublished",&json!({"id":id})){
+                job.lock().push("error",&format!("知识已保存，导出副本失败。{e}"))
+            }
         }
         path
     };
     job.lock().ready()?;
-    if c["quick"]==true{return quick::run(job)}
-    if c["task"]=="deploy" && workspace::assistant(&field(c,"id"))?.is_none(){
-        workspace::remember_assistant(&field(c,"id"),&field(c,"kind"),&field(c,"custom"))?;
+    if c["task"]!="connect" && workspace::assistant(&field(c,"id"))?.is_none(){
+        store_robot(&field(c,"id"),&c["robot"])?;
     }
+    if c["quick"]==true{return quick::run(job)}
     let result=session::run(job,&work,&message);
     {
         let mut s=job.lock();
@@ -498,12 +653,16 @@ fn execute(job:&Session)->Res<()>{
     }
     quick::run(job)
 }
+pub(crate) fn operation_lock()->Res<fs::File>{
+    let lock=fs::OpenOptions::new().create(true).truncate(false).read(true).write(true).open(job_root()?.join("active.lock"))
+        .map_err(|_|"无法取得本机任务锁。")?;
+    lock.try_lock().map_err(|_|"另一个 LabTwin 窗口正在执行任务。请先在原窗口处理。")?;
+    Ok(lock)
+}
 fn start(config:Value)->Res<Value>{
     let mut current=jobs();
     if current.as_ref().is_some_and(|j|j.lock().running){return Err("已有助手正在接管本机任务。".into())}
-    let lock=fs::OpenOptions::new().create(true).truncate(false).read(true).write(true).open(job_root()?.join("active.lock"))
-        .map_err(|_|"无法取得本机任务锁。")?;
-    lock.try_lock().map_err(|_|"另一个 LabRelay 窗口正在执行任务。请先在原窗口处理。")?;
+    let lock=operation_lock()?;
     let job=Job::new(config);
     if job.cfg["quick"]==true{
         let mut s=job.lock();
@@ -533,10 +692,34 @@ pub fn handle(op:&str,a:&Value)->Res<Value>{
         "agentLast"=>checkpoint(),
         "agentStart"=>start(task_config(a)?),
         "agentPreview"=>Ok(json!({"text":prompt(&task_config(a)?)?})),
-        "agentPoll"|"agentReply"|"agentSteer"|"agentCancel"=>{
+        "agentDirectory"|"agentScopes"|"agentPoll"|"agentReply"|"agentSteer"|"agentCancel"=>{
             let job=jobs().clone().ok_or("本次窗口没有运行中的助手。")?;
             if job.lock().ui["run"]!=a["run"]{return Err("任务已经变化。".into())}
             match op{
+                "agentDirectory"=>{
+                    let check=||->Res<()>{
+                        let s=job.lock();s.ready()?;
+                        if s.ui["quick"]!=true||!s.acts.contains("all-scopes-verified")||
+                            s.ui["pending"]["type"]!="audience"||s.ui["pending"]["nonce"]!=a["nonce"]||s.reply.is_some(){
+                            return Err("当前未在设置成员，目录请求已结束。".into())
+                        }
+                        Ok(())
+                    };
+                    check()?;
+                    let data=crate::docker::directory_request(&field(&job.cfg,"id"),a)?;
+                    check()?;
+                    if field(a,"query").is_empty(){
+                        *job.audience_tenant.lock().unwrap()=data["tenant"].as_str().filter(|t|!t.is_empty()).map(String::from);
+                    }
+                    Ok(data)
+                }
+                "agentScopes"=>{
+                    let s=job.lock();s.ready()?;
+                    if !s.ui["scopeCheck"].is_object(){return Err("当前没有待处理的权限申请。".into())}
+                    job.scope_signal.store(if a["open"]==true{2}else{1},std::sync::atomic::Ordering::Release);
+                    job.wake.notify_all();
+                    Ok(json!({}))
+                }
                 "agentSteer"=>{
                     if job.cfg["quick"]==true{return Err("自动部署按选定范围运行。请在「自定义部署」中交给助手。".into())}
                     let text=field(a,"text");
@@ -558,6 +741,43 @@ pub fn handle(op:&str,a:&Value)->Res<Value>{
             }
         }
         _=>Err("未知的任务操作。".into())
+    }
+}
+
+/// Run the same study engine as the WebView for unattended, draft-only review.
+/// This entry point cannot publish, claim owner preferences, grant approvals,
+/// select project files, or change a running service.
+pub fn whole_library_draft(id:&str,kind:&str,guide:&str)->Res<bool>{
+    workspace::path_for(id)?;
+    let mut cfg=task_config(&json!({"task":"distill","kind":kind,"id":id,"scope":"all",
+        "settings":{"effort":"medium"},"instructions":guide}))?;
+    cfg["unattended"]=json!(true);
+    let mut draft=crate::knowledge::handle("knowledgeOpen",&json!({"id":id}))?;
+    if draft["unstructured"]==true{
+        draft=crate::knowledge::handle("knowledgeClear",&json!({"id":id,"revision":draft["revision"]}))?;
+    }
+    cfg["revision"]=draft["revision"].clone();
+    start(cfg)?;
+    let job=jobs().clone().ok_or("蒸馏任务未能启动。")?;
+    let mut last=Value::Null;
+    loop{
+        let (active,state,pending,run)={
+            let s=job.lock();
+            let mut summary=json!({"status":s.ui["status"],"stats":s.ui["study"],"calls":s.calls});
+            if let Some(last)=s.ui["events"].as_array().and_then(|list|list.last()){
+                summary["event"]=last["kind"].clone();
+            }
+            if !s.running&&s.ui["status"]=="failed"{summary["failure"]=json!(crate::output::clean(&field(&s.ui,"notice")))}
+            (s.running,summary,s.ui["pending"].clone(),s.ui["run"].clone())
+        };
+        if state!=last{println!("{state}");last=state}
+        if !active{return Ok(last["status"]=="completed")}
+        // Even if a client creates a native dialog, do not answer as the owner.
+        if pending.is_object(){
+            let _=job.answer(&json!({"run":run,"nonce":pending["nonce"],"approved":false,
+                "answer":"跳过本题","selected":[],"paths":[]}));
+        }
+        thread::sleep(Duration::from_millis(300));
     }
 }
 
@@ -621,6 +841,28 @@ mod tests {
             thread::sleep(Duration::from_millis(5));
         }
         panic!("no pending request")
+    }
+    #[test]
+    fn deployment_picker_rejects_unverified_tenant_stale_replies_and_other_jobs(){
+        let job=Job::new(json!({"task":"deploy","id":"qa-audience","quick":true}));
+        job.lock().ui["quick"]=json!(true);
+        let waiter=job.clone();
+        let t=thread::spawn(move||waiter.ask(json!({"type":"audience","question":"成员",
+            "access":{"tenant":"","revision":"test-only","base":["ou_fixture"]}})));
+        let p=wait(&job);
+        let reply=json!({"run":job.snapshot()["run"],"nonce":p["nonce"],"approved":true,
+            "revision":"test-only","tenant":"unverified_tenant","groups":[],"users":[]});
+        assert!(job.answer(&reply).unwrap_err().contains("飞书授权"));
+        job.lock().acts.insert("all-scopes-verified".into());
+        assert!(job.answer(&reply).unwrap_err().contains("核实机构"));
+        let mut stale=reply.clone();stale["run"]=json!("other-run");
+        assert!(job.answer(&stale).is_err());
+        stale=reply.clone();stale["nonce"]=json!(0);
+        assert!(job.answer(&stale).is_err());
+        let saved=job.lock().safe_snapshot().to_string();
+        assert!(!saved.contains("ou_fixture")&&!saved.contains("unverified_tenant"));
+        job.stop().unwrap();
+        assert!(t.join().unwrap().is_err());
     }
     #[test]
     fn cancel_releases_wait_and_invalidates_approval(){

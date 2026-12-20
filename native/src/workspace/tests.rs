@@ -24,6 +24,16 @@ impl Drop for TestHome {
 }
 
 #[test]
+fn audience_urls_are_derived_from_the_bound_application_only(){
+    assert_eq!(portal_url("cli_test01","feishu",true).unwrap(),"https://www.feishu.cn/admin/appCenter/manage/cli_test01");
+    assert_eq!(portal_url("cli_test01","feishu",false).unwrap(),"https://open.feishu.cn/app/cli_test01/auth");
+    assert_eq!(portal_url("cli_a","lark",false).unwrap(),"https://open.larksuite.com/app/cli_a/auth");
+    assert!(portal_url("cli_test01","other.example",false).is_err());
+    for bad in ["cli_", "cli_test/path","cli_test?url=evil","cli_user#fragment","test.example","cli_x&b","cli_y%20"]{
+        assert!(portal_url(bad,"feishu",true).is_err());
+    }
+}
+#[test]
 fn invalid_ids_and_credentials_do_not_leave_directories() {
     let t = TestHome::new();
     for s in ["", "..","../x","A","foo\\bar","con","com1","aux","ab-","a:b","a.b","a\n","中","1a","-x"] {
@@ -198,4 +208,61 @@ fn large_history_exports_a_bounded_portable_chain() {
     assert_eq!(restored["notes"],format!("20-{large}"));
     let prior = t.run("rollback",json!({"id":"destination"}));
     assert_eq!(prior["notes"],format!("19-{large}"));
+}
+
+#[test]
+fn approved_hermes_files_follow_revision_and_rollback() {
+    let t=TestHome::new();
+    let dir=t.0.join("demo");
+    let item=json!({"key":"c".repeat(64),"hash":"a".repeat(64),"kind":"skill","title":"R81",
+        "body":"Procedure\nStep one\nStep two\nPRIVATE_DETAIL","source":"Codex","location":"never/export"});
+    let p=t.run("create",json!({"id":"demo","name":"demo","domain":"lab","scope":"demo","materials":[item]}));
+    assert_eq!(p["skillCount"],1);
+    assert!(!p.to_string().contains("PRIVATE_DETAIL"));
+    stage_at(&dir,"demo").unwrap();
+    let file=dir.join(format!("state/labrelay/skills/{}/SKILL.md","c".repeat(64)));
+    assert!(read(&file).unwrap().contains("PRIVATE_DETAIL"));
+    assert!(!read(&dir.join(SOUL)).unwrap().contains("PRIVATE_DETAIL"));
+    t.fail("saveMaterials",json!({"id":"demo","version":0,"materials":[]}));
+    t.run("saveMaterials",json!({"id":"demo","version":1,"materials":[]}));
+    stage_at(&dir,"demo").unwrap();
+    assert!(!file.exists());
+    let p=t.run("rollback",json!({"id":"demo","version":2}));
+    assert_eq!(p["skillCount"],1);
+    stage_at(&dir,"demo").unwrap();
+    assert!(file.exists());
+    let result=t.run("backup",json!({"id":"demo"}));
+    let raw=read(Path::new(result["path"].as_str().unwrap())).unwrap();
+    assert!(!raw.contains("never/export"));
+    let backup:Value=serde_json::from_str(&raw).unwrap();
+    let restored=t.run("restore",json!({"id":"restored","backup":backup}));
+    assert_eq!(restored["skillCount"],1);
+    assert_eq!(t.run("materials",json!({"id":"restored"}))[0]["body"],item["body"]);
+}
+
+#[test]
+fn checked_topics_join_selected_chapters_and_forget_revoked_text(){
+    let t=TestHome::new();
+    let dir=t.0.join("demo");
+    let mut method=json!({"source":"AI 蒸馏","title":"Measurement","domain":"Testing","hash":"b".repeat(64),
+        "section":"SKILL","key":"a".repeat(64),"kind":"skill","body":"PUBLIC_APPROACH","queries":["How can I calibrate?"]});
+    let case=json!({"source":"AI 蒸馏","title":"Measurement","domain":"Testing","hash":"c".repeat(64),
+        "section":"CASES","key":"d".repeat(64),"kind":"memory","body":"ONLY_APPROVED_EXAMPLE"});
+    t.run("create",json!({"id":"demo","name":"demo","domain":"lab","scope":"demo","materials":[method,case]}));
+    stage_at(&dir,"demo").unwrap();
+    let manifest=dir.join("state/labrelay/index.json");
+    let v:Value=serde_json::from_str(&read(&manifest).unwrap()).unwrap();
+    let joined=dir.join("state/labrelay").join(v["v1-3"].as_str().unwrap());
+    let body=read(&joined).unwrap();
+    assert!(body.contains("PUBLIC_APPROACH")&&body.contains("ONLY_APPROVED_EXAMPLE"));
+    let soul=read(&dir.join(SOUL)).unwrap();
+    assert!(soul.contains("v1-3")&&soul.contains("How can I calibrate?"));
+    assert!(!soul.contains("ONLY_APPROVED_EXAMPLE"));
+    method["body"]=json!("CURRENT_APPROACH");
+    t.run("saveMaterials",json!({"id":"demo","version":1,"materials":[method]}));
+    stage_at(&dir,"demo").unwrap();
+    assert!(!joined.exists());
+    let v:Value=serde_json::from_str(&read(&manifest).unwrap()).unwrap();
+    assert_eq!(v.as_object().unwrap().len(),1);
+    assert!(read(&dir.join(SOUL)).unwrap().contains("v2-1"));
 }

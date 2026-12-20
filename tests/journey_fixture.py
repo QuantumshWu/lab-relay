@@ -8,7 +8,7 @@ import time
 
 
 HOME = Path(__file__).resolve().parent
-APP = HOME / "LabRelay.exe"
+APP = HOME / "LabTwin.exe"
 TARGET = HOME / "LABRELAY_HOME/journey-film"
 
 
@@ -25,7 +25,9 @@ def docker(args):
     elif args[:2] == ["compose", "version"]:
         print("2.35.1")
     elif args[:2]==["image","inspect"]:
-        print("linux|amd64|ae64bff6de31e195696d187514f34f16859ce27915f4bc54637dfc1d7749d968|[/opt/hermes/docker/entrypoint-dispatch.sh]|40")
+        label=(HOME/"assets/image/Dockerfile").read_text(encoding="utf8").split('io.labrelay.runtime="')[1].split('"')[0]
+        release=json.loads((HOME/"assets/image/channel.json").read_text(encoding="utf8"))
+        print(f"linux|amd64|{label}|bundled-v1|[/opt/hermes/docker/entrypoint-dispatch.sh]|1.0.4-2.0.1-r7|{release['digest']}")
     elif args[0] == "ps":
         assert "label=com.docker.compose.project=labrelay-journey-film" in args
         if (HOME / "running").exists():
@@ -90,7 +92,7 @@ def cli(args):
     assert "docker" in prompt and "guard.py --check" in prompt and "LABRELAY_OK" in prompt
     assert all(item in prompt for item in ["--instance-status", "--prepare-image --confirmed", "--check-host", "instance_dialog", "inspect_instance"])
     for token in ["{{ROOT}}","{{ARCHIVE}}","{{LAUNCHER}}","{{ID}}","{{IMAGE}}","{{REGISTRY}}"]:assert token not in prompt
-    assert "journey-film" in prompt and "labrelay/hermes-feishu:" in prompt
+    assert "journey-film" in prompt and "ghcr.io/quantumshwu/labrelay-hermes-feishu:" in prompt
     assert "run_action" not in prompt and "SKILL.md" not in prompt[:50]
     mark("prompt:ready")
     resumed=(HOME/"paused").exists()
@@ -106,7 +108,7 @@ def cli(args):
         send(method=method,id=300+index,params={"threadId":"test","turnId":"t1",**kwargs})
         r=receive();assert r["id"]==300+index and "result" in r,r.get("method")
         return r["result"]
-    def gui(name,**a):
+    def gui(name,/,**a):
         r=server("item/tool/call",tool="labrelay_"+name,arguments=a,callId=name)
         assert r["success"],name
         mark("ui:"+name)
@@ -140,12 +142,15 @@ def cli(args):
         raise AssertionError("Expected cancellation")
     (HOME/"docker_install").touch();(HOME/"docker_start").touch()
     text("我已核对断点，将继续准备 Docker。")
-    end(command("docker image inspect labrelay/hermes-feishu:1.0.4-2.0.1-r1"))
+    end(command("docker image inspect ghcr.io/quantumshwu/labrelay-hermes-feishu:1.0.4-2.0.1-r7"))
+    cfg=gui("configure_robot",name="本地配置测试",domain="光学测量",effort="medium")
+    assert cfg["domain"]=="光学测量" and cfg["settings"]["effort"]=="medium"
     for op in ("setup","feishu","access"):
         assert gui("instance_dialog",action=op)["approved"];mark("dialog:"+op)
-    assert gui("instance_dialog",action="publish",notes="本地试点样品测量值 37 Ω。")["version"]==2
-    assert gui("instance_dialog",action="skill",title="单位换算",body="先核对单位，1 kΩ 等于 1000 Ω。")["version"]==3
+    assert gui("instance_dialog",action="publish",notes="本地试点样品测量值 37 Ω。")["version"]==3
+    assert gui("instance_dialog",action="skill",title="单位换算",body="先核对单位，1 kΩ 等于 1000 Ω。")["version"]==4
     assert "单位换算" in (TARGET/"published/SOUL.md").read_text(encoding="utf8")
+    assert json.loads((TARGET/"assistant.json").read_text(encoding="utf8"))["settings"]["effort"]=="medium"
     mark("knowledge:two-reviews")
     end(command("docker compose run --rm hermes /opt/hermes/.venv/bin/python /opt/lab/policy/guard.py --check"))
     end(command("docker compose up -d hermes"))
@@ -159,6 +164,7 @@ if __name__=='__main__':
     try:
         assert (HOME/"is-fixture").is_file()
         if sys.argv[1]=="docker.exe":docker(sys.argv[2:])
+        elif sys.argv[1:]==["codex.exe","debug","models","--bundled"]:print('{"models":[]}')
         elif sys.argv[1]=="codex.exe":cli(sys.argv[2:])
         else:raise AssertionError("unknown binary")
     except Exception as e:

@@ -1,4 +1,6 @@
 //! Local Docker Desktop only. No free-form commands, shell, or raw diagnostic text over IPC.
+#[path="image_cleanup.rs"]
+pub(crate) mod image_cleanup;
 use crate::{workspace,image};
 use serde_json::{json, Value};
 use std::env;
@@ -11,6 +13,7 @@ use std::time::{Duration, Instant};
 use std::os::windows::process::CommandExt;
 
 type Res<T> = Result<T, String>;
+#[path="tex.rs"] pub(crate) mod tex;
 const HOST: &str = "npipe:////./pipe/docker_engine";
 const LIMIT: usize = 512 * 1024;
 const NOT_INSTALLED: &str = "未在默认位置找到 Docker Desktop。请安装或检查 Windows 安装位置。";
@@ -66,28 +69,30 @@ impl Capture {
     fn success(&self) -> bool { self.code == Some(0) }
 }
 
-fn drain(mut pipe: impl Read) -> std::io::Result<(String, bool)> {
+fn drain(pipe:impl Read)->std::io::Result<(String,bool)>{drain_capped(pipe,LIMIT)}
+fn drain_capped(mut pipe: impl Read,cap:usize) -> std::io::Result<(String, bool)> {
     let mut kept = Vec::new();
     let mut truncated = false;
     let mut buf = [0u8; 8192];
     loop {
         let size = pipe.read(&mut buf)?;
         if size == 0 { break; }
-        let n = size.min(LIMIT - kept.len());
+        let n = size.min(cap - kept.len());
         kept.extend_from_slice(&buf[..n]);
         truncated |= n < size;
     }
     Ok((String::from_utf8_lossy(&kept).into_owned(), truncated))
 }
 
-fn hidden(cmd: &mut Command, seconds: u64) -> Res<Capture> {
+fn hidden(cmd:&mut Command,seconds:u64)->Res<Capture>{captured(cmd,seconds,Stdio::null(),LIMIT)}
+fn captured(cmd:&mut Command, seconds:u64,stdin:Stdio,cap:usize)->Res<Capture>{
     #[cfg(windows)]
     cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
-    let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped())
+    let mut child = cmd.stdin(stdin).stdout(Stdio::piped()).stderr(Stdio::piped())
         .spawn().map_err(|_| "无法启动 Docker Desktop 命令行。")?;
     let stdout = child.stdout.take().ok_or("未能建立 Docker 输出通道。")?;
     let stderr = child.stderr.take().ok_or("未能建立 Docker 诊断通道。")?;
-    let out = thread::spawn(move || drain(stdout));
+    let out = thread::spawn(move || drain_capped(stdout,cap));
     let err = thread::spawn(move || drain(stderr));
     let began = Instant::now();
     let status = loop {
@@ -174,55 +179,134 @@ fn parse_project(list:&str,root:&Path)->Res<Project>{
 #[cfg(test)]
 fn owned(list:&str,root:&Path)->Res<Option<Container>>{Ok(parse_project(list,root)?.gateway)}
 
-fn image_state(exe:&Path,tag:&str)->Res<bool>{
-    let out=hidden(cli(exe).args(["image","inspect",tag,"--format",r#"{{.Os}}|{{.Architecture}}|{{index .Config.Labels "io.labrelay.runtime"}}|{{.Config.Entrypoint}}|{{len .RootFS.Layers}}"#]),35)?;
+// The manifest and the image config are both content addressed. Docker
+// Desktop's containerd store reports the former as .Id, classic Docker the latter.
+fn inspect_runtime(exe:&Path,tag:&str)->Res<Option<String>>{
+    let fmt=concat!(r#"{{.Os}}|{{.Architecture}}|{{index .Config.Labels "io.labrelay.runtime"}}|"#,
+        r#"{{index .Config.Labels "io.labtwin.xelatex"}}|{{.Config.Entrypoint}}|"#,
+        r#"{{index .Config.Labels "org.opencontainers.image.version"}}|{{.Id}}"#);
+    let out=hidden(cli(exe).args(["image","inspect",tag,"--format",fmt]),35)?;
     if !out.success(){
         let error=out.err.to_ascii_lowercase();
-        if error.contains("no such image")||error.contains("no such object")||error.contains("not found"){return Ok(false)}
-        return Err("无法核对 Docker 镜像。请检查引擎与注册表设置。".into())
+        if error.contains("no such image")||error.contains("no such object")||error.contains("not found"){return Ok(None)}
+        return Err("无法核对 Docker 镜像，请检查 Docker Desktop。".into())
     }
-    if out.out.trim()!=format!("linux|amd64|{}|[/opt/hermes/docker/entrypoint-dispatch.sh]|40",image::LABEL){
-        return Err("本机同名镜像不符合本版运行层标记，未覆盖原有内容。".into())
-    }
-    Ok(true)
+    check_runtime_identity(out.out.trim(),&image::channel()?).map(Some)
 }
-fn prepare_image(exe:&Path)->Res<&'static str>{
+
+fn check_runtime_identity(line:&str,channel:&image::Channel)->Res<String>{
+    let version=image::TAG.rsplit(':').next().unwrap();
+    let expected=format!("linux|amd64|{}|bundled-v1|[/opt/hermes/docker/entrypoint-dispatch.sh]|{version}|",image::LABEL);
+    if let Some(id)=line.strip_prefix(&expected) && (id==channel.digest||id==channel.config){
+        return Ok(id.to_string())
+    }
+    Err("本机同名镜像与这版 LabTwin 的摘要或内置组件不符，已保留原有内容。请先在「管理」核对。".into())
+}
+fn image_state(exe:&Path,tag:&str)->Res<bool>{Ok(inspect_runtime(exe,tag)?.is_some())}
+
+#[derive(Default)]
+struct Layers{
+    listed:std::collections::BTreeSet<String>,finished:std::collections::BTreeSet<String>
+}
+impl Layers{
+    fn observe(&mut self,line:&str){
+        let Some((key,status))=line.trim().split_once(": ")else{return};
+        if key.len()!=12||!key.bytes().all(|b|b.is_ascii_hexdigit()){return}
+        match status{
+            "Pulling fs layer"=>{self.listed.insert(key.into());}
+            "Already exists"|"Download complete"|"Pull complete"=>{
+                self.listed.insert(key.into());self.finished.insert(key.into());
+            }
+            _=>{}
+        }
+    }
+    fn status(&self,seconds:u64,attempt:u64)->String{
+        let retry=if attempt>1{format!("第 {attempt} 次连接 · ")}else{String::new()};
+        let detail=if self.listed.is_empty(){"正在连接公共镜像仓库".to_owned()}
+            else if self.listed.len()==self.finished.len(){"正在解压并核验统一镜像".to_owned()}
+            else{format!("正在下载统一镜像，已准备 {}/{} 层",self.finished.len(),self.listed.len())};
+        format!("{retry}{detail} · 已用 {seconds} 秒")
+    }
+}
+
+// Pull only the compiled, public digest. A clean configuration prevents a
+// stale private GHCR credential in the user's Docker profile from breaking it.
+fn fetch_public<F:FnMut(&str)->Res<()>>(exe:&Path,reference:&str,mut tick:F)->Res<()>{
+    use std::io::{BufRead,BufReader};
+    let dir=workspace::child(&crate::data()?,&format!(".pull-{}-{}",std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos()))?;
+    std::fs::create_dir(&dir).map_err(|_|"无法准备匿名镜像下载。")?;
+    let result=(||->Res<()>{
+        let start=Instant::now();
+        let mut layers=Layers::default();
+        for attempt in 1..=3{
+            tick(&layers.status(start.elapsed().as_secs(),attempt))?;
+            let mut child=cli(exe).env("DOCKER_CONFIG",&dir).args(["pull","--platform","linux/amd64",reference])
+                .creation_flags(0x08000000).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped())
+                .spawn().map_err(|_|"无法启动 Docker 下载。")?;
+            let (tx,rx)=std::sync::mpsc::channel::<String>();
+            for pipe in [Box::new(child.stdout.take().unwrap()) as Box<dyn Read+Send>,
+                         Box::new(child.stderr.take().unwrap()) as Box<dyn Read+Send>]{
+                let tx=tx.clone();
+                thread::spawn(move||{
+                    for line in BufReader::new(pipe).lines().map_while(Result::ok){
+                        if line.len()<100 && line.as_bytes().get(12)==Some(&b':'){let _=tx.send(line);}
+                    }
+                });
+            }
+            drop(tx);
+            let mut ping=Instant::now();
+            let status=loop{
+                for msg in rx.try_iter(){layers.observe(&msg)}
+                if let Some(status)=child.try_wait().map_err(|_|"镜像下载进程状态异常。")?{break status}
+                if ping.elapsed().as_secs()>=1{
+                    let update=if start.elapsed().as_secs()>3600{Err("下载超时。请检查到 ghcr.io 的连接或使用离线包。".to_owned())}
+                        else{tick(&layers.status(start.elapsed().as_secs(),attempt))};
+                    if let Err(e)=update{let _=child.kill();let _=child.wait();return Err(e)}
+                    ping=Instant::now();
+                }
+                thread::sleep(Duration::from_millis(140))
+            };
+            if status.success(){return Ok(())}
+            if attempt!=3{thread::sleep(Duration::from_millis(800*attempt));}
+        }
+        Err("公共镜像下载未完成。请检查 Docker 到 ghcr.io 的连接，点「续办」复用已下载的层，或将同版离线包解压至 EXE 旁。无需登录 GitHub。".into())
+    })();
+    let _=std::fs::remove_dir(&dir);
+    result
+}
+fn prepare_image_with<F:FnMut(&str)->Res<()>>(exe:&Path,mut tick:F)->Res<&'static str>{
     let lock=std::fs::OpenOptions::new().create(true).read(true).write(true).truncate(false)
         .open(crate::data()?.join("prepare-image.lock")).map_err(|_|"无法取得镜像准备锁。")?;
     lock.try_lock().map_err(|_|"本机已有镜像准备任务，请等待其完成。")?;
-    if image_state(exe,image::TAG)?{return Ok("已复用本机的公共镜像。")}
+    if image_state(exe,image::TAG)?{return Ok("已复用本机统一镜像。")}
+    let remote=image::registry()?;
     let detail=if let Some(file)=image::archive(){
+        tick("正在核对并导入统一离线镜像…")?;
         image::verify_file(&file)?;
         if !hidden(cli(exe).args(["load","--platform","linux/amd64","--input"]).arg(file),3600)?.success(){
             return Err("Docker 未能导入离线镜像。请检查 Linux 引擎及可用空间。".into())
         }
-        "已校验并导入离线镜像。"
-    }else if let Some(remote)=image::registry()?{
-        if !hidden(cli(exe).args(["pull","--platform","linux/amd64",&remote]),3600)?.success(){
-            return Err("无法下载指定摘要的团队镜像，请核对 GHCR 登录和网络。".into())
-        }
-        if !image_state(exe,&remote)?||!hidden(cli(exe).args(["tag",&remote,image::TAG]),60)?.success(){
-            return Err("无法核对或标记团队镜像。".into())
-        }
-        "已准备指定摘要的 GHCR 公共镜像。"
+        "已校验并导入统一离线镜像。"
     }else{
-        let ctx=image::stage()?;
-        if !hidden(cli(exe).args(["build","--network","none","--platform","linux/amd64","--tag",image::TAG]).arg(ctx),3600)?.success(){
-            return Err("无法构建公共镜像。请检查 Docker Hub 连接及磁盘空间，或使用离线镜像。".into())
+        if !image_state(exe,&remote)?{fetch_public(exe,&remote,&mut tick)?;}
+        tick("正在校验 Hermes、飞书与 XeLaTeX 统一镜像…")?;
+        if !image_state(exe,&remote)?{return Err("未找到刚下载的镜像摘要。".into())}
+        if !image_state(exe,image::TAG)?&&!hidden(cli(exe).args(["tag",&remote,image::TAG]),60)?.success(){
+            return Err("Docker 无法标记已校验的镜像。".into())
         }
-        "已从固定基础镜像和内嵌飞书依赖构建运行环境。"
+        "统一镜像已就绪，已包含中文排版环境。"
     };
     if !image_state(exe,image::TAG)? {return Err("镜像没有出现在当前 Docker 引擎中。".into())}
     Ok(detail)
 }
-
-pub fn image_ready()->Res<bool>{
-    image_state(&executable().ok_or(NOT_INSTALLED)?,image::TAG)
-}
-pub fn prepare_public_image()->Res<Value>{
+fn prepare_image(exe:&Path)->Res<&'static str>{prepare_image_with(exe,|_|Ok(()))}
+pub fn image_ready()->Res<bool>{image_state(&executable().ok_or(NOT_INSTALLED)?,image::TAG)}
+pub fn prepare_public_image()->Res<Value>{prepare_with_progress(|_|Ok(()))}
+pub fn prepare_with_progress<F:FnMut(&str)->Res<()>>(tick:F)->Res<Value>{
     let exe=executable().ok_or(NOT_INSTALLED)?;
     engine(&exe)?;
-    let result=prepare_image(&exe)?;
+    let result=prepare_image_with(&exe,tick)?;
     Ok(json!({"tag":image::TAG,"detail":result,"ready":true}))
 }
 
@@ -400,6 +484,63 @@ fn classify(output:&Capture) -> String {
 }
 
 /// App secrets never travel on command lines or in Codex prompts.
+pub fn inspect_scopes(id:&str,submit:bool)->Res<Value>{
+    workspace::verify_runtime(id)?;
+    let exe=executable().ok_or(NOT_INSTALLED)?;
+    let target=Target{exe,root:workspace::path_for(id)?,project:format!("labrelay-{id}")};
+    let out=hidden(target.compose().args(["run","--rm","--no-deps","--pull","never","-T","--user","hermes",
+        "--entrypoint","/opt/hermes/.venv/bin/python","hermes","-B","/opt/lab/policy/permission_batch.py",
+        if submit{"apply"}else{"check"}]),55)?;
+    if !out.success()||out.truncated{return Err("未能读取飞书正式授权状态。".into())}
+    let line=out.out.lines().find_map(|s|s.strip_prefix("LABTWIN_SCOPE ")).ok_or("未取得应用权限清单。")?;
+    serde_json::from_str(line).map_err(|_|"飞书权限查询格式异常。".to_owned())
+}
+
+pub fn directory(id:&str,tenant_only:bool)->Res<Value>{
+    directory_read(id,tenant_only,"")
+}
+
+pub fn directory_request(id:&str,request:&Value)->Res<Value>{
+    let term=request["query"].as_str().unwrap_or("").trim();
+    if term.chars().count()>80 || term.chars().any(char::is_control) || workspace::looks_private(term){
+        return Err("请仅输入飞书姓名，不要填写凭据。".into())
+    }
+    directory_read(id,false,term)
+}
+
+fn directory_read(id:&str,tenant_only:bool,term:&str)->Res<Value>{
+    workspace::verify_runtime(id)?;
+    let target=Target{exe:executable().ok_or(NOT_INSTALLED)?,root:workspace::path_for(id)?,project:format!("labrelay-{id}")};
+    let mut cmd=cli(&target.exe);
+    if let Some(c)=target.current()?.filter(|c|c.state=="running"){
+        cmd.args(["exec","-i","--user","hermes",&c.id,"/opt/hermes/.venv/bin/python"]);
+    }else{
+        // During first setup no gateway is allowed to accept traffic yet.
+        // The roster process receives just the app's existing read-only .env.
+        if !image_state(&target.exe,image::TAG)?{return Err("请先准备运行镜像。".into())}
+        let file=workspace::child(&target.root,"state/.env")?;
+        if !file.is_file()||file.to_string_lossy().contains(','){return Err("请检查应用配置路径。".into())}
+        cmd.args(["run","--rm","-i","--pull","never","--user","hermes","--read-only","--cap-drop=ALL",
+            "--security-opt=no-new-privileges","--memory=384m","--pids-limit=32","--tmpfs","/tmp:rw,noexec,nosuid,size=12m",
+            "--mount",&format!("type=bind,source={},target=/opt/data/.env,readonly",file.display()),
+            "--entrypoint","/opt/hermes/.venv/bin/python",image::TAG]);
+    }
+    cmd.args(["-I","-B","-c",include_str!("roster.py")]);
+    if tenant_only{cmd.arg("--tenant");}
+    // A person's name belongs in a short-lived pipe, not in the process
+    // command line, Docker configuration, logs or a deployment checkpoint.
+    let r=if term.is_empty(){hidden(&mut cmd,70)?}else{
+        use std::io::Write;
+        let (r,mut w)=std::io::pipe().map_err(|_|"无法启动姓名查询。")?;
+        w.write_all(term.as_bytes()).map_err(|_|"无法传递查询条件。")?;
+        drop(w);
+        captured(cmd.arg("--search"),70,Stdio::from(r),LIMIT)?
+    };
+    if !r.success()||r.truncated{return Err("读取飞书成员和群组失败，请检查网络及应用通讯录权限。".into())}
+    let data:Value=serde_json::from_str(&r.out).map_err(|_|"目录响应无效。")?;
+    if !data["users"].is_array()||!data["groups"].is_array()||!data["tenant"].is_string(){return Err("未能核对飞书机构。".into())}
+    Ok(data)
+}
 pub fn binding(id:&str)->Res<std::process::Child>{
     workspace::verify_runtime(id)?;
     let root=workspace::path_for(id)?;
@@ -440,6 +581,269 @@ pub fn open_pipe(id:&str)->Res<Option<std::process::Child>>{
     Ok(Some(child))
 }
 
+// Removal never runs Compose or reads a command from the instance. Its current
+// runtime files may belong to a previous release or be damaged.
+mod removal {
+    use super::*;
+    use sha2::{Digest,Sha256};
+    use std::{collections::BTreeMap,fs};
+
+    const CHANGED:&str="机器人或 Docker 资源已变更，请重新查看并确认删除范围。";
+    const SHARED:&str="这个机器人的工作卷或网络仍被其他容器使用，已停止删除。";
+    const UNPROVEN:&str="存在同名残留卷或网络，但没有能确认其原目录的容器或记录。为保护数据，未执行删除。";
+    const RECEIPT:&str=".docker-removal.json";
+
+    #[derive(Default, PartialEq)]
+    struct Plan {
+        // Stable service order stops the gateway before the worker.
+        containers:Vec<(String,String)>,
+        anonymous:Vec<String>,
+        networks:BTreeMap<String,String>,
+        volumes:BTreeMap<String,String>,
+    }
+    fn fingerprint(v:&Value)->String{format!("{:x}",Sha256::digest(v.to_string().as_bytes()))}
+    fn full_id(id:&str)->bool{id.len()==64&&id.bytes().all(|c|c.is_ascii_hexdigit())}
+    fn inspection(target:&Target,args:&[&str])->Res<String>{
+        let r=hidden(cli(&target.exe).args(args),20)?;
+        if permission_denied(&r){return Err(PIPE_DENIED.into())}
+        if !r.success()||r.truncated{return Err("Docker 资源归属核对失败，请检查引擎并刷新。".into())}
+        Ok(r.out)
+    }
+    fn metadata(target:&Target,kind:&str,key:&str,format:&str)->Res<Value>{
+        let data=inspection(target,&[kind,"inspect","--format",format,key])?;
+        serde_json::from_str(&data).map_err(|_|FOREIGN.into())
+    }
+    fn verified_path(labels:&Value,root:&Path)->Res<bool>{
+        let wd=&labels["com.docker.compose.project.working_dir"];
+        let cfg=&labels["com.docker.compose.project.config_files"];
+        if wd.is_null()&&cfg.is_null(){return Ok(false)}
+        if !same_dir(wd.as_str().unwrap_or(""),root)||
+            !same_dir(cfg.as_str().unwrap_or(""),&root.join("compose.yaml")){return Err(FOREIGN.into())}
+        Ok(true)
+    }
+    fn resource_tag(project:&str,kind:&str,name:&str,labels:&Value)->Res<String>{
+        let role=labels[format!("com.docker.compose.{kind}")].as_str().unwrap_or("");
+        if labels["com.docker.compose.project"]!=project||
+            !matches!((kind,role),("volume","work-link"|"workspace")|("network","default"))||
+            format!("{project}_{role}")!=name{return Err(FOREIGN.into())}
+        Ok(role.to_owned())
+    }
+    fn validate_users(plan:&Plan,users:&str)->Res<()>{
+        for id in users.lines().filter(|s|!s.is_empty()){
+            if !full_id(id)||!plan.containers.iter().any(|(own,_)|own==id){return Err(SHARED.into())}
+        }
+        Ok(())
+    }
+    fn volume_stamp(t:&Target,name:&str)->Res<(String,bool)>{
+        // Docker volumes have no immutable ID. Include creation time, exact
+        // labels and driver in the confirmation and check them again at rm.
+        let v=metadata(t,"volume",name,"[{{json .Name}},{{json .CreatedAt}},{{json .Driver}},{{json .Labels}},{{json .Options}}]")?;
+        resource_tag(&t.project,"volume",name,&v[3])?;
+        if v[0]!=name||v[1].as_str().is_none_or(str::is_empty)||v[2]!="local"||
+            !(v[4].is_null()||v[4].as_object().is_some_and(|o|o.is_empty())){
+            return Err(FOREIGN.into())
+        }
+        Ok((fingerprint(&json!([t.root,v])),verified_path(&v[3],&t.root)?))
+    }
+    fn network_stamp(t:&Target,id:&str,plan:&Plan)->Res<(String,bool)>{
+        let v=metadata(t,"network",id,"[{{json .Name}},{{json .Driver}},{{json .Scope}},{{json .Labels}},{{json .Containers}}]")?;
+        resource_tag(&t.project,"network",v[0].as_str().unwrap_or(""),&v[3])?;
+        if v[1]!="bridge"||v[2]!="local"{return Err(FOREIGN.into())}
+        if !v[4].is_null(){
+            for cid in v[4].as_object().ok_or(FOREIGN)?.keys(){validate_users(plan,cid)?}
+        }
+        Ok((fingerprint(&json!([t.root,id,v[0],v[1],v[2],v[3]])),verified_path(&v[3],&t.root)?))
+    }
+    fn previous(root:&Path)->Res<Value>{
+        let file=workspace::child(root,RECEIPT)?;
+        if !file.try_exists().map_err(|_|FOREIGN)?{return Ok(json!({}))}
+        if !fs::metadata(&file).is_ok_and(|m|m.is_file()&&m.len()<=4096){return Err(FOREIGN.into())}
+        serde_json::from_slice(&fs::read(file).map_err(|_|FOREIGN)?).map_err(|_|FOREIGN.into())
+    }
+    fn collect(t:&Target)->Res<Plan>{
+        let mut plan=Plan::default();
+        let mut mounts=BTreeMap::new();
+        let mut network_modes=Vec::new();
+        let project=t.containers()?;
+        for (role,item) in [("hermes",project.gateway),("work",project.work)]{
+            let Some(c)=item else{continue};
+            if !matches!(c.state.as_str(),"running"|"exited"|"created"){
+                return Err("容器正在切换状态或暂停中，请先恢复或停止该实例。".into())
+            }
+            let v=metadata(t,"container",&c.id,"[{{json .Config.Labels}},{{json .Mounts}},{{json .HostConfig.NetworkMode}}]")?;
+            if v[0]["com.docker.compose.project"]!=t.project||
+                v[0]["com.docker.compose.service"]!=role||!verified_path(&v[0],&t.root)?{
+                return Err(FOREIGN.into())
+            }
+            for m in v[1].as_array().ok_or(FOREIGN)?{
+                let key=match m["Destination"].as_str(){
+                    Some("/workspace") if role=="work"=>"workspace",
+                    Some("/run/lab-work")=>"work-link",
+                    Some("/opt/data") if role=="work"&&m["Type"]=="volume"=>{
+                        let name=m["Name"].as_str().filter(|s|full_id(s)).ok_or(FOREIGN)?;
+                        let meta=metadata(t,"volume",name,"[{{json .Driver}},{{json .Labels}},{{json .Options}}]")?;
+                        if meta[0]!="local"||meta[1]["com.docker.volume.anonymous"]!=""||!meta[2].is_null(){return Err(FOREIGN.into())}
+                        let users=inspection(t,&["ps","--all","--quiet","--no-trunc","--filter",&format!("volume={name}")])?;
+                        if users.trim()!=c.id{return Err(SHARED.into())}
+                        plan.anonymous.push(name.to_owned());
+                        continue
+                    }
+                    _ if m["Type"]=="volume"=>return Err(FOREIGN.into()),
+                    _=>continue,
+                };
+                let name=format!("{}_{key}",t.project);
+                if m["Type"]!="volume"||m["Name"]!=name{return Err(FOREIGN.into())}
+                mounts.insert(name,());
+            }
+            if let Some(mode)=v[2].as_str(){network_modes.push(mode.to_owned())}
+            plan.containers.push((c.id,c.state));
+        }
+        let receipt=previous(&t.root)?;
+        let filter=format!("label=com.docker.compose.project={}",t.project);
+        let vols=inspection(t,&["volume","ls","--filter",&filter,"--format","{{.Name}}"])?;
+        for name in vols.lines().filter(|v|!v.is_empty()){
+            if name!=format!("{}_workspace",t.project)&&name!=format!("{}_work-link",t.project){
+                return Err(FOREIGN.into())
+            }
+            let (stamp,has_path)=volume_stamp(t,name)?;
+            if !has_path&&!mounts.contains_key(name)&&receipt["volumes"][name]!=stamp{
+                return Err(UNPROVEN.into())
+            }
+            let users=inspection(t,&["ps","--all","--quiet","--no-trunc","--filter",&format!("volume={name}")])?;
+            validate_users(&plan,&users)?;
+            if plan.volumes.insert(name.to_owned(),stamp).is_some(){return Err(FOREIGN.into())}
+        }
+        if mounts.keys().any(|name|!plan.volumes.contains_key(name)){return Err(FOREIGN.into())}
+        let networks=inspection(t,&["network","ls","--no-trunc","--filter",&filter,"--format","{{.ID}}"])?;
+        for id in networks.lines().filter(|v|!v.is_empty()){
+            if !full_id(id)||!plan.networks.is_empty(){return Err(FOREIGN.into())}
+            let (stamp,has_path)=network_stamp(t,id,&plan)?;
+            let users=inspection(t,&["ps","--all","--quiet","--no-trunc","--filter",&format!("network={id}")])?;
+            validate_users(&plan,&users)?;
+            // A stopped container can have no live endpoint. Its persisted
+            // network mode still identifies the network used by Compose.
+            let default=format!("{}_default",t.project);
+            let linked=network_modes.iter().any(|m|m==id||m==&default)||!users.trim().is_empty();
+            if !has_path&&!linked&&receipt["networks"][id]!=stamp{
+                return Err(UNPROVEN.into())
+            }
+            plan.networks.insert(id.to_owned(),stamp);
+        }
+        Ok(plan)
+    }
+    fn never_started(root:&Path)->bool{
+        let Ok(entries)=fs::read_dir(root)else{return false};
+        for e in entries{
+            let Ok(e)=e else{return false};
+            let key=e.file_name().to_string_lossy().to_lowercase();
+            if matches!(key.as_str(),"model.lock"|"model.ready"|".resources.json"|RECEIPT)||
+                key.starts_with(".scope-request-"){return false}
+        }
+        let Ok(state)=workspace::child(root,"state")else{return false};
+        if state.try_exists().ok()==Some(false){return true}
+        let Ok(entries)=fs::read_dir(state)else{return false};
+        for e in entries{
+            let Ok(e)=e else{return false};
+            if e.file_name()!=".env"||workspace::check_link(&e.path()).is_err()||
+                !e.metadata().is_ok_and(|m|m.is_file()&&m.len()<=256){return false}
+            let Ok(config)=fs::read_to_string(e.path())else{return false};
+            let initial="FEISHU_ALLOW_ALL_USERS=false\nGATEWAY_ALLOW_ALL_USERS=false";
+            if !config.trim().is_empty()&&config.replace("\r\n","\n").trim()!=initial{return false}
+        }
+        true
+    }
+    pub(super) fn inspect(id:&str,expected:Option<&Value>)->Res<Value>{
+        let root=workspace::path_for(id)?;
+        if !root.is_dir(){return Err("待删除的机器人目录不存在。".into())}
+        let exe=executable().ok_or_else(||NOT_INSTALLED.to_owned())
+            .and_then(|p|engine(&p).map(|_|p));
+        let target=match exe{
+            Ok(exe)=>Some(Target{exe,root:root.clone(),project:format!("labrelay-{id}")}),
+            Err(_) if never_started(&root)=>None,
+            Err(e)=>return Err(format!("发现本机运行痕迹，需要核对容器和工作卷后才能删除。{e}")),
+        };
+        let plan=match &target{Some(t)=>collect(t)?,None=>Plan::default()};
+        let tag=fingerprint(&json!([root,plan.containers,plan.volumes,plan.anonymous,plan.networks,target.is_none()]));
+        let info=json!({"id":id,"containers":plan.containers.len(),"volumes":plan.volumes.len()+plan.anonymous.len(),
+            "networks":plan.networks.len(),"running":plan.containers.iter().any(|(_,s)|s=="running"),
+            "offline":target.is_none(),"fingerprint":tag});
+        if let Some(old)=expected{
+            if old!=&info{return Err(CHANGED.into())}
+            if let Some(t)=&target{remove(t,plan)?}
+        }
+        Ok(info)
+    }
+    fn remove(t:&Target,mut plan:Plan)->Res<()>{
+        if plan==Plan::default(){return Ok(())}
+        // Leave a scoped receipt with the profile until local deletion succeeds.
+        // A failed retry can identify orphaned resources without trusting names.
+        if !plan.volumes.is_empty()||!plan.networks.is_empty(){
+            let file=workspace::child(&t.root,RECEIPT)?;
+            let receipt=json!({"volumes":plan.volumes,"networks":plan.networks});
+            workspace::replace(&t.root,&file,receipt.to_string().as_bytes())?;
+        }
+        for (id,state) in &plan.containers{
+            if state=="running"&&!hidden(cli(&t.exe).args(["stop","--timeout","-1",id]),125)?.success(){
+                return Err("停止所选容器失败。未强制结束进程，请刷新状态。".into())
+            }
+        }
+        for (_,state) in &mut plan.containers{if state=="running"{*state="exited".into()}}
+        if collect(t)?!=plan{return Err(CHANGED.into())}
+        for (id,_) in &plan.containers{
+            if !hidden(cli(&t.exe).args(["rm","--volumes",id]),45)?.success(){
+                return Err("移除所选容器失败，请检查实例状态后重试。".into())
+            }
+        }
+        plan.containers.clear();
+        for name in plan.anonymous.drain(..){
+            let left=inspection(t,&["volume","ls","--quiet","--filter",&format!("name={name}")])?;
+            if left.lines().any(|v|v==name){return Err("工作容器匿名卷仍在使用，请核对 Docker 卷。".into())}
+        }
+        if collect(t)?!=plan{return Err(CHANGED.into())}
+        for id in plan.networks.keys(){
+            if !hidden(cli(&t.exe).args(["network","rm",id]),45)?.success(){
+                return Err("移除项目网络失败，请检查是否仍有连接。".into())
+            }
+        }
+        for (name,stamp) in &plan.volumes{
+            if &volume_stamp(t,name)?.0!=stamp{return Err(CHANGED.into())}
+            if !hidden(cli(&t.exe).args(["volume","rm",name]),45)?.success(){
+                return Err("移除工作卷失败，请检查是否仍被使用。".into())
+            }
+        }
+        if collect(t)?!=Plan::default(){return Err(CHANGED.into())}
+        Ok(())
+    }
+
+    #[cfg(test)]
+    mod tests{
+        use super::*;
+        #[test]fn project_names_are_not_proof_of_resource_ownership(){
+            let labels=json!({"com.docker.compose.project":"labrelay-a",
+                "com.docker.compose.volume":"workspace","com.docker.compose.network":"default"});
+            assert!(resource_tag("labrelay-a","volume","labrelay-a_workspace",&labels).is_ok());
+            assert!(resource_tag("labrelay-a","network","labrelay-a_default",&labels).is_ok());
+            assert!(resource_tag("labrelay-b","volume","labrelay-b_workspace",&labels).is_err());
+            assert!(resource_tag("labrelay-a","volume","labrelay-a_unknown",&labels).is_err());
+            assert!(resource_tag("labrelay-a","volume","labrelay-a_workspace",&json!({})).is_err());
+            let path=Path::new(r"C:\lab\a");
+            assert!(!verified_path(&labels,path).unwrap());
+            assert!(verified_path(&json!({"com.docker.compose.project.working_dir":r"C:\lab\b",
+                "com.docker.compose.project.config_files":r"C:\lab\a\compose.yaml"}),path).is_err())
+        }
+        #[test]fn block_shared_volume_or_network_before_any_stop(){
+            let own="a".repeat(64);
+            let plan=Plan{containers:vec![(own.clone(),"running".into())],..Plan::default()};
+            assert!(validate_users(&plan,&format!("{own}\r\n")).is_ok());
+            assert!(validate_users(&plan,&format!("{own}\n{}","b".repeat(64))).is_err());
+            assert!(validate_users(&plan,&own[..12]).is_err())
+        }
+    }
+}
+
+pub fn removal_info(id:&str)->Res<Value>{removal::inspect(id,None)}
+pub fn remove_instance(id:&str,expected:&Value)->Res<()>{removal::inspect(id,Some(expected)).map(|_|())}
+
 pub fn handle(op:&str, args:&Value) -> Res<Value> {
     if op=="probe" { return Ok(probe()); }
     if !matches!(op,"status"|"logs"|"setup"|"feishu"|"pull"|"check"|"start"|"launch"|"stop") {
@@ -456,6 +860,7 @@ pub fn handle(op:&str, args:&Value) -> Res<Value> {
     let target=Target{exe,root,project:format!("labrelay-{id}")};
     let project=target.containers()?;
     let current=project.gateway;
+    if matches!(op,"start"|"launch"){workspace::stage_materials(id)?;}
     let detail=match op {
         "status" => {
             let mut v=state(current.as_ref());
@@ -495,7 +900,7 @@ pub fn handle(op:&str, args:&Value) -> Res<Value> {
         "launch"=>{
             if current.as_ref().is_some_and(|c|!matches!(c.state.as_str(),"exited"|"created")){return Err("该实例状态已经改变，请重新核对。".into())}
             if workspace::assistant(id)?.is_none()||!image_state(&target.exe,image::TAG)?{return Err("缺少本机助手或镜像。".into())}
-            if !hidden(target.compose().args(["up","-d","--no-build","--pull","never","hermes"]),180)?.success(){
+            if !hidden(target.compose().args(["up","-d","--no-build","--pull","never","--force-recreate","hermes"]),180)?.success(){
                 return Err("Docker 未能启动此实例，请检查工作容器和磁盘空间。".into())
             }
             let item=target.current()?.ok_or("未找到本机服务。")?;
@@ -541,6 +946,32 @@ mod tests {
     use super::*;
 
     const ROOT:&str = r"C:\实验室\工作站 A\lin";
+    #[test]
+    fn image_accepts_both_docker_stores_and_rejects_swaps() {
+        let c = image::channel().unwrap();
+        let prefix = format!("linux|amd64|{}|bundled-v1|[/opt/hermes/docker/entrypoint-dispatch.sh]|{}|",
+            image::LABEL, image::TAG.rsplit(':').next().unwrap());
+        for id in [&c.digest, &c.config] {
+            let row = format!("{prefix}{id}");
+            assert_eq!(&check_runtime_identity(&row,&c).unwrap(), id);
+            assert!(check_runtime_identity(&row.replace("amd64","arm64"),&c).is_err());
+            assert!(check_runtime_identity(&row.replace("bundled-v1",""),&c).is_err());
+        }
+        assert!(check_runtime_identity(&format!("{prefix}sha256:{}", "a".repeat(64)),&c).is_err());
+    }
+    #[test]
+    fn download_handles_cached_layers_and_retries() {
+        let mut layers = Layers::default();
+        for line in ["0abc1234abcd: Pulling fs layer","00cd1234abcd: Already exists",
+                     "0abc1234abcd: Pulling fs layer","private-path: not logged"] {
+            layers.observe(line)
+        }
+        assert!(layers.status(3,1).contains("1/2"));
+        layers.observe("0abc1234abcd: Download complete");
+        layers.observe("0abc1234abcd: Pull complete");
+        assert!(layers.status(9,2).contains("正在解压"));
+        assert_eq!(layers.finished.len(),2);
+    }
     fn listing() -> String {
         format!("{}|running|hermes|False|{ROOT}|{ROOT}\\compose.yaml\r\n","a".repeat(64))
     }
@@ -633,4 +1064,18 @@ mod tests {
         assert!(handle("exec",&json!({"id":"lin"})).is_err());
         assert!(handle("status",&json!({"id":"../other"})).is_err());
     }
+}
+
+pub fn read_document(ext:&str,file:std::fs::File)->Res<String>{
+    if !matches!(ext,"pdf"|"docx"|"pptx"|"xlsx"|"ipynb"){return Err("不支持这种文档。".into())}
+    let exe=executable().ok_or(NOT_INSTALLED)?;
+    if !image_state(&exe,image::TAG)?{return Err("解析此文档需要本版公共镜像，请先准备镜像。".into())}
+    let code=crate::assets::GUIDES.iter().find(|(n,_)|*n=="reader.py").ok_or("缺少文档解析器。")?;
+    let out=captured(cli(&exe).args(["run","--rm","--pull","never","-i","--network","none","--read-only","--user","hermes",
+         "--cap-drop","ALL","--security-opt","no-new-privileges","--memory","1g","--cpus","1","--pids-limit","48",
+         "--tmpfs","/tmp:rw,noexec,nosuid,size=32m","--entrypoint","/opt/hermes/.venv/bin/python",image::TAG,
+         "-I","-B","-c",std::str::from_utf8(code.1).map_err(|_|"无法加载解析器。")?,ext]),120,Stdio::from(file),8_000_000)?;
+    if out.success()&&!out.truncated&&!out.out.trim().is_empty(){Ok(out.out)}
+    else if out.code==Some(5){Err("此 PDF 没有可提取的文字。请提供可检索 PDF 或 OCR 文本，未把空页记为已读。".into())}
+    else{Err("文档解析失败。请核对格式、加密、文件大小或提供可检索版本。".into())}
 }

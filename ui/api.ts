@@ -1,4 +1,4 @@
-export type Instance={id:string;name:string;avatar:string;domain:string;scope:string;notes:string;version:number;users:string[];appReady:boolean;canRollback:boolean;configReadable:boolean;runtimeCurrent:boolean;selectedClient?:string}
+export type Instance={id:string;name:string;avatar:string;domain:string;scope:string;notes:string;version:number;users:string[];appReady:boolean;canRollback:boolean;configReadable:boolean;runtimeCurrent:boolean;selectedClient?:string;createdAt?:number;memoryCount?:number;skillCount?:number}
 export type Skill={title:string;body:string;enabled:boolean}
 export type Probe={installed:boolean;engine:boolean;compose:boolean;detail:string}
 export type Result={detail:string;running?:boolean;stopped?:boolean;modelOnline?:boolean;workRunning?:boolean;feishu?:"connected"|"connecting"|"disconnected"|"unknown"}
@@ -16,10 +16,10 @@ window.deliver=reply=>{
 }
 export function api<T=Result>(op:string,args:object={}):Promise<T>{
   return new Promise((resolve,reject)=>{
-    if(!window.ipc) return reject(new Error('请从 LabRelay.exe 打开，浏览器预览不连接本机。'))
+    if(!window.ipc) return reject(new Error('请从 LabTwin.exe 打开，浏览器预览不连接本机。'))
     const n=++seq
     const message=JSON.stringify({seq:n,op,args})
-    if(new TextEncoder().encode(message).length>4000000)return reject(new Error("文件过大，请分开整理再导入。"))
+    if(new TextEncoder().encode(message).length>16000000)return reject(new Error("文件过大，请分开整理再导入。"))
     pending.set(n,{resolve,reject})
     window.ipc.postMessage(message)
   })
@@ -39,7 +39,7 @@ export async function smoke(){
     const help=await api<{text:string}>("manual",{file:"start.md"})
     const list=await api<Instance[]>("list")
     ok=last.notes.trim()===p.notes.trim()&&last.version===3&&entry?.body===skill.body&&
-        list.length===2&&next.notes==="独立实例"&&next.runtimeCurrent&&help.text.includes("LabRelay")&&
+        list.length===2&&next.notes==="独立实例"&&next.runtimeCurrent&&help.text.includes("LabTwin")&&
         !(await api<Skill[]>("skills",{id:next.id})).length&&!!document.querySelector('#surface')&&document.querySelectorAll('.title-bar').length===1&&!document.querySelector('.header')
   }finally{window.ipc!.postMessage(JSON.stringify({op:'exit',args:{ok}}))}
 }

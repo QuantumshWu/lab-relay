@@ -110,14 +110,14 @@ impl Release {
         let version=m["version"].as_str().ok_or(INVALID)?;
         let size=m["size"].as_u64().ok_or(INVALID)?;
         let hash=m["sha256"].as_str().ok_or(INVALID)?;
-        if m["format"]!="LabRelay-release-v1" || m["repo"]!=channel.repo ||
+        if m["format"]!="LabTwin-release-v1" || m["repo"]!=channel.repo ||
             !(2..=MAX_EXE).contains(&size) || hash.len()!=64 ||
             !hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
             return Err(INVALID.into())
         }
         let candidate=parts(version)?;
         let signature=B64.decode(m["signature"].as_str().ok_or(INVALID)?).map_err(|_|INVALID)?;
-        let payload=format!("LabRelay-release-v1\n{}\n{version}\nLabRelay.exe\n{size}\n{hash}\n",channel.repo);
+        let payload=format!("LabTwin-release-v1\n{}\n{version}\nLabTwin.exe\n{size}\n{hash}\n",channel.repo);
         if !rsa_verify(&channel.modulus,payload.as_bytes(),&signature){
             return Err("发布者签名校验失败。已拒绝此版本。".into())
         }
@@ -170,14 +170,14 @@ fn check(channel:&Channel,save:bool,args:&Value,base:&Path)->Res<Value>{
     }
     if let Some(expected) = args.get("version").and_then(Value::as_str)
         && expected!=v {return Err("渠道最新版本发生变化，请重新检查。".into())}
-    let bytes=fetch(&format!("https://github.com/{repo}/releases/download/v{v}/LabRelay.exe"),release.size)?;
+    let bytes=fetch(&format!("https://github.com/{repo}/releases/download/v{v}/LabTwin.exe"),release.size)?;
     release.check_image(&bytes)?;
     let updates=base.join("updates");
     fs::create_dir_all(&updates).map_err(|_|DISK)?;
     let dir=updates.join(format!("v{}-{}",v,stamp()));
     fs::create_dir(&dir).map_err(|_|DISK)?;
-    let tmp=dir.join("LabRelay.part");
-    let path=dir.join("LabRelay.exe");
+    let tmp=dir.join("LabTwin.part");
+    let path=dir.join("LabTwin.exe");
     write_new(&tmp,&bytes)?;
     fs::rename(tmp,&path).map_err(|_|DISK)?;
     let mut detail="签名及文件摘要已验证。请手动打开新版本，当前程序和实例保持不变。";
@@ -198,10 +198,10 @@ fn verify_skills(ch:&Channel,bytes:&[u8])->Res<(u64,Value)>{
     if bytes.len()>MAX_SKILLS as usize{return Err(INVALID.into())}
     let pack:Value=serde_json::from_slice(bytes).map_err(|_|INVALID)?;
     let n=pack["revision"].as_u64().ok_or(INVALID)?;
-    if pack["format"]!="LabRelay-skills-v1" || pack["repo"]!=ch.repo ||
+    if pack["format"]!="LabTwin-skills-v1" || pack["repo"]!=ch.repo ||
         !(1..=9_007_199_254_740_991).contains(&n) ||
         pack["skills"].as_object().is_none_or(|m|m.len()!=TASKS.len()) {return Err(INVALID.into())}
-    let mut message=format!("LabRelay-skills-v1\n{}\n{n}\n",ch.repo);
+    let mut message=format!("LabTwin-skills-v1\n{}\n{n}\n",ch.repo);
     for name in TASKS {
         let text=pack["skills"][name].as_str().ok_or(INVALID)?;
         if text.trim().is_empty() || text.len()>32768 || text.contains('\0'){return Err(INVALID.into())}

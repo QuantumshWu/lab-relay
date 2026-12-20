@@ -1,7 +1,7 @@
 """Offline protocol checks against the compiled Windows GUI executable.
 
     python tests/bridge_e2e.py
-    python tests/bridge_e2e.py --exe dist/LabRelay.exe
+    python tests/bridge_e2e.py --exe dist/LabTwin.exe
 
 All subprocess I/O is through anonymous pipes. This fixture only binds to IPv4
 loopback, implements the desktop end of the authenticated wire protocol, and
@@ -25,7 +25,7 @@ import threading
 import unittest
 
 
-EXE = Path(__file__).resolve().parents[1] / "dist" / "LabRelay.exe"
+EXE = Path(__file__).resolve().parents[1] / "dist" / "LabTwin.exe"
 TIMEOUT = 6
 LIMIT = 512 * 1024
 
@@ -164,7 +164,7 @@ class BridgeE2E(unittest.TestCase):
         methods = self.response("列出工具")["result"]["tools"]
         self.assertEqual({entry["name"] for entry in methods}, {
             "set_plan", "update_step", "show_message", "show_progress", "ask_user",
-            "request_approval", "show_qrcode", "instance_dialog", "continue_deployment", "inspect_instance", "confirm_delivery", "show_report", "complete_task",
+            "request_approval", "show_qrcode", "instance_dialog", "configure_robot", "continue_deployment", "inspect_instance", "confirm_delivery", "show_report", "complete_task",
         })
         self.assertTrue(all(t["inputSchema"]["additionalProperties"] is False for t in methods))
         args = {"question": "样品 B17 🧪\r\n宽度 20 μm，继续吗？", "options": ["确认", "返回"]}

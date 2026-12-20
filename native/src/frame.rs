@@ -164,7 +164,7 @@ pub fn caption(window: &Window) -> Option<Value> { frame_of(window).map(Frame::m
 fn hit_class() -> *const u16 {
     static CLASS: OnceLock<Vec<u16>> = OnceLock::new();
     CLASS.get_or_init(|| {
-        let name: Vec<u16> = "LabRelayFrameHit".encode_utf16().chain([0]).collect();
+        let name: Vec<u16> = "LabTwinFrameHit".encode_utf16().chain([0]).collect();
         // SAFETY: a class of this module whose procedure is hit_proc.
         unsafe {
             let class = WNDCLASSEXW { cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32, style: CS_DBLCLKS, lpfnWndProc: Some(hit_proc),

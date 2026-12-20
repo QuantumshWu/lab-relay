@@ -139,6 +139,43 @@ fn roots() -> Vec<PathBuf> {
     roots
 }
 
+// Windows Claude Desktop downloads a distinct CLI under Claude-Data. The
+// WindowsApps/app/claude.exe launcher is the GUI, never probe it as a CLI.
+fn bundled_claude(local_data:&Path,roaming:Option<&Path>)->Vec<PathBuf>{
+    fn normal(path:&Path)->bool{
+        local(path) && path.ancestors().all(|p|crate::workspace::check_link(p).is_ok())
+    }
+    fn dirs(path:&Path)->Vec<PathBuf>{
+        if !normal(path){return vec![]}
+        fs::read_dir(path).into_iter().flatten().flatten().take(256).map(|e|e.path())
+            .filter(|p|normal(p)&&p.is_dir()).collect()
+    }
+    let mut roots=vec![local_data.join("Claude/claude-code")];
+    if let Some(appdata)=roaming{roots.push(appdata.join("Claude/claude-code"));}
+    for package in dirs(&local_data.join("Claude-Data")){
+        if package.file_name().and_then(|s|s.to_str()).is_some_and(|s|s.eq_ignore_ascii_case("claude_pzs8sxrjxfjjc")){
+            roots.push(package.join("claude-code"));
+        }
+    }
+    let mut found=vec![];
+    for base in roots{
+        for version in dirs(&base){
+            let Some(v)=version.file_name().and_then(|s|s.to_str()).and_then(semver)else{continue};
+            let mut paths=vec![version.join("claude.exe")];
+            for hash in dirs(&version){
+                if hash.file_name().and_then(|s|s.to_str()).is_some_and(|s|(8..=64).contains(&s.len())&&s.bytes().all(|x|x.is_ascii_hexdigit())){
+                    paths.push(hash.join("claude.exe"));
+                }
+            }
+            for p in paths{
+                if normal(&p)&&p.is_file(){found.push((v,p))}
+            }
+        }
+    }
+    found.sort_by(|a,b|b.0.cmp(&a.0));
+    found.into_iter().map(|x|x.1).collect()
+}
+
 fn candidates(kind: Kind) -> Vec<PathBuf> {
     let mut paths = if kind == Kind::Codex { store_codex() } else { Vec::new() };
     let archs = if cfg!(target_arch = "aarch64") { [("arm64","aarch64"),("x64","x86_64")] }
@@ -171,6 +208,9 @@ fn candidates(kind: Kind) -> Vec<PathBuf> {
                 paths.push(pkg.join("cli.js"));
             }
         }
+    }
+    if kind==Kind::Claude && let Some(local)=env::var_os("LOCALAPPDATA"){
+        paths.extend(bundled_claude(Path::new(&local),env::var_os("APPDATA").as_deref().map(Path::new)));
     }
     paths
 }
@@ -296,6 +336,14 @@ pub(crate) fn selected(kind:&str,custom:&str)->Res<Command>{
     if k==Kind::Codex{detach_desktop(&mut cmd)}
     Ok(cmd)
 }
+// A foreground console is needed for the owner's interactive vendor login.
+// LabTwin never reads the browser code or the account credentials.
+pub fn login_claude(custom:&str)->Res<Value>{
+    let mut cmd=selected("claude",custom)?;
+    cmd.current_dir(crate::data()?).creation_flags(0x00000010)
+        .args(["auth","login"]).spawn().map_err(|_|"无法打开 Claude Code 登录窗口。")?;
+    Ok(json!({}))
+}
 fn detach_desktop(cmd:&mut Command){
     if env::var_os("CODEX_APP_TOOLS_PIPE_PATH").is_some(){
         for key in ["CODEX_APP_TOOLS_PIPE_PATH","CODEX_APP_RUNTIME_CLI_PATH",
@@ -333,15 +381,62 @@ fn configure(cmd:&mut Command,kind:Kind,exe:&str,bridge:Option<&str>,work:&Path)
     }
 }
 
-pub fn spawn(kind:&str,custom:&str,work:&Path,bridge:Option<&str>)->Res<Child>{
+// Only the built-in Codex transport is eligible. A configured profile,
+// alternative endpoint or provider must be kept exactly as configured.
+fn default_transport_config(raw:&str)->bool{
+    raw.lines().all(|line|{
+        let line=line.trim().to_ascii_lowercase();
+        if line.starts_with('#')||line.is_empty(){return true}
+        let key=line.split('=').next().unwrap_or("").trim_matches([' ', '\t','[',']','\'','"']);
+        !["model_provider","model_providers","profile","profiles","openai_base_url","chatgpt_base_url",
+            "chatgpt_backend_url","base_url","supports_websockets","forced_login_method"].iter().any(|k|
+            key==*k||key.starts_with(&format!("{k}.")))
+    })
+}
+fn study_http()->bool{
+    if ["CODEX_PROFILE","OPENAI_BASE_URL","CODEX_API_KEY","OPENAI_API_KEY","CODEX_BASE_URL","CHATGPT_BASE_URL"].iter().any(|k|
+        env::var_os(k).is_some_and(|v|!v.is_empty())){return false}
+    let Some(home)=crate::materials::home("codex")else{return false};
+    let path=home.join("config.toml");
+    match fs::metadata(&path){
+        Ok(meta) if meta.len()<1024*1024=>fs::read_to_string(path).is_ok_and(|v|default_transport_config(&v)),
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>true,
+        _=>false
+    }
+}
+pub fn spawn(kind:&str,custom:&str,work:&Path,bridge:Option<&str>,settings:&serde_json::Value)->Res<Child>{
     let kind=Kind::parse(kind)?;
     if !local(work)||!work.is_dir(){return Err("助手的工作目录不可用，请核对本机实例。".into())}
     if kind==Kind::Claude&&bridge.is_none(){return Err("助手窗口连接尚未就绪。".into())}
     let (entry,version)=resolve(kind,custom)?;
     if !compatible(kind,&version){return Err(OLD_CLAUDE.into())}
-    let exe=env::current_exe().map_err(|_|"找不到 LabRelay 程序。")?;
+    let exe=env::current_exe().map_err(|_|"找不到 LabTwin 程序。")?;
     let mut cmd=entry.command();
-    configure(&mut cmd,kind,exe.to_str().ok_or("无法取得本机程序路径。")?,bridge,work);
+    if settings["study"]==true||settings["planning"]==true{
+        cmd.current_dir(work).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        if kind==Kind::Codex{
+            detach_desktop(&mut cmd);
+            for feature in ["shell_tool","view_image","image_generation","plugins","apps","hooks","memories","multi_agent","multi_agent_v2"]{
+                cmd.args(["--disable",feature]);
+            }
+            if study_http(){
+                cmd.args(["-c",r#"model_provider="labtwin-study""#,"-c",
+                    r#"model_providers.labtwin-study={name="OpenAI",requires_openai_auth=true,wire_api="responses",supports_websockets=false}"#]);
+            }
+            cmd.args(["-c","skills.include_instructions=false","-c","skills.bundled.enabled=false","-c","mcp_servers={}","app-server","--stdio"]);
+        }else{
+            let (flag,tools)=if settings["planning"]==true{("--plan-tools",crate::bridge::plan_tools())}else{("--study-tools",crate::bridge::catalogue(true))};
+            let mcp=json!({"mcpServers":{"labrelay":{"type":"stdio","command":exe,"args":["--stdio-bridge",flag]}}});
+            let ui=tools.iter().map(|t|format!("mcp__labrelay__{}",t["name"].as_str().unwrap())).collect::<Vec<_>>().join(",");
+            cmd.args(["-p","--input-format","stream-json","--output-format","stream-json","--verbose",
+                "--no-session-persistence","--permission-prompt-tool","stdio","--strict-mcp-config","--tools","","--disable-slash-commands",
+                "--allowedTools",&ui,"--mcp-config"]).arg(mcp.to_string())
+                .env(SESSION,bridge.ok_or("无法连接蒸馏窗口。")?).env("MCP_TOOL_TIMEOUT","3600000");
+        }
+    }else{
+        configure(&mut cmd,kind,exe.to_str().ok_or("无法取得本机程序路径。")?,bridge,work);
+    }
+    if kind==Kind::Claude {crate::preferences::command(&mut cmd,"claude",settings,true);}
     cmd.spawn().map_err(|_|"本机助手未能启动，请核对客户端版本、位置和程序权限。".into())
 }
 
@@ -360,6 +455,10 @@ pub fn failure(output: &str) -> String {
     } else if has(&["rate_limit","rate limit","usage limit","too many requests","quota","credit balance",
         "insufficient credits","overloaded_error","429"]) {
         "服务限流或当前额度不足。请在对应 CLI 中确认可用额度或稍后重试。"
+    } else if has(&["400 bad request","error code: 400","http 400","status 400"]) {
+        "模型服务拒绝了本次请求（400）。请核对客户端的模型设置及服务地址。"
+    } else if has(&["<html","<!doctype html"]) {
+        "模型服务返回了网页。请核对 CLI 连接的服务地址和代理。"
     } else if has(&["untrusted","not a trusted","directory is not trusted","not in a trusted",
         "trust this","project trust","--trust","trusted workspace"]) {
         "本机 CLI 未信任该任务目录。请在 CLI 中核对项目与信任策略，向导不会自动更改信任。"
@@ -385,6 +484,29 @@ pub fn failure(output: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]fn preserve_explicit_study_endpoints(){
+        assert!(default_transport_config("service_tier = 'default'\n[windows]\nsandbox='unelevated'"));
+        for text in ["model_provider = 'myservice'","[model_providers.fixture]","profile='pilot'","[profiles.research]","openai_base_url='example'","base_url='here'"]{
+            assert!(!default_transport_config(text),"{text}")
+        }
+    }
+
+    #[test]
+    fn claude_desktop_tracks_the_latest_version_without_opening_the_gui(){
+        let base=env::temp_dir().join(format!("labrelay-desktop-{}",std::process::id()));
+        let root=base.join("Claude-Data/claude_pzs8sxrjxfjjc/claude-code");
+        for version in ["2.1.99","2.1.352","not-a-version"]{
+            let folder=root.join(version).join("012345abcdef");
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(folder.join("claude.exe"),b"MZ").unwrap();
+        }
+        fs::write(root.parent().unwrap().join("claude.exe"),b"GUI").unwrap();
+        let paths=bundled_claude(&base,None);
+        assert_eq!(paths.len(),2);
+        assert!(paths[0].ends_with("2.1.352/012345abcdef/claude.exe"));
+        fs::remove_dir_all(base).unwrap();
+    }
 
     #[test]
     fn cli_names_and_absolute_paths_only() {
@@ -416,7 +538,7 @@ mod tests {
     #[test]
     fn adapters_add_ui_without_changing_native_authority(){
         let work=Path::new(r"C:\chosen folder\实例");
-        let exe=r"C:\开发工具\LabRelay.exe";
+        let exe=r"C:\开发工具\LabTwin.exe";
         for kind in [Kind::Codex,Kind::Claude]{
             let mut cmd=Command::new("stub.exe");
             configure(&mut cmd,kind,exe,Some("321:private-token"),work);

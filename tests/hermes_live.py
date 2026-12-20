@@ -1,4 +1,4 @@
-"""In-container test for a DISPOSABLE LabRelay QA instance only.
+"""In-container test for a DISPOSABLE LabTwin QA instance only.
 
 The SDK, Feishu plugin, Hermes policy, prompt construction and local inference
 client are real. Feishu inputs and model output are deterministic fixtures.
@@ -41,6 +41,13 @@ def event(chat_type,person=ok_id,mention=False,kind='user',text=denied):
         content=json.dumps({'text':('@_user_1 ' if mention else '')+text}),mentions=visual)
     return N(event=N(sender=sender,message=msg))
 async def sample():
+    import importlib
+    office=importlib.import_module(type(adapter).__module__.rsplit(".",2)[0]+".lab_shell.feishu_actions")
+    office.install_adapter(type(adapter))
+    office.bootstrap()
+    assert "lark-doc" in office.cli(["skills","read","lark-doc"],text=True)
+    preview=office.cli(["api","POST","/open-apis/docx/v1/documents","--data","-","--as","bot","--dry-run"],'{"title":"QA"}')
+    assert preview["api"][0]["body"]["title"]=="QA"
     events=[]
     async def chat_info(*a,**k):return {'name':'Fixture'}
     async def profile(*a,**k):return {'user_name':'Tester','user_id':ok_id,'user_id_alt':None}
@@ -52,8 +59,32 @@ async def sample():
     for e in (dm,dm,event('p2p','ou_denied'),event('group'),event('group',mention=True,text=question),event('group','ou_denied',True),event('group','ou_other_bot',True,'bot')):
         await adapter._handle_message_event_data(e)
     assert len(events)==2,len(events)
+    recorded=office.ROOMS.get("oc_group"+chat_suffix,[])
+    assert len(recorded)==1 and recorded[0]["text"]==denied, len(recorded)
+    assert not office.ROOMS.get("oc_p2p"+chat_suffix)
+    print("PASS: r7 bot-only CLI and official doc skill, silent group context")
     assert all(e.source.chat_id.endswith(chat_suffix) and e.source.user_id==ok_id for e in events)
     assert events[0].text==quick and "R81" in events[1].text
+    import importlib
+    link=importlib.import_module(type(adapter).__module__.rsplit(".",2)[0]+".lab_shell.feishu_link")
+    link.install_feedback()
+    log=[]
+    async def add(mid,emoji):
+        log.append((mid,emoji))
+        return 'qa_reaction'
+    async def remove(mid,rid):
+        log.append((mid,rid))
+        return True
+    adapter._add_reaction=add
+    adapter._remove_reaction=remove
+    for e in events:
+        await adapter._run_processing_hook("on_processing_start",e)
+        await asyncio.sleep(0)
+        assert log[-1]==(e.message_id,"Typing"),log
+        await adapter._run_processing_hook("on_processing_complete",e,module.ProcessingOutcome.SUCCESS)
+        await asyncio.sleep(.02)
+        assert log[-1]==(e.message_id,"qa_reaction")
+    print("PASS: asynchronous Feishu reaction lifecycle on real adapter")
     print("PASS: 7 native adapter events -> 2 admitted; DM and group mention only")
     return events
 admitted=asyncio.run(sample())
@@ -61,7 +92,7 @@ from gateway.run import GatewayRunner
 from hermes_cli.runtime_provider import resolve_runtime_provider
 from tools.registry import registry
 tools=_get_platform_tools(load_config_readonly(),'feishu')
-assert set(tools)=={'lab_shell'} and registry.get_entry("lab_shell")
+assert set(tools)=={'lab_shell'} and registry.get_entry('lab_feishu') and registry.get_entry('lab_reference') and registry.get_entry("lab_shell")
 r=resolve_runtime_provider()
 assert r["base_url"]=="http://127.0.0.1:18761/v1" and r["api_mode"]=="chat_completions"
 async def reply():
@@ -74,6 +105,32 @@ async def reply():
     runner=GatewayRunner(cfg)
     for platform in cfg.platforms:
         if platform.value=="feishu":runner.adapters[platform]=adapter
+    if os.getenv("LABTWIN_DRAFT_REVIEW")=="yes":
+        from tools.registry import registry
+        entry=registry.get_entry("lab_reference")
+        lookup=entry.handler
+        reads=[]
+        def ref(args,**kwargs):
+            reads.append(str(args.get("id",""))[:16])
+            return lookup(args,**kwargs)
+        entry.handler=ref
+        questions=json.loads((home/"review-questions.json").read_text(encoding="utf8"))
+        results=[]
+        for i,text in enumerate(questions):
+            # A new synthetic chat prevents another question leaking the answer.
+            globals()["chat_suffix"]=uuid.uuid4().hex[:10]
+            await adapter._handle_message_event_data(event("p2p",text=text))
+            current=admitted[-1]
+            assert text in current.text and current.source.chat_id.endswith(chat_suffix)
+            reads.clear()
+            now=time.monotonic()
+            answer=await runner._handle_message(current)
+            assert isinstance(answer,str) and answer
+            results.append({"case":i+1,"answer":answer,"read":list(reads),"seconds":round(time.monotonic()-now,2)})
+            (home/"review-answers.json").write_text(json.dumps(results,ensure_ascii=False),encoding="utf8")
+        assert not outbound
+        print("PASS: draft review completed with zero Feishu traffic")
+        return
     for i,message in enumerate(admitted):
         start=time.monotonic()
         text=await runner._handle_message(message)
@@ -96,5 +153,65 @@ async def reply():
     for i,(kw,message) in enumerate(zip(outbound,admitted)):
         assert kw["chat_id"]==message.source.chat_id and kw["reply_to"]==message.message_id
         assert ("10027" if i else "DIRECT_OK") in kw["payload"]
+    live=os.getenv("LABTWIN_PLOT_QA")=="live"
+    if live or os.getenv("LABTWIN_PLOT_QA")=="yes":
+        import importlib
+        from io import BytesIO
+        from PIL import Image
+        delivery=importlib.import_module(type(adapter).__module__.rsplit(".",2)[0]+".lab_shell.delivery")
+        await adapter._handle_message_event_data(event("p2p",text=("算一个二能级系统拉比给我看？共振驱动 Ω/(2π) = 100 kHz，无耗散，初态为基态。请给两个周期的布居图，并附上 401 个点的 CSV，列名 time_us,excited,ground，列出 π 脉冲和周期，用 μs 作单位。" if live else "算一个二能级系统拉比给我看？ RABI_REQUEST")))
+        current=admitted[-1]
+        assert "拉比" in current.text
+        snapshots=[]; uploads=[]
+        def image_create(req):
+            data=req.request_body.image.read()
+            im=Image.open(BytesIO(data));im.verify()
+            assert im.width>800 and im.height>400 and im.format=="PNG"
+            (home/"plot-qa.png").write_bytes(data)
+            uploads.append("png")
+            return N(success=lambda:True,data=N(image_key="img_v3_qa"))
+        def file_create(req):
+            data=req.request_body.file.read()
+            if live:
+                import csv,io
+                rows=list(csv.reader(io.StringIO(data.decode("utf-8-sig"))))
+                assert len(rows)==402 and rows[0]==["time_us","excited","ground"],(len(rows),rows[0])
+                for index,expected in [(0,0),(50,.5),(100,1),(200,0),(300,1),(400,0)]:
+                    t,excited,ground=map(float,rows[index+1])
+                    assert abs(t-.05*index)<1e-6 and abs(excited-expected)<1e-6 and abs(ground+excited-1)<1e-6
+                (home/"plot-qa.csv").write_bytes(data)
+            else:
+                assert data.startswith(b"time_us,excited,ground") and len(data.splitlines())==402
+            uploads.append("csv")
+            return N(success=lambda:True,data=N(file_key="file_v3_qa"))
+        def patch(req):
+            assert req.paths["message_id"]=="om_out"
+            snapshots.append(json.loads(req.request_body.content))
+            return N(success=lambda:True,data=N(message_id="om_out"))
+        adapter._client=N(im=N(v1=N(image=N(create=image_create),file=N(create=file_create),message=N(patch=patch))))
+        await adapter._run_processing_hook("on_processing_start",current)
+        turn=delivery.find(dict(chat_id=current.source.chat_id,message_id=current.message_id,user_id=ok_id))
+        assert turn
+        await delivery.status(adapter,turn,"正在计算并准备图表…")
+        result=await runner._handle_message(current)
+        if live:
+            assert all(x in result for x in ("5","10")) and ("μs" in result or "µs" in result or "微秒" in result),str(result)[:200]
+        else:
+            assert "5 μs" in result and "10 μs" in result
+        assert "/workspace" not in result and "MEDIA" not in result, str(result)[:200]
+        assert len(turn.items)==2, (list(turn.items),turn.errors)
+        receipts=[]
+        await adapter._send_final_text(current,"qa-synthetic",result,{},False,0,receipts.append)
+        await adapter._run_processing_hook("on_processing_complete",current,module.ProcessingOutcome.SUCCESS)
+        await asyncio.sleep(.1)
+        assert len(receipts)==1 and receipts[0].success
+        assert len(outbound)==4 and outbound[2]["msg_type"]=="interactive" and outbound[3]["msg_type"]=="file", [x["msg_type"] for x in outbound]
+        assert all(x["reply_to"]==current.message_id for x in outbound[2:])
+        assert sorted(uploads)==["csv","png"] and snapshots
+        final=snapshots[-1]
+        assert final["config"]["update_multi"] and final["elements"][-1]["img_key"]=="img_v3_qa"
+        assert "5" in final["elements"][0]["content"]
+        assert not delivery.TURNS
+        print("PASS: Rabi plot PNG inside original progress card + CSV, real SDK payloads and ledger")
 asyncio.run(reply())
 print("PASS: 2 replies used their original session and message; no real network send")

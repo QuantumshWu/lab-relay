@@ -103,3 +103,24 @@ def pack(data):
     raw=raw.getvalue()
     packed=gzip.compress(raw,compresslevel=6,mtime=0)
     return raw,packed
+
+def make_archive(archive,raw,stream):
+    tag=TAG
+    manifest=json.loads(raw)
+    digest="sha256:"+sha(raw)
+    sizes={v["digest"][7:]:v["size"] for v in [manifest["config"],*manifest["layers"]]}
+    # Reuse the compressed, verified blobs. A daemon-save tar with uncompressed
+    # layers is too large for a single release asset.
+    ref={"digest":digest,"mediaType":manifest["mediaType"],"size":len(raw),
+         "annotations":{"io.containerd.image.name":tag,"org.opencontainers.image.ref.name":tag},
+         "platform":{"os":"linux","architecture":"amd64"}}
+    with tarfile.open(archive,"x",format=tarfile.USTAR_FORMAT) as t:
+        add(t,"oci-layout",encode({"imageLayoutVersion":"1.0.0"}))
+        add(t,"index.json",encode({"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[ref]}))
+        add(t,"blobs/sha256/"+digest[7:],raw)
+        folder="blobs/sha256/"
+        add(t,"manifest.json",encode([{"Config":folder+manifest["config"]["digest"][7:],
+            "RepoTags":[tag],"Layers":[folder+v["digest"][7:] for v in manifest["layers"]]}]))
+        for key in sorted({v["digest"][7:] for v in [manifest["config"],*manifest["layers"]]}):
+            with stream(key) as f:
+                t.addfile(info(folder+key,sizes[key]),f)

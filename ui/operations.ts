@@ -29,7 +29,7 @@ export function access(host:HTMLElement,p:Instance,ctrl:Ops,dirty:(v:boolean)=>v
   const dReady=envLabel(ctrl.env)
   const left=col(group('本机接入',[action("重新检测",async()=>{if(allow.value!==p.users.join('\n')&&!await ask("重新检测","这将丢弃未保存的名单修改。","放弃并刷新"))return;await ctrl.refresh();await ctrl.reload("已重新检查本机环境。")})],
     list(line("Docker Desktop",ctrl.env.detail,dReady?status("就绪","running"):link("安装说明","docker")),
-    actionLine("pull","运行镜像",__IMAGE__+" · 已含飞书插件",ctrl),
+    actionLine("pull","运行镜像","Hermes、飞书和中文排版共用一份镜像",ctrl),
     actionLine("setup","模型接入",p.selectedClient?"自动使用本机 "+(p.selectedClient==="codex"?"Codex":"Claude Code"):"在部署向导中选择助手一次即可。",ctrl),
     actionLine("feishu","飞书应用","选择正确机构，扫码新建或复用现有应用。",ctrl))),
     group("飞书后台",[action("权限清单",scopes),link("开发者后台","feishu"),link("插件说明","hermes")],
@@ -140,9 +140,9 @@ export function maintenance(host:HTMLElement,p:Instance,ctrl:Ops,state:Result|un
   host.replaceChildren(two(col(gateway,files),col(panel,group("离线与迁移",[],note("电脑休眠时，其他设备不会代答。离线期间的消息可能丢失。迁机前先停止旧实例，在新主机导入备份并重新授权。"),action("查看接入配置",()=>ctrl.go("access"))))))
 }
 export function restore(reload:Ops["reload"]){
-  choose(".json",3800000,async s=>{
+  choose(".json",15000000,async s=>{
     const backup=JSON.parse(s)
-    if(backup?.format!=="LabRelay-knowledge-v1"||!Array.isArray(backup.revisions))throw Error("请选择 LabRelay 导出的知识备份。")
+    if(backup?.format!=="LabTwin-knowledge-v1"||!Array.isArray(backup.revisions))throw Error("请选择 LabTwin 导出的知识备份。")
     const d=new Dialog("导入为全新实例")
     const id=input("","新实例 ID",32)
     const r=backup.revisions[0]

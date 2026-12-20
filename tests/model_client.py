@@ -29,18 +29,40 @@ class Endpoint(http.server.BaseHTTPRequestHandler):
             self.server.bad_tools=names
             return self.send_error(400)
         prompt=dump(body.get('input') or body.get('messages'))
-        if 'LABRELAY_MODEL_OK' in prompt:
+        if 'RABI_REQUEST' in prompt:
+            if 'LABTWIN_RABI_DONE' in prompt:
+                self.server.visual_ok=all(x in prompt for x in ('rabi.png','population.csv','staged'))
+                response={"action":"answer","value":"理想模型计算。π 脉冲 5 μs，振荡周期 10 μs。"}
+            elif not getattr(self.server,'visual_started',False):
+                from pathlib import Path
+                self.server.visual_started=True
+                program=(Path(__file__).parent/"rabi_example.py").read_text(encoding="utf8")
+                response={"action":"shell","value":"python - <<'PY'\n"+program+"\nPY"}
+            else:
+                response={"action":"answer","value":"PLOT_FAILED"}
+        elif 'LABRELAY_MODEL_OK' in prompt:
             response={"action":"answer","value":"LABRELAY_MODEL_OK"}
             self.server.probes+=1
         elif "R81" in prompt and "37 ohm" in prompt and "What is the value" in prompt:
-            if "10027" in prompt:
+            if "R81 procedure card" in prompt and not self.server.office:
+                assert "identity" in prompt and "feishu" in prompt
+                response={"action":"feishu","value":dump({"op":"identity"})}
+                self.server.office+=1
+            elif "R81 procedure card" in prompt and "HERMES_VERIFIED_VALUE" not in prompt:
+                self.server.identity=("Tester" in prompt and "ou_permitted_fixture" in prompt)
+                response={"action":"reference","value":"v1-1"}
+                self.server.references+=1
+            elif "R81 procedure card" in prompt and "APPROVED_SKILL_QA" not in prompt:
+                response={"action":"reference","value":"v1-2"}
+                self.server.references+=1
+            elif "10027" in prompt:
                 response={"action":"answer","value":"37 ohm, 10027"}
                 self.server.returned+=1
             else:
                 response={"action":"shell","value":"python -c 'print(37 * 271)' > /workspace/R81-result.txt && cat /workspace/R81-result.txt"}
                 self.server.command+=1
         else:
-            response={"action":"answer","value":"LabRelay QA"}
+            response={"action":"answer","value":"LabTwin QA"}
             self.server.other+=1
         reply=dump(response)
         id=uuid.uuid4().hex
@@ -67,7 +89,7 @@ class Endpoint(http.server.BaseHTTPRequestHandler):
 class Server(http.server.ThreadingHTTPServer):
     def __init__(self):
         super().__init__(("127.0.0.1",0),Endpoint)
-        self.probes=0; self.other=0; self.command=0; self.returned=0;self.bad_tools=[]
+        self.office=0;self.identity=False;self.references=0;self.probes=0; self.other=0; self.command=0; self.returned=0;self.bad_tools=[]
         self.base=f"http://127.0.0.1:{self.server_port}"
         threading.Thread(target=self.serve_forever,daemon=True).start()
     def env(self,folder):

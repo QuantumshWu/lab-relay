@@ -10,28 +10,32 @@ fn res(b:&mut Vec<u8>,kind:u16,id:u16,data:&[u8]){
 fn icon(n:i32)->Vec<u8>{
     let mut b=Vec::new();
     for d in [40,n,n*2,0x200001,0,4*n*n,0,0,0,0]{dword(&mut b,d as u32)}
-    let pt=[(7.,17.),(12.,17.),(14.,12.),(18.,22.),(20.,17.),(25.,17.)];
-    for y in (0..n).rev(){
-        for x in 0..n{
-            let x=(x as f32+0.5)*32./n as f32;let y=(y as f32+0.5)*32./n as f32;
-            let mut color=if (x-x.clamp(5.,27.)).powi(2)+(y-y.clamp(10.,23.)).powi(2)<=9.
-                ||(x>6.5&&x<14.&&y>25.&&y<36.-0.8*x)||((x-16.).powi(2)+(y-3.3).powi(2)<7.)
-                ||((x-16.).abs()<1.&&y>3.&&y<8.){0xff2f6fb0}else{0};
-            for pair in pt.windows(2){
-                let ((u,v),(a,b))=(pair[0],pair[1]);
-                let dx=a-u;let dy=b-v;
-                let t=(((x-u)*dx+(y-v)*dy)/(dx*dx+dy*dy)).clamp(0.,1.);
-                if (x-u-t*dx).powi(2)+(y-v-t*dy).powi(2)<=1.25 {color=0xffffffff;}
-            }
-            dword(&mut b,color)
+    // Two interlocking halves of the LabTwin mark, supersampled for the taskbar.
+    let poly=[(2.,8.),(12.,2.),(22.,8.),(22.,14.),(12.,8.),(7.,11.),(7.,21.),(12.,24.),(17.,21.),(17.,27.),(12.,30.),(2.,24.)];
+    let inside=|x:f64,y:f64|{
+        let mut hit=false;
+        for i in 0..poly.len(){
+            let (a,c)=poly[i];let (e,f)=poly[(i+1)%poly.len()];
+            if (c>y)!=(f>y)&&x<(e-a)*(y-c)/(f-c)+a{hit=!hit}
         }
-    }
+        hit
+    };
+    for y in (0..n).rev(){for x in 0..n{
+        let (mut k,mut r,mut g,mut blue)=(0u32,0u32,0u32,0u32);
+        for j in 0..4{for i in 0..4{
+            let px=(x as f64+(i as f64+0.5)/4.)*32./n as f64;
+            let py=(y as f64+(j as f64+0.5)/4.)*32./n as f64;
+            let rgb=if inside(32.-px,32.-py){(5,150,145)}else if inside(px,py){(24,86,177)}else{continue};
+            k+=1;r+=rgb.0;g+=rgb.1;blue+=rgb.2;
+        }}
+        dword(&mut b,if k==0{0}else{((k*255/16)<<24)|((r/k)<<16)|((g/k)<<8)|(blue/k)});
+    }}
     b.resize(b.len()+((n+31)/32*4*n) as usize,0);b
 }
 pub fn emit(path:&std::path::Path){
     let mut r=Vec::new();res(&mut r,0,0,&[]);
-    let mut g=vec![0,0,1,0,6,0];
-    for (i,n) in [16,24,32,48,64,128].into_iter().enumerate(){
+    let mut g=vec![0,0,1,0,7,0];
+    for (i,n) in [16,24,32,48,64,128,256].into_iter().enumerate(){
         let b=icon(n);
         let id=i as u16+1;
         res(&mut r,3,id,&b);
@@ -43,4 +47,3 @@ pub fn emit(path:&std::path::Path){
     std::fs::write(path,r).unwrap();
     println!("cargo:rustc-link-arg={}",path.display());
 }
-

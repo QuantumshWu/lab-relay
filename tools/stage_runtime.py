@@ -14,7 +14,6 @@ import re
 import shutil
 import subprocess
 import tempfile
-import tarfile
 import time
 import requests
 
@@ -142,21 +141,7 @@ def stage(cache,output,prepare_only=False):
     # GitHub's existing workflow expects this exact basename in a draft release.
     archive=output/"labrelay-hermes-amd64.tar"
     digest="sha256:"+image.sha(raw)
-    # Reuse the compressed, verified blobs. A daemon-save tar with uncompressed
-    # layers is too large for a single release asset.
-    ref={"digest":digest,"mediaType":manifest["mediaType"],"size":len(raw),
-         "annotations":{"io.containerd.image.name":tag,"org.opencontainers.image.ref.name":tag},
-         "platform":{"os":"linux","architecture":"amd64"}}
-    with tarfile.open(archive,"x",format=tarfile.USTAR_FORMAT) as t:
-        image.add(t,"oci-layout",image.encode({"imageLayoutVersion":"1.0.0"}))
-        image.add(t,"index.json",image.encode({"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[ref]}))
-        image.add(t,"blobs/sha256/"+digest[7:],raw)
-        folder="blobs/sha256/"
-        image.add(t,"manifest.json",image.encode([{"Config":folder+manifest["config"]["digest"][7:],
-            "RepoTags":[tag],"Layers":[folder+v["digest"][7:] for v in manifest["layers"]]}]))
-        for key in sorted({v["digest"][7:] for v in [manifest["config"],*manifest["layers"]]}):
-            with (layout/key).open("rb") as f:
-                t.addfile(image.info(folder+key,(layout/key).stat().st_size),f)
+    image.make_archive(archive,raw,lambda key:(layout/key).open("rb"))
     (output/"digest").write_text(digest,encoding="ascii")
     (output/"tag").write_text(tag.rsplit(":",1)[1],encoding="ascii")
     (output/"runtime.sha256").write_text(f"{image.hash_file(archive)}  {archive.name}\n",encoding="ascii",newline="\n")

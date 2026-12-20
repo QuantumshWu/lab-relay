@@ -1,4 +1,4 @@
-// Offline publisher for the public LabRelay channel. No HTTP, Git or shell commands.
+// Offline publisher for the public LabTwin channel. No HTTP, Git or shell commands.
 import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync,
   constants, sign, verify } from "node:crypto";
 import { readFileSync, writeFileSync, realpathSync, mkdirSync, existsSync, readdirSync } from "node:fs";
@@ -25,10 +25,10 @@ function makeManifest(repo, version, bytes, privateKey) {
   if (!bytes.length || bytes.length > 128*1024*1024 || bytes.toString("ascii",0,2)!=="MZ")
     throw Error("只接受不超过 128 MiB 的 Windows 可执行文件。");
   const sha256=digest(bytes), size=bytes.length;
-  const payload=Buffer.from(["LabRelay-release-v1", repo, version, "LabRelay.exe", size, sha256, ""].join("\n"));
+  const payload=Buffer.from(["LabTwin-release-v1", repo, version, "LabTwin.exe", size, sha256, ""].join("\n"));
   const signature=sign("sha256",payload,pss(privateKey));
   if(!verify("sha256",payload,pss(createPublicKey(privateKey)),signature)) throw Error("签名自检失败。");
-  return {format:"LabRelay-release-v1", repo, version, size, sha256, signature:signature.toString("base64url")};
+  return {format:"LabTwin-release-v1", repo, version, size, sha256, signature:signature.toString("base64url")};
 }
 function outside(parent, child) {
   const rel=relative(parent,child);
@@ -36,7 +36,7 @@ function outside(parent, child) {
 }
 function makeSkills(repo, revision, key) {
   if (!Number.isSafeInteger(revision) || revision<1) throw Error("技能修订号须为正整数。");
-  const format="LabRelay-skills-v1", skills={}, lines=[format,repo,revision];
+  const format="LabTwin-skills-v1", skills={}, lines=[format,repo,revision];
   const root=realpathSync(join(project,"assets/skills"));
   for(const task of ["deploy","health","knowledge","migrate","repair","upgrade"]){
     const file=join(root,task,"SKILL.md");
@@ -64,7 +64,7 @@ function run([op,first,second,third]) {
   if (op==="test-vector") {
     const {publicKey,privateKey}=gen();
     const source=channel("test-owner/synthetic-bot", publicKey);
-    const bytes=Buffer.from("MZ LabRelay inert cross-platform verifier test");
+    const bytes=Buffer.from("MZ LabTwin inert cross-platform verifier test");
     // Only public data ever leaves this process. No test key is persisted.
     process.stdout.write(serialize({source, body:bytes.toString("base64url"),
       packs:[1,2].map(n=>makeSkills(source.repo,n,privateKey)),
@@ -99,15 +99,15 @@ function run([op,first,second,third]) {
       return;
     }
     const version=/^version\s*=\s*"([^"]+)"/m.exec(readFileSync(join(project,"native/Cargo.toml"),"utf8"))?.[1];
-    const image=readFileSync(second || join(project,"dist/LabRelay.exe"));
+    const image=readFileSync(second || join(project,"dist/LabTwin.exe"));
     const manifest=makeManifest(source.repo,version,image,key);
     const out=resolve(third || join(project,"dist/release"));
     mkdirSync(out,{recursive:true});
     if (!outside(realpathSync(dir),realpathSync(out)) || readdirSync(out).length || existsSync(join(out,"private.pem")))
       throw Error("发布输出应为密钥目录之外的空目录。");
-    write(join(out,"LabRelay.exe"),image);
+    write(join(out,"LabTwin.exe"),image);
     write(join(out,"labrelay.json"),serialize(manifest));
-    console.log("离线签名完成。请仅向 "+source.repo+" 的 v"+version+" 发布 LabRelay.exe 和 labrelay.json。");
+    console.log("离线签名完成。请仅向 "+source.repo+" 的 v"+version+" 发布 LabTwin.exe 和 labrelay.json。");
     return;
   }
   throw Error("用法：node tools/release.mjs init owner/repo <密钥目录> 或 sign <密钥目录> [EXE] [输出目录] 或 skills <密钥目录> <正整数修订号> [输出文件]");

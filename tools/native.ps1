@@ -18,7 +18,13 @@ if(Test-Path (Join-Path $rust 'bin\cargo.exe')) {
   $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=Join-Path $tools 'lld-link-1.99.1\lld-link.exe'
   $env:LIB=(@('crt\lib\x86_64','sdk\lib\um\x86_64','sdk\lib\ucrt\x86_64')|ForEach-Object {Join-Path (Join-Path $tools 'msvc-sdk') $_}) -join ';'
 }
-$env:RUSTFLAGS='-C target-feature=+crt-static'
+# Keep local account names and dependency paths out of distributed binaries.
+# Encoded arguments also support a Windows profile containing spaces.
+$rustFlags=@('-C','target-feature=+crt-static','-C','link-arg=/Brepro')
+if($env:USERPROFILE){$rustFlags+="--remap-path-prefix=$env:USERPROFILE=/builder"}
+if($env:CARGO_HOME){$rustFlags+="--remap-path-prefix=$env:CARGO_HOME=/cargo"}
+$rustFlags+="--remap-path-prefix=$repo=/labtwin"
+$env:CARGO_ENCODED_RUSTFLAGS=$rustFlags -join [char]31
 $params=@($Action,'--manifest-path',(Join-Path $repo 'native\Cargo.toml'),'--target',$target,'--release','-j','4')
 $params+='--locked'
 if(Test-Path (Join-Path $rust 'bin\cargo.exe')){$params+='--offline'}
@@ -28,5 +34,5 @@ if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
 if($Action -eq 'build'){
   $dest=if($env:LABRELAY_STAGE_DIR){$env:LABRELAY_STAGE_DIR}else{Join-Path $repo 'dist'}
   New-Item -ItemType Directory -Path $dest -Force|Out-Null
-  Copy-Item -LiteralPath (Join-Path $env:CARGO_TARGET_DIR "$target\release\lab-relay.exe") -Destination (Join-Path $dest 'LabRelay.exe') -Force
+  Copy-Item -LiteralPath (Join-Path $env:CARGO_TARGET_DIR "$target\release\lab-relay.exe") -Destination (Join-Path $dest 'LabTwin.exe') -Force
 }

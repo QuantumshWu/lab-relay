@@ -4,6 +4,7 @@ the Feishu adapter runs with a local model and no external network, and real
 delivery is deliberately left unconfirmed. All owner prompts are scripted.
 """
 import http.server
+import sys
 import json
 import os
 from pathlib import Path
@@ -70,7 +71,7 @@ class Sequence:
             assert all(s in request for s in ("--instance-status",self.target.name,"guard.py --check","--prepare-image"))
             return ("set_plan",dict(steps=["核对本机镜像","在断网容器核对 R81","确认实际送达"]))
         if i==1:
-            exe=ps(ROOT/"dist/LabRelay.exe")
+            exe=ps(ROOT/"dist/LabTwin.exe")
             cmd=f"""$ErrorActionPreference='Stop'
 $env:LABRELAY_HOME={ps(self.target.parent)}
 $lab={exe}
@@ -100,6 +101,7 @@ $env:PATH={ps(DOCKER.parent)}+';'+$env:PATH
 $pass=& {ps(DOCKER)} {' '.join(ps(a) for a in params)} | Where-Object {{ $_ -eq 'LABRELAY_OK' }}
 if ($LASTEXITCODE -ne 0) {{ throw 'Hermes check failed' }}
 $pass"""
+            if "--full" in sys.argv:return ("native",dict(cmd=cmd))
             return ("native",dict(cmd=cmd,sandbox_permissions="require_escalated",justification="Run the isolated QA-only Docker project "+self.job+" with no network."))
         if i==6:
             assert "LABRELAY_OK" in last,last[:775]
@@ -144,22 +146,23 @@ enabled=false
                LAB_MOCK_KEY="test-only",OPENAI_BASE_URL=base+"/v1",HTTP_PROXY=base,HTTPS_PROXY=base,
                NO_PROXY="localhost,127.0.0.1",ALL_PROXY=base)
     journey.exercise(desktop,name,exe,home,1,pilot=env)
-    saved=(home/"LOCALAPPDATA/LabRelay/tasks/last.json").read_text(encoding="utf8")
+    saved=(home/"LOCALAPPDATA/LabTwin/dialog/last.json").read_text(encoding="utf8")
     assert json.loads(saved)["status"]=="blocked"
     assert all(x not in saved for x in ("ou_permitted","local_qa","由你继续","cli_fixture","37 ohm"))
     assert not sequence.error and sequence.finished
+    if "--full" in sys.argv:print("PASS: Full Access selected in WebView -> Docker and Hermes without command approval")
     print("PASS: real WebView -> real Codex tools -> verified EXE image -> Docker Desktop -> real Hermes -> GUI receipt withheld")
 
 def main():
     assert os.name=="nt"
-    info=json.loads(subprocess.check_output([ROOT/"dist/LabRelay.exe","--image-info"]))
+    info=json.loads(subprocess.check_output([ROOT/"dist/LabTwin.exe","--image-info"]))
     assert docker("image","inspect",info["tag"],"--format",'{{index .Config.Labels "io.labrelay.runtime"}}').strip()==info["label"]
     with local_codex.test_profile() as folder,http.server.ThreadingHTTPServer(("127.0.0.1",0),local_codex.Mock) as server:
         root=Path(folder)
         sequence=Sequence(root,root/"LABRELAY_HOME"/("pilot-"+root.name[-12:]))
         server.turn=0;server.task=sequence.target;server.respond=sequence.answer
-        exe=journey.build(root,pilot=True)
-        name="LabRelayPilot-"+uuid.uuid4().hex
+        exe=journey.build(root,pilot="full" if "--full" in sys.argv else True)
+        name="LabTwinPilot-"+uuid.uuid4().hex
         desktop=win.checked(win.create_desk(name,None,None,0,0x8F,None))
         threading.Thread(target=server.serve_forever,daemon=True).start()
         try:

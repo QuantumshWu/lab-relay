@@ -1,4 +1,4 @@
-"""Isolated walkthrough of the Windows LabRelay wizard.
+"""Isolated walkthrough of the Windows LabTwin wizard.
 
 Run after a release build on the Windows build machine. Uses a test build
 with the real GUI, IPC, MCP bridge, approvals, job runner, Docker adapter and
@@ -28,7 +28,7 @@ fn dir()->&'static Path { Path::new(env!("JOURNEY_ROOT")) }
 pub fn assert_fixture(){
     let dir=dir();
     assert!(dir.join("is-fixture").is_file());
-    assert_eq!(std::env::current_exe().unwrap(),dir.join("LabRelay.exe"));
+    assert_eq!(std::env::current_exe().unwrap(),dir.join("LabTwin.exe"));
     for k in ["LABRELAY_HOME","CODEX_HOME","USERPROFILE","LOCALAPPDATA","ProgramFiles"]{
         assert_eq!(std::env::var_os(k).unwrap(),dir.join(k).as_os_str());
     }
@@ -73,7 +73,7 @@ RECEIVER = r'''
 '''
 
 
-def build(tmp, pilot=False):
+def build(tmp, pilot=False, study_all=False, review_size=0):
     win.require(tmp.is_dir() and not any(tmp.iterdir()), "Need a fresh temporary directory")
     project = ROOT
     tools = Path(os.getenv("ZLC_V3_TOOLS", project.parent / "Zou_lab_control_v3" / ".tools"))
@@ -82,7 +82,15 @@ def build(tmp, pilot=False):
     deps = release / "deps"
     src = tmp / "native/src"
     shutil.copytree(project / "native/src", src)
-    shutil.copytree(project / "assets/image", tmp / "assets/image")
+    shutil.copytree(project / "assets/image", tmp / "assets/image", ignore=shutil.ignore_patterns("*.tar.gz"))
+    shutil.copytree(project / "assets/tex", tmp / "assets/tex")
+    # Never run directory requests with synthetic Feishu credentials. The
+    # fixture still uses the real roster UI and the checked deployment IPC.
+    (src/"roster.py").write_text("""import json
+print(json.dumps(dict(tenant="tenant_fixture",organization="Fixture Lab",
+    users=[{"id":"ou_permitted_fixture","name":"测试成员甲"},{"id":"ou_fixture_alt","name":"测试成员乙"}],
+    groups=[{"id":"oc_qa_test","name":"测试课题组"}],partial=False)))
+""",encoding="utf8")
     # Remove every real installer and privilege-elevation code path before rustc
     # runs. main() below requires a symbol that ONLY the replacement provides.
     (src / "prereqs.rs").write_text(FAKE_PREREQS, encoding="utf8")
@@ -129,33 +137,86 @@ pub fn assert_fixture(){
     }
 }
 """
-        if pilot=="live":
+        if pilot in ("live","study-live"):
+            # CLI authentication can come from the installed profile in an opt-in
+            # live probe. Its Memory/Skills are never part of the fixture library.
+            scanner=src/"materials.rs"
+            scanner.write_text(scanner.read_text(encoding="utf8").replace('("CODEX_HOME",".codex")','("LABTWIN_EMPTY_TEST_HOME",".codex")'),encoding="utf8")
             code=code.replace('["LABRELAY_HOME", "CODEX_HOME", "USERPROFILE"]','["LABRELAY_HOME", "USERPROFILE"]')
         (src/"prereqs.rs").write_text(code,encoding="utf8")
+    # Sealed QA must never open a real permission page or request live grants.
+    audit = src/"jobs/permissions.rs"
+    gates=audit.read_text(encoding="utf8")
+    gates=gates[:gates.index("fn open_portal(")]+"""
+fn open_portal(url:&str)->bool{
+    let p=std::path::Path::new(env!("JOURNEY_ROOT")).join("scope-request");
+    assert!(url.starts_with("https://open.feishu.cn/page/scope-apply?clientID=cli_fixture"));
+    std::fs::write(p,url).unwrap();
+    true
+}
+"""+gates[gates.index("pub(super) fn ensure("):]
+    audit.write_text(gates,encoding="utf8")
+    if pilot in ("study","study-claude","study-live"):
+        evidence=src/"evidence.rs"
+        code=evidence.read_text(encoding="utf8")
+        code=code[:code.index("pub fn pick(")]+'pub fn pick(_: &Value)->Res<Value>{Ok(json!([std::path::Path::new(env!("LABTWIN_STUDY_FOLDER")).join("Research")]))}\n'+code[code.index("#[derive(Debug)]"):]
+        if study_all:
+            code=code[:code.index("pub fn pick(")]+'pub fn pick(_: &Value)->Res<Value>{panic!("File picker called in full study")}\n'+code[code.index("#[derive(Debug)]"):]
+        evidence.write_text(code.replace(",process::Stdio",""),encoding="utf8")
     # The driver clicks real controls. Only a one-way trace is added to IPC.
     if pilot:
         core=(ROOT/"tests/journey.js").read_text(encoding="utf8").split("  try{\n    if(resumed)")[0]
-        script = "tests/quick.js" if pilot in ("quick","live","quick-claude") else "tests/pilot.js"
-        (src/"journey.js").write_text(core+(ROOT/script).read_text(encoding="utf8").replace("PILOT_ID","pilot-"+tmp.name[-12:]).replace("PILOT_ASSISTANT","Claude Code" if pilot=="quick-claude" else "Codex"),encoding="utf8")
+        script = "tests/study_all.js" if study_all else "tests/study_live.js" if pilot=="study-live" else "tests/study.js" if pilot in ("study","study-claude") else "tests/chooser.js" if pilot=="chooser" else "tests/quick.js" if pilot in ("quick","live","quick-claude") else "tests/pilot.js"
+        if review_size:
+            assert pilot=="live" and type(review_size) is int and 0<review_size<=1500
+            core+="  const reviewCount="+str(review_size)+";\n"
+        (src/"journey.js").write_text(core+("  const fullTest=true\n" if pilot=="full" else "")+(ROOT/script).read_text(encoding="utf8").replace("PILOT_ID","pilot-"+tmp.name[-12:]).replace("PILOT_ASSISTANT","Claude Code" if pilot in ("quick-claude","study-claude") else "Codex"),encoding="utf8")
     else:
         shutil.copyfile(ROOT / "tests/journey.js", src / "journey.js")
     path = src / "main.rs"
     text = path.read_text(encoding="utf8")
+    # Fix the otherwise random ID and seed the same synthetic notes as before.
+    testid="pilot-"+tmp.name[-12:] if pilot else "journey-film"
+    seed={"name":"林同学的实验助手","scope":"演示","domain":"演示","id":testid,
+          "notes":"Sample R81 measured 37 ohm." if pilot else ""}
+    text=text[:text.index("fn draft()->Value")]+"fn draft()->Value{json!("+json.dumps(seed,ensure_ascii=False)+")}\n"+text[text.index("fn run(op:"):]
     needle = ".with_ipc_handler(move|msg|{"
     win.require(text.count(needle)==1, "Review changed IPC registration")
     win.require(text.count("fn main(){") == 1, "Review changed entry point")
     text = text.replace("fn main(){", "fn main(){prereqs::assert_fixture();")
     if pilot:
-        old='PathBuf::from(env::var_os("LOCALAPPDATA").ok_or("缺少本机应用目录")?).join("LabRelay")'
+        old='PathBuf::from(env::var_os("LOCALAPPDATA").ok_or("缺少本机应用目录")?).join("LabTwin")'
         win.require(text.count(old)==1,"Review the test data directory")
-        text=text.replace(old,'PathBuf::from(env!("JOURNEY_ROOT")).join("LOCALAPPDATA/LabRelay")')
+        text=text.replace(old,'PathBuf::from(env!("JOURNEY_ROOT")).join("LOCALAPPDATA/LabTwin")')
+    if pilot is True or pilot is False or pilot=="full":
+        # Operator fixtures start from their own pre-existing synthetic instance.
+        # Ordinary chat no longer creates an instance as a side effect.
+        text=text.replace("fn boot()->Result<(),String>{",'''fn boot()->Result<(),String>{
+    let seed=draft();
+    if !workspace::path_for(seed["id"].as_str().unwrap())?.exists(){
+        workspace::handle("create",&seed)?;
+    }
+''')
+    if pilot in ("study","study-claude"):
+        # In the study fixture only, stop at the real deployment commit. No
+        # Docker/Bot binding in this test; check the prepared materials on disk.
+        quick=src/"jobs/quick.rs"
+        original=quick.read_text(encoding="utf8")
+        hook="pub(super) fn run(job:&Session)->Res<()>{"
+        win.require(original.count(hook)==1,"Review study deployment hook")
+        quick.write_text(original.replace(hook,hook+"""
+    if job.cfg["task"]=="deploy"{
+        workspace::stage_materials(&field(&job.cfg,"id"))?;
+        return Err("QA: deployed locally".into())
+    }
+"""),encoding="utf8")
     init = r'''.with_initialization_script(&format!("const journeyFixture=true,resumed={},postpone={};\n{}",
             std::env::var_os("JOURNEY_RESUME").is_some(),std::env::var_os("JOURNEY_POSTPONE").is_some(),include_str!("journey.js")))'''
     path.write_text(text.replace(needle, init + needle + RECEIVER), encoding="utf8")
     fixture = tmp / "journey_fixture.py"
     shutil.copyfile(ROOT / "tests/journey_fixture.py", fixture)
     (tmp / "is-fixture").touch()
-    exe = tmp / "LabRelay.exe"
+    exe = tmp / "LabTwin.exe"
     args = [tools / "rust-1.99.1-x86_64-pc-windows-gnu/bin/rustc.exe", "--edition=2024", "--target",
             "x86_64-pc-windows-msvc", "-C", "target-feature=+crt-static",
             "-C", "link-arg=/ignore:4099", "-C", "link-arg=/debug:none", "-C",
@@ -172,12 +233,38 @@ pub fn assert_fixture(){
         # external auth or persistent restart policy exists in this test build.
         folder=Path(compiler_env["OUT_DIR"])
         config=(folder/"assets.rs").read_text(encoding="utf8").splitlines()
-        for rel in ["compose.yaml","policy/bind_feishu.py","policy/feishu_link.py"]:
+        for rel in ["compose.yaml","policy/bind_feishu.py","policy/feishu_link.py","policy/permission_batch.py"]:
             data=(project/"assets/runtime"/rel).read_text(encoding="utf8")
             dest=tmp/Path(rel).name
             if rel=="compose.yaml":
                 assert data.count("    restart: unless-stopped")==2
                 data=data.replace("    restart: unless-stopped","    restart: 'no'\n    network_mode: none")
+            elif rel=="policy/permission_batch.py":
+                data=data[:data.index("def main():")]+"""
+def main():
+    import guard
+    app=guard.read_env(ROOT/'.env',20)['FEISHU_APP_ID']
+    assert app.startswith('cli_fixture')
+    plan=manifest()
+    state=ROOT/'qa-declared'
+    applied=ROOT/'qa-applied'
+    def api(method,path):
+        if method=='POST':
+            assert path=='/application/v6/scopes/apply' and state.exists()
+            applied.open("x").close()
+            return {"code":0}
+        active=plan if applied.exists() else plan[:28]
+        if 'docx:document:create' in active and not applied.exists():raise AssertionError
+        rows=[dict(scope_type="tenant",scope_name=x,grant_status=1) for x in active]
+        if state.exists() and not applied.exists():
+            rows.extend(dict(scope_type="tenant",scope_name=x,grant_status=2) for x in plan[28:])
+        return dict(code=0,data=dict(scopes=rows))
+    result=audit(api,plan,app,'feishu',sys.argv[1]=='apply')
+    if sys.argv[1]=='check' and not state.exists():state.touch()
+    print('LABTWIN_SCOPE '+json.dumps(result),flush=True)
+    return 0
+if __name__=='__main__':raise SystemExit(main())
+"""
             elif rel=="policy/feishu_link.py":
                 # This source is embedded in the sealed test copy only. It
                 # exercises the SDK event filter with failed -> ready events.
@@ -217,7 +304,7 @@ pub fn assert_fixture(){
 
 
 def launch(copy, home, desktop, phase, pilot=None):
-    win.require(copy == home / "LabRelay.exe" and (home / "is-fixture").exists(),
+    win.require(copy == home / "LabTwin.exe" and (home / "is-fixture").exists(),
                 "Must run the instrumented fixture copy")
     web = home / f"webview-{phase}"
     web.mkdir()
@@ -262,12 +349,14 @@ def entries(path):
 
 
 def exercise(desktop, name, exe, home, phase, pilot=None):
+    prefix=os.getenv("LABRELAY_QA_PREFIX","")
+    win.require(prefix in ("","manual-","qr-","upgrade-","draft-","claude-","full-","study-","study-claude-","study-all-codex-","study-all-claude-","live-study-"),"Unexpected QA prefix")
     events = home / "events"
     before = len(entries(events))
     proc = launch(exe, home, name, phase, pilot)
     try:
         probe = win.Probe(desktop, proc)
-        timeout = time.monotonic() + (300 if pilot else 65)
+        timeout = time.monotonic() + (1400 if prefix=="live-study-" else 320 if pilot else 65)
         while True:
             history = entries(events)
             for entry in history[before:]:
@@ -281,14 +370,14 @@ def exercise(desktop, name, exe, home, phase, pilot=None):
                     return
                 time.sleep(0.12)
                 probe.owned(probe.parent)
-                win.capture(probe.parent).save(ROOT / "build" / f"journey-{entry}.png")
+                win.capture(probe.parent).save(ROOT / "build" / f"journey-{prefix}{entry}.png")
             before = len(history)
             win.require(time.monotonic()<timeout, "UI timeout")
             time.sleep(0.06)
     except Exception:
         if win.wait_process(proc.process,0) == 258 and "probe" in locals():
             probe.owned(probe.parent)
-            win.capture(probe.parent).save(ROOT / "build" / "journey-failure.png")
+            win.capture(probe.parent).save(ROOT / "build" / f"journey-{prefix}failure.png")
         print("Last fixture events",entries(home/"trace")[-12:])
         raise
     finally:
@@ -302,7 +391,7 @@ def exercise(desktop, name, exe, home, phase, pilot=None):
 def run(desktop, name, exe, home):
     win.checked(win.set_desk(desktop))
     win.checked(win.permonitor(-4))
-    path = home / "LOCALAPPDATA/LabRelay/tasks/last.json"
+    path = home / "LOCALAPPDATA/LabTwin/dialog/last.json"
     for phase, status in [(1,"cancelled"), (2,"completed")]:
         exercise(desktop, name, exe, home, phase)
         raw = path.read_text(encoding="utf8")
@@ -323,7 +412,7 @@ def main():
     with win.disposable_desktop(prefix="labrelay-journey-") as temp:
         home = Path(temp)
         exe = build(home)
-        name = "LabRelayJourney-" + uuid.uuid4().hex
+        name = "LabTwinJourney-" + uuid.uuid4().hex
         desktop = win.checked(win.create_desk(name, None, None, 0, 0x8F, None))
         try:
             with ThreadPoolExecutor(max_workers=1) as worker:

@@ -1,11 +1,11 @@
 """Opt-in Windows Docker Desktop test. Never uses any member's instance or cloud.
-python -B tests/windows_runtime.py dist/LabRelay.exe
+python -B tests/windows_runtime.py dist/LabTwin.exe
 A preloaded public image is required. Only fresh QA projects can be removed.
 """
 from pathlib import Path
 import hashlib,json,os,shutil,subprocess,sys,tempfile,time,uuid
 ROOT=Path(__file__).resolve().parents[1]
-BIN=Path(sys.argv[1]).resolve() if len(sys.argv)>1 else ROOT/"dist/LabRelay.exe"
+BIN=Path(sys.argv[1]).resolve() if __name__=="__main__" and len(sys.argv)>1 else ROOT/"dist/LabTwin.exe"
 DOCKER=next(f for f in (Path(os.environ["LOCALAPPDATA"])/"Programs/DockerDesktop/resources/bin/docker.exe",
     Path(os.environ["ProgramFiles"])/"Docker/Docker/resources/bin/docker.exe") if f.is_file())
 ENGINE=["--host","npipe:////./pipe/docker_engine"]
@@ -35,6 +35,8 @@ class Instance:
         shutil.copytree(ROOT/"assets/runtime",self.root)
         (self.root/".env").write_text("COMPOSE_PROJECT_NAME="+self.name+"\n")
         (self.root/"sealed.yaml").write_text("services:\n  hermes:\n    network_mode: none\n    restart: 'no'\n  work:\n    network_mode: none\n    restart: 'no'\n")
+        (self.root/"resources").mkdir()
+        (self.root/"resources/selected.txt").write_text(self.name)
         (self.root/"published").mkdir()
         self.soul=self.root/"published/SOUL.md"
         self.soul.write_text(body,encoding="utf8")
@@ -80,9 +82,17 @@ class Instance:
         cid=self.compose("ps","-q","work").strip()
         require(cid and docker("inspect",cid,"--format","{{.HostConfig.NetworkMode}}").strip()=="none","Work network must be sealed")
         command="test ! -e /opt/data/.env && test ! -e /var/run/docker.sock && test -x /workspace/.venv/bin/pip && "
+        command+='test "$(cat /references/selected.txt)" = '+self.name+' && ! (touch /references/probe 2>/dev/null) && '
         if save:command+="printf '%s' "+self.name+" > /workspace/test-marker && "
-        data=docker("exec","--user","hermes",cid,"/bin/bash","-ec",command+"cat /workspace/test-marker")
-        require(data.strip()==self.name,"Mixed work data")
+        # Workspaces are per conversation. Test the real gateway -> worker
+        # interface with the same synthetic session on two different robots.
+        payload=json.dumps({"scope":hashlib.sha256(b"same-qa-session").hexdigest(),
+                            "command":command+"cat /workspace/test-marker","timeout":30})
+        client=("import socket,sys; s=socket.socket(socket.AF_UNIX); s.settimeout(105); "
+                "s.connect('/run/lab-work/command.sock'); s.sendall(sys.argv[1].encode()+b'\\n'); "
+                "print(s.makefile().readline())")
+        data=json.loads(docker("exec","--user","hermes",self.cid,PY,"-B","-c",client,payload))
+        require(data.get("status")==0 and data["output"].strip()==self.name,"Mixed work data")
     def close(self):
         if self.created:
             self.compose("down","--timeout","10","-v")

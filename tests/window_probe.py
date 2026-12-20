@@ -1,6 +1,6 @@
-"""Probe only a temporary copy of LabRelay, on a never-activated Win32 desktop.
+"""Probe only a temporary copy of LabTwin, on a never-activated Win32 desktop.
 
-Usage: python tests/window_probe.py [path/to/LabRelay.exe]
+Usage: python tests/window_probe.py [path/to/LabTwin.exe]
 Requires Windows 10/11, WebView2 and Pillow. No global input, screen captures,
 or desktop switching. A desktop creation failure stops the test.
 """
@@ -127,6 +127,12 @@ def launch(exe, home, desk_name):
         p = home / key
         p.mkdir()
         env[key] = str(p)
+    if os.environ.get("LABRELAY_CLAUDE_TEST"):
+        cli=Path(os.environ["LABRELAY_CLAUDE_TEST"]).resolve()
+        require(cli.name.lower()=="claude.exe" and cli.is_file(),"Expected the installed Claude Code CLI")
+        bundle=home/"LOCALAPPDATA/Claude-Data/claude_pzs8sxrjxfjjc/claude-code/2.1.352/0123456789ab"
+        bundle.mkdir(parents=True)
+        shutil.copyfile(cli,bundle/"claude.exe")
     env.update(
         PATH=str(Path(env["SystemRoot"]) / "System32"),
         HTTP_PROXY="http://127.0.0.1:9", HTTPS_PROXY="http://127.0.0.1:9",
@@ -191,7 +197,7 @@ class Probe:
     def __init__(self, desktop, process):
         self.desktop = desktop
         self.process = process
-        self.parent = until(self.find_window, 25, "No visible LabRelay window on private desktop")
+        self.parent = until(self.find_window, 25, "No visible LabTwin window on private desktop")
         name = c.create_unicode_buffer(64)
         checked(class_name(self.parent, name, len(name)))
         if name.value == "#32770":
@@ -217,7 +223,7 @@ class Probe:
             if owner(hwnd) == self.process.pid and visible(hwnd):
                 title = c.create_unicode_buffer(256)
                 window_text(hwnd, title, len(title))
-                if title.value.startswith("LabRelay"):
+                if title.value.startswith("LabTwin"):
                     matches.append(hwnd)
             return True
 
@@ -229,7 +235,7 @@ class Probe:
     def hit_windows(self):
         hits = []
         prev = None
-        while prev := find_child(self.parent, prev, "LabRelayFrameHit", None):
+        while prev := find_child(self.parent, prev, "LabTwinFrameHit", None):
             self.owned(prev)
             hits.append(prev)
         return hits if len(hits) == 4 else None
@@ -278,7 +284,7 @@ class Probe:
                 return None
             return image
 
-        time.sleep(0.55)
+        time.sleep(1.8 if label=="normal" and os.environ.get("LABRELAY_CLAUDE_TEST") else 0.55)
         image = until(ready, 8, "PrintWindow did not produce a visible client and title bar")
         image.save(ROOT / "build" / f"window-{label}.png")
         self.metrics[label] = {"width": image.width, "height": image.height}
@@ -383,15 +389,15 @@ def disposable_desktop(prefix):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("exe", type=Path, nargs="?", default=ROOT / "dist" / "LabRelay.exe")
+    parser.add_argument("exe", type=Path, nargs="?", default=ROOT / "dist" / "LabTwin.exe")
     source = parser.parse_args().exe.resolve(strict=True)
-    require(source.is_file() and source.suffix.lower() == ".exe", "Pass the LabRelay Windows EXE")
+    require(source.is_file() and source.suffix.lower() == ".exe", "Pass the LabTwin Windows EXE")
     (ROOT / "build").mkdir(exist_ok=True)
     with disposable_desktop(prefix="labrelay-window-") as temp:
         home = Path(temp)
-        exe = home / "LabRelay.exe"
+        exe = home / "LabTwin.exe"
         shutil.copyfile(source, exe)
-        name = "LabRelayProbe-" + uuid.uuid4().hex
+        name = "LabTwinProbe-" + uuid.uuid4().hex
         desktop = checked(create_desk(name, None, None, 0, 0x8F, None))
         try:
             with ThreadPoolExecutor(max_workers=1) as worker:

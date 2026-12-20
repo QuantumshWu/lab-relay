@@ -20,9 +20,9 @@ use windows_sys::{core::w, Win32::{
 type Res<T> = Result<T,String>;
 const BUSY:&str="已有环境准备任务，请在原窗口继续。请勿重复启动安装程序。";
 #[cfg(not(test))]
-const MUTEX:*const u16=w!("Global\\LabRelay.DesktopPrerequisites.v1");
+const MUTEX:*const u16=w!("Global\\LabTwin.DesktopPrerequisites.v1");
 #[cfg(test)]
-const MUTEX:*const u16=w!("Local\\LabRelay.TestPrerequisites.v1");
+const MUTEX:*const u16=w!("Local\\LabTwin.TestPrerequisites.v1");
 const WSL_ARGS:&str="--install --no-distribution";
 // WinGet's Docker.DockerDesktop manifest can include --accept-license even
 // for an interactive install. Override the COMPLETE installer argument list.

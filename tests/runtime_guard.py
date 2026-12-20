@@ -117,7 +117,7 @@ class GuardTest(unittest.TestCase):
         compose = yaml.safe_load((RUNTIME / "compose.yaml").read_text(encoding="utf-8"))
         self.assertEqual(set(compose["services"]), {"hermes","work"})
         service = compose["services"]["hermes"]
-        self.assertEqual(service["image"], "labrelay/hermes-feishu:1.0.4-2.0.1-r1")
+        self.assertEqual(service["image"], "ghcr.io/quantumshwu/labrelay-hermes-feishu:1.0.4-2.0.1-r7")
         self.assertEqual(service["pull_policy"], "never")
         recipe = (RUNTIME.parent/"image"/"Dockerfile").read_text()
         self.assertRegex(recipe, r"^FROM nousresearch/hermes-agent:v1\.0\.4@sha256:[0-9a-f]{64}")
@@ -134,11 +134,11 @@ class GuardTest(unittest.TestCase):
                 continue
             self.assertFalse(volume["bind"]["create_host_path"])
             self.assertIn(volume["source"], ["./state", "./published/SOUL.md", "./policy/config.yaml",
-                                             "./policy/managed.env", "./policy/guard.py", "./policy/bind_feishu.py", "./policy/provider.py",
+                                             "./policy/managed.env", "./policy/guard.py", "./policy/permission_batch.py", "./policy/bind_feishu.py", "./policy/provider.py",
                                              "./policy/lab_shell.py", "./policy/lab_shell.yaml", "./policy/feishu_link.py"])
         work=compose["services"]["work"]
         self.assertEqual(work["image"],service["image"])
-        self.assertEqual({v["source"] for v in work["volumes"]},{"workspace","work-link","./policy/worker.py"})
+        self.assertEqual({v["source"] for v in work["volumes"]},{"workspace","work-link","./policy/worker.py","./resources"})
         for v in work["volumes"]:
             if v["type"]=="bind":self.assertTrue(v["read_only"])
         for key in ("ports","network_mode","privileged","container_name","env_file","environment"):
@@ -200,7 +200,8 @@ class GuardTest(unittest.TestCase):
     def test_guard_never_echoes_secrets_or_executes_on_check_or_failure(self):
         for error, expected in ((None, 0), (guard.Refused(21), 21), (ValueError("private34"), 25)):
             buf = io.StringIO()
-            with mock.patch.object(guard, "check_runtime", side_effect=error), \
+            with mock.patch.dict(sys.modules, {"test.lab_shell.feishu_actions": mock.Mock()}), \
+                    mock.patch.object(guard, "check_runtime", side_effect=error), \
                     mock.patch.object(os, "execv") as execute, contextlib.redirect_stdout(buf):
                 self.assertEqual(guard.main(["--check"] if error is None else []), expected)
                 execute.assert_not_called()

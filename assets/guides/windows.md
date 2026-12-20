@@ -12,7 +12,7 @@ $id = {{ID}}
 $root = {{ROOT}}
 $project = {{PROJECT}}
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-if (!(Test-Path -LiteralPath $root -PathType Container)) { throw '实例尚未建档，先回到 LabRelay 核对' }
+if (!(Test-Path -LiteralPath $root -PathType Container)) { throw '实例尚未建档，先回到 LabTwin 核对' }
 Set-Location -LiteralPath $root
 $hostInfo = & $lab --check-host | Out-String | ConvertFrom-Json
 $hostInfo
@@ -41,7 +41,7 @@ if ($hostInfo.next -eq 'ready' -and $state.runtimeCurrent -and !$state.permissio
 
 ## 3. 直接复用统一镜像
 
-本版镜像 {{IMAGE}}，已含 Hermes、飞书插件及所需 SDK。优先复用本机镜像，缺失时依次选已校验归档、固定摘要 GHCR 渠道或 EXE 内置的专用公共构建目录。已勾选准备镜像时直接执行。未勾选且确实需要导入、下载或构建时，先说明来源和空间再问一次。窗口已确认 imageReady=true 时无需运行本节其余操作。若有 imageProblem 先核对，禁止覆盖同名镜像。
+本版统一镜像 {{IMAGE}} 已含 Hermes、飞书、科学计算、XeLaTeX、中文字体和物理报告模板。优先复用本机镜像，缺失时导入已校验的同版离线归档或按固定摘要从 GHCR 匿名下载约 1.8 GB。所有实例共用该镜像，首次生成 PDF 也无需再下载。已选择自动准备时直接执行。窗口已确认 imageReady=true 时跳过本节。若有 imageProblem 先核对，禁止覆盖同名镜像。不要在用户电脑上构建镜像或另装 TeX。
 
 ~~~powershell
 $tag = {{IMAGE}}
@@ -65,7 +65,7 @@ if ($LASTEXITCODE -ne 0 -or !$result.ready -or $result.tag -ne $tag) { throw '�
 ## 4. 设置和自检
 
 - 本机助手选择同时决定机器人模型来源。不要运行 hermes setup 或要求选择 provider，不要复制任何账号文件。部署常规步骤直接交给 continue_deployment，里面会核对已选客户端的本机登录。
-- 缺少飞书绑定时，正常自动部署在 LabRelay 窗口选择复用应用或扫码。凭据不可进入聊天、命令参数或环境日志。不要代替本人扫码或重复创建应用。
+- 缺少飞书绑定时，正常自动部署在 LabTwin 窗口选择复用应用或扫码。凭据不可进入聊天、命令参数或环境日志。不要代替本人扫码或重复创建应用。
 - 新绑定、名单为空或确需修改时，通过 instance_dialog(action="access") 请本人核对本应用 Open ID，保留有效成员。启用机器人、WebSocket 长连接、im.message.receive_v1 事件，并核对 im:message.p2p_msg:readonly、im:message.group_at_msg:readonly 和 im:message:send_as_bot。若后台要求先连通再保存事件，先限制应用可用范围及名单，再启动。提醒本人在正确的机构完成发布与审批。
 - 确认 runtimeCurrent=true、configReadable=true、appReady=true、userCount>0，且模型已配置。保留容器原本的停止状态，未经授权不要启动已停机的实例。
 

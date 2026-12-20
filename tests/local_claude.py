@@ -1,5 +1,5 @@
 """Integration check with an isolated real Claude Code binary + fake loopback API.
-Pass LabRelay.exe and a local path to the signed official Claude Code executable.
+Pass LabTwin.exe and a local path to the signed official Claude Code executable.
 No credentials are inherited. The only file in the test workspace is a random test marker.
 """
 from pathlib import Path
@@ -27,13 +27,17 @@ class ClaudeFixture(http.server.BaseHTTPRequestHandler):
             prev=msg["messages"][-1].get("content")
             if self.server.turn==0: print("Tool available:",names, "UI context:", "mcp__labrelay__set_plan" in dump(msg), flush=True)
             n=self.server.turn
-            # Background calls without the LabRelay tools never advance the test.
-            if "Read" not in names:n=len(STEPS)
-            if n==1:print("first ack",dump(prev)[:220],flush=True)
-            if n==3:self.server.command_ok=self.server.expected in dump(prev)
-            if n==4:self.server.received="已收到" in dump(prev)
-            if n<len(STEPS):
-                tool,args=STEPS[n]
+            # Background calls without the LabTwin tools never advance the test.
+            if hasattr(self.server,"respond"):
+                step=None if "mcp__labrelay__study_catalog" not in dump(msg) else self.server.respond(msg,prev)
+            else:
+                if "Read" not in names:n=len(STEPS)
+                if n==1:print("first ack",dump(prev)[:220],flush=True)
+                if n==3:self.server.command_ok=self.server.expected in dump(prev)
+                if n==4:self.server.received="已收到" in dump(prev)
+                step=STEPS[n] if n<len(STEPS) else None
+            if step is not None:
+                tool,args=step
                 name='mcp__labrelay__'+tool
                 if tool=='native':name,args='Read',{'file_path':str(self.server.task/'native-proof.txt')}
                 block={'type':'tool_use','name':name,'input':args,'id':f'toolu_{n}'}
@@ -62,10 +66,10 @@ def main():
     assert cli.name=="claude.exe" and cli.is_file()
     with test_profile() as folder, http.server.ThreadingHTTPServer(("127.0.0.1",0),ClaudeFixture) as server:
         tmp=Path(folder)
-        dest=tmp/".local/bin/claude.exe";dest.parent.mkdir(parents=True)
+        dest=tmp/"Claude-Data/claude_pzs8sxrjxfjjc/claude-code/2.1.352/0123456789ab/claude.exe";dest.parent.mkdir(parents=True)
         shutil.copyfile(cli,dest)
         base=f"http://127.0.0.1:{server.server_port}"
-        server.task=tmp/"LabRelay/tasks/connection-test";server.task.mkdir(parents=True)
+        server.task=tmp/"LabTwin/dialog/connection-test";server.task.mkdir(parents=True)
         server.expected=secrets.token_hex(20)
         (server.task/"native-proof.txt").write_text(server.expected)
         server.turn=0;server.lock=threading.Lock()
@@ -73,11 +77,14 @@ def main():
         env={k:os.environ[k] for k in ["SystemRoot","WINDIR","SystemDrive","ProgramFiles","OS","PROCESSOR_ARCHITECTURE","COMSPEC","PATHEXT"] if k in os.environ}
         env.update({k:folder for k in ["HOME","USERPROFILE","LOCALAPPDATA","APPDATA","TMP","TEMP","ProgramData"]})
         env.update(CLAUDE_CONFIG_DIR=str(tmp/'claudecfg'),ANTHROPIC_API_KEY="test-only",
-            PATH=os.pathsep.join([str(tmp/'.local/bin'),str(Path(env["SystemRoot"])/"System32"),str(Path(env["ProgramFiles"])/"Git/cmd")]),
+            PATH=os.pathsep.join([str(Path(env["SystemRoot"])/"System32"),str(Path(env["ProgramFiles"])/"Git/cmd")]),
             CLAUDE_CODE_GIT_BASH_PATH=str(Path(env["ProgramFiles"])/"Git/bin/bash.exe"),
             ANTHROPIC_BASE_URL=base,CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC='1',DISABLE_AUTOUPDATER='1',
             HTTP_PROXY=base,HTTPS_PROXY=base,ALL_PROXY=base,NO_PROXY='127.0.0.1,localhost',
             LABRELAY_HOME=str(tmp/"instances"))
+        detected=json.loads(subprocess.check_output([str(exe),"--list-agents"],env=env,cwd=tmp,timeout=25,creationflags=subprocess.CREATE_NO_WINDOW))
+        assert any(d["kind"]=="claude" and d["available"] and Path(d["path"])==dest for d in detected)
+        print("PASS: discovered desktop-bundled Claude Code without PATH")
         threading.Thread(target=server.serve_forever,daemon=True).start()
         try:
             p=subprocess.run([str(exe),"--check-agent","claude"],env=env,cwd=tmp,capture_output=True,timeout=85,creationflags=subprocess.CREATE_NO_WINDOW)

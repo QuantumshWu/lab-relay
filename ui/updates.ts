@@ -54,7 +54,7 @@ export function updates(host:HTMLElement,data:Instance[],reload:(msg:string)=>Pr
     say(r.detail,"running");draw()
   })
   updateSkills.disabled=!channel.repo
-  const left=col(group("桌面程序",[check],line("LabRelay","当前版本 v"+__VERSION__,status("Windows x64","task")),
+  const left=col(group("桌面程序",[check],line("LabTwin","当前版本 v"+__VERSION__,status("Windows x64","task")),
     line("公共镜像",__IMAGE__),
     note(latest.detail??"安装包内含运行模板和飞书接入策略。不同主机各自检查版本。"),
     ...(latest.available?[row(space(),download)]:[])),

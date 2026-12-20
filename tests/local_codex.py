@@ -73,6 +73,8 @@ class Mock(http.server.BaseHTTPRequestHandler):
         n = self.server.turn
         answers = [x for x in body["input"] if x.get("type") in
                    ("function_call_output", "custom_tool_call_output")]
+        if not answers and getattr(self.server,"study_review",False) and "LabTwin · 专题独立校对" in dump(body):
+            self.server.turn=n=0
         if n and (not answers or answers[-1].get("call_id") != f"call_{n-1}"):
             self.send_error(400)
             return
@@ -123,10 +125,10 @@ def main():
             http.server.ThreadingHTTPServer(("127.0.0.1", 0), Mock) as server:
         tmp = Path(folder)
         base = f"http://127.0.0.1:{server.server_port}"
-        exe = Path(sys.argv[1]).resolve() if len(sys.argv)>1 else Path(__file__).resolve().parents[1]/"dist/LabRelay.exe"
+        exe = Path(sys.argv[1]).resolve() if len(sys.argv)>1 else Path(__file__).resolve().parents[1]/"dist/LabTwin.exe"
         server.expected=secrets.token_hex(24)
         server.command_ok=False
-        task=tmp/"LabRelay/tasks/connection-test"
+        task=tmp/"LabTwin/dialog/connection-test"
         task.mkdir(parents=True)
         server.task=task
         (task/"native-proof.txt").write_text(server.expected)

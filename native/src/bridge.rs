@@ -24,7 +24,7 @@ const SHORT:Duration = Duration::from_secs(5);
 const WAIT:Duration = Duration::from_secs(60*60);
 const UNAVAILABLE:&str = "桌面会话已结束、响应超时或正忙。请在向导核对操作状态，不要自动重复执行。";
 const INVALID:&str = "工具名称或参数不符合 tools/list 声明。不可传入密码、凭据、命令或本机路径。";
-const GUIDANCE:&str="LabRelay 是当前任务的桌面交互工具。请用自己的终端、文件编辑、搜索和已配置工具执行用户任务，用这里的工具报告进度、接收答复、核对需要本人参与的操作。不要在对话中索取或发送凭据。";
+const GUIDANCE:&str="LabTwin 是当前任务的桌面交互工具。请用自己的终端、文件编辑、搜索和已配置工具执行用户任务，用这里的工具报告进度、接收答复、核对需要本人参与的操作。不要在对话中索取或发送凭据。";
 
 pub(crate) fn tools() -> &'static Vec<Value> {
     static TOOLS:OnceLock<Vec<Value>>=OnceLock::new();
@@ -52,18 +52,77 @@ pub(crate) fn tools() -> &'static Vec<Value> {
             tool("show_qrcode","只展示本次飞书官方 HTTPS 登录地址，text 只写用途。等待本人确认后返回 approved，仍需核实登录状态。不要在其他消息转述网址。",json!({
                 "text":text(512),"url":{"type":"string","minLength":1,"maxLength":1600,"pattern":"^https://((accounts|open)\\.feishu\\.cn/open-apis/authen/|accounts\\.feishu\\.cn/(accounts|oauth)/)"}
             }),&["text","url"]),
-            tool("instance_dialog","可选的窗口服务，仅当操作需要本人的本机界面或版本存档时使用。wsl_install/docker_install/docker_start 经本人确认打开系统窗口，setup 沿用本机助手，feishu 打开绑定终端，access 由本人填写名单，publish 提交完整 notes 草稿，skill 提交 title 和 body，rollback/backup/upgrade 由本人核对后修改 LabRelay 档案。不能代替助手的原生执行工具。",json!({
+            tool("instance_dialog","可选的窗口服务，仅当操作需要本人的本机界面或版本存档时使用。wsl_install/docker_install/docker_start 经本人确认打开系统窗口，setup 核对机器人模型，feishu 打开绑定终端，access 由本人填写名单，publish 提交完整 notes 草稿，skill 提交 title 和 body，rollback/backup/upgrade 由本人核对后修改 LabTwin 档案。不能代替助手的原生执行工具。",json!({
                 "action":{"type":"string","enum":["wsl_install","docker_install","docker_start","setup","feishu","access","backup","upgrade","publish","skill","rollback"]},
                 "notes":text(65536),"title":text(60),"body":text(8192)
             }),&["action"]),
+            tool("configure_robot","按本人明确要求设置当前机器人档案或机器人推理模型。只传需要改的字段。model、effort、speed 传 default 可重置。不会更改桌面助手。",json!({
+                "name":text(80),"domain":text(80),"scope":text(300),"client":{"type":"string","enum":["codex","claude"]},
+                "model":text(96),"effort":text(24),"speed":text(24)
+            }),&[]),
             tool("continue_deployment","自定义部署的最后一项调用。完成用户明确要求的特殊操作后，将常规检查、镜像准备、绑定飞书与启动交还桌面。无需再调用其他工具。只适用于用户同意完成部署时。",json!({}),&[]),
-            tool("inspect_instance","在 LabRelay 窗口端只读核对当前实例、Docker、镜像和模板。只返回状态和计数，无凭据。对照本机终端结果，避免把客户端权限不足误判成 Docker 未启动。",json!({}),&[]),
+            tool("inspect_instance","在 LabTwin 窗口端只读核对当前实例、Docker、镜像和模板。只返回状态和计数，无凭据。对照本机终端结果，避免把客户端权限不足误判成 Docker 未启动。",json!({}),&[]),
             tool("confirm_delivery","只在飞书长连接建立后请本人确认私聊回执。群聊验证仅在本人明确要求且有授权测试群时进行。没有证据时报告待验。",json!({}),&[]),
             tool("show_report","展示中文验收报告。分开写已经核实的结果、失败原因与仍需本人实测的环节，不能包含敏感信息。",json!({"text":text(32768)}),&["text"]),
             tool("complete_task","最后调用。summary 概述结果；仅在目标已完成且通过核验时令 success 为 true。未完成或中止也需如实总结。",json!({
                 "summary":text(4096),"success":{"type":"boolean"}
             }),&["summary","success"]),
         ]
+    })
+}
+
+pub(crate) fn plan_tools()->&'static Vec<Value>{
+    static PLAN:OnceLock<Vec<Value>>=OnceLock::new();
+    PLAN.get_or_init(||tools().iter().filter(|t|matches!(t["name"].as_str(),
+        Some("ask_user"|"show_message"|"show_report"|"configure_robot"|"complete_task"))).cloned().map(|mut t|{
+        if t["name"]=="configure_robot"{
+            t["description"]=json!("只暂存本人明确提供的草稿名称、方向和范围，不建档或部署。");
+            t["inputSchema"]["properties"].as_object_mut().unwrap().retain(|k,_|matches!(k.as_str(),"name"|"domain"|"scope"));
+        }
+        t
+    }).collect())
+}
+pub(crate) fn catalogue(study:bool)->&'static Vec<Value>{
+    if !study{return tools()}
+    static STUDY:OnceLock<Vec<Value>>=OnceLock::new();
+    STUDY.get_or_init(||{
+        let text=|n:u32|json!({"type":"string","minLength":1,"maxLength":n});
+        let ids=|n:u32|json!({"type":"array","minItems":1,"maxItems":n,"items":text(60)});
+        let tool=|name:&str,desc:&str,props:Value,required:&[&str]|json!({"name":name,"description":desc,
+            "inputSchema":{"type":"object","properties":props,"required":required,"additionalProperties":false}});
+        let mut out=tools().iter().filter(|t|matches!(t["name"].as_str(),Some(
+            "show_message"|"show_progress"|"show_report"|"complete_task"))).cloned().collect::<Vec<_>>();
+        out.extend([
+            tool("study_catalog","分页查证据目录、关联文件和断点。摘要只作索引。offset 从 0 开始。",json!({
+                "offset":{"type":"integer","minimum":0,"maximum":10000},"filter":text(140)}),&[]),
+            tool("study_search","在已授权并打开的正文中搜索关键词，返回来源 ID 和上下文位置。",json!({
+                "query":text(200),"source":text(60)}),&["query"]),
+            tool("study_pending","整理阶段独立校对。查看未归类的重要材料、可核对线索和专题 key。归类后从 0 重取。",json!({
+                "offset":{"type":"integer","minimum":0,"maximum":99999}}),&[]),
+            tool("study_account","给已读但未直接引用的同类来源说明去向。merged 和 superseded 必传已有专题 key 到 topic，缺少的重要方法应先用 study_write 补全。",json!({
+                "groups":{"type":"array","minItems":1,"maxItems":20,"items":{"type":"object","properties":{
+                    "sources":ids(24),"use":{"type":"string","enum":["merged","superseded","duplicate","tool","private","outside","gap"]},
+                    "topic":text(80),"why":text(440)},"required":["sources","use","why"],"additionalProperties":false}}}),&["groups"]),
+            tool("study_topic","使用 study_pending 返回的专题 key 回读正文、引用与已核对状态。required_sources 列出待分开核对的各个来源。",json!({"key":text(80)}),&["key"]),
+            tool("study_check","按 required_sources 中的每项分别核对，若为空则任选代表性正文来源一项。用 study_topic 看完整专题、study_read 重读原文。问答呈现给本人核对。queries 是常见问法，answer 是正文能支持的具体判断，boundary 是不适用的情况。source 填正文实际引用的一个来源，anchor 原样复制该来源中能支撑结论的连续原文 5 到 140 字，仅作本机定位。若 study_topic 的 version_labels 非空，必须填 version_scope，包括当前来源的 required_versions，分清每个版本号对应的对象。",json!({
+                "key":text(80),"queries":{"type":"array","minItems":1,"maxItems":4,"items":text(110)},"answer":text(660),
+                "boundary":text(380),"version_scope":text(460),"source":text(60),"anchor":text(140)}),&["key","queries","answer","boundary","source","anchor"]),
+            tool("study_coverage","按匿名项目分组核对已读数量、专题引用和遗漏示例。可用分组 ID 筛选 study_catalog。",json!({}),&[]),
+            tool("study_next","继续读下一批本机记忆与技能，无需文件或编号。自动从断点续读，remaining 为 0 表示本机范围已读完。",json!({}),&[]),
+            tool("study_read","按编号读取获准原文，每次约 12000 字，可读多个短条目。长文使用 next 续读。",json!({
+                "sources":ids(16),"offset":{"type":"integer","minimum":0,"maximum":8000000}}),&["sources"]),
+            tool("study_propose","仅用户已选项目目录时，才可建议查阅目录中的候选 ID。全量蒸馏无需文件，不调用本工具。",json!({
+                "reason":text(900),"files":{"type":"array","minItems":1,"maxItems":12,"items":text(160)}}),&["reason","files"]),
+            tool("ask_user","向本人提一个具体的问题。给出2–5个有依据的选项，另可自行填写或跳过。累计上限10次。",json!({
+                "question":text(720),"options":{"type":"array","minItems":2,"maxItems":5,"items":text(200)}}),&["question","options"]),
+            tool("study_write","保存或替换一个专题的完整章节。sources 填已阅读的来源 ID 或已回答的问题编号。OVERVIEW 及 SOUL 为全局章节。",json!({
+                "domain":text(64),"topic":text(70),"section":{"type":"string","enum":["OVERVIEW","SOUL","CONVENTIONS","MEMORY","SKILL","THEORY","CASES","TROUBLESHOOTING","REFERENCES"]},
+                "body":text(60000),"sources":ids(80)}),&["domain","topic","section","body","sources"]),
+            tool("study_drafts","回读草稿、历史答复和进度。传 key 可取完整章节。",json!({"key":text(64)}),&[]),
+            tool("study_skip","明确记录范围外、重复或不能使用的材料及理由。不可冒充已读。",json!({
+                "sources":ids(100),"reason":text(500)}),&["sources","reason"])
+        ]);
+        out
     })
 }
 
@@ -93,7 +152,7 @@ fn sensitive(s:&str)->bool {
 }
 
 pub(crate) fn valid(name:&str,args:&Value)->bool {
-    let Some(tool)=tools().iter().find(|t|t["name"]==name) else {return false};
+    let Some(tool)=tools().iter().chain(catalogue(true)).find(|t|t["name"]==name) else {return false};
     if !conforms(&tool["inputSchema"],args) || sensitive(&args.to_string()) {return false}
     match name {
         "instance_dialog"=>match args["action"].as_str() {
@@ -376,7 +435,7 @@ fn dispatch(req:Value,session:&Session,out:&Output,pending:&Requests)->io::Resul
         // Let clients negotiate the compatible initialize/initialized handshake.
         "server/discover"=>return send(out,error(id,-32601,"Method not found")),
         "ping"=>json!({}),
-        "tools/list"=>json!({"tools":tools()}),
+        "tools/list"=>json!({"tools":if std::env::args().any(|s|s=="--plan-tools"){plan_tools()}else{catalogue(std::env::args().any(|s|s=="--study-tools"))}}),
         "tools/call"=>{
             let name=params["name"].as_str().unwrap_or("");
             let args=&params["arguments"];
@@ -514,7 +573,7 @@ mod tests {
         assert_eq!(rows[1]["error"]["code"],-32700);
         assert_eq!(rows[2]["result"]["protocolVersion"],"2025-06-18");
         assert_eq!(rows[3]["id"],"a");
-        assert_eq!(rows[4]["result"]["tools"].as_array().unwrap().len(),13);
+        assert_eq!(rows[4]["result"]["tools"].as_array().unwrap().len(),14);
         assert_eq!(rows[5]["error"]["code"],-32601);
         assert_eq!(rows[6]["error"]["code"],-32022);
         assert_eq!(rows[7]["error"]["code"],-32601);

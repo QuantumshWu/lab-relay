@@ -12,13 +12,17 @@
 
 若处于连接中或已断开，等待后台重试。SDK 线程启动和容器自检通过均可能早于 WebSocket 握手。恢复后发送新测试消息，再核对本次私聊。详见[飞书实测清单](acceptance.md)。
 
-「更多」→「助手联调」只检查所选客户端和窗口间的双向通信。它不会向飞书发消息，可能消耗模型额度。
+「配置助手」→「测试连接」只检查所选客户端和窗口间的双向通信。它不会向飞书发消息，可能消耗模型额度。
+
+## 单文件与镜像验收
+
+用 `python -B tests/single_image.py dist/LabTwin.exe` 验证独立目录中的 EXE、固定镜像摘要、重复使用和中文排版。干净的 Docker 环境可加 `--cold`，该选项检查没有预装本版镜像或离线包。工具不会删除已有镜像。运行后应能得到一页短文和七页报告，且 Docker 镜像列表保持不变。`python -B tests/quick.py qr` 会在隔离的扫码测试中关闭主窗口，调用 Hermes 的 `lab_report` 工具，检查 PDF 和源码包。
 
 ## 维护者本地回归
 
-在 Windows x64 使用 Node.js、PowerShell 7、Rust 工具链及 WebView2。Python 需 PyYAML、python-dotenv、Pillow、Playwright 和 Chromium。窗口测试使用单独的桌面与临时目录。完整旅程测试复用相邻 Zou_lab_control_v3 的编译工具，或通过 ZLC_V3_TOOLS 指定等价目录。
+在 Windows x64 使用 Node.js、PowerShell 7、Rust 工具链及 WebView2。Python 需 PyYAML、python-dotenv、Pillow、PyMuPDF、Playwright 和 Chromium。窗口测试使用单独的桌面与临时目录。完整旅程测试复用相邻 Zou_lab_control_v3 的编译工具，或通过 ZLC_V3_TOOLS 指定等价目录。
 
-0.6.2 的连接状态回归应覆盖线程创建后握手超时、后台重连、握手成功和断开。检查旧连接的成功记录不会覆盖较新的失败记录。只有成功握手才进入私聊验收。点击复制不会自动登记收到回复。测试环境的模拟握手和消息不能计入真实机构的结果。
+连接状态回归应覆盖线程创建后握手超时、后台重连、握手成功和断开。检查旧连接的成功记录不会覆盖较新的失败记录。只有成功握手才进入私聊验收。点击复制不会自动登记收到回复。测试环境的模拟握手和消息不能计入真实机构的结果。
 
 ```powershell
 npm ci
@@ -34,8 +38,8 @@ npm run verify -- --ui --window --codex-local --journey
 
 ```powershell
 $env:LABRELAY_CLAUDE_TEST = (Get-Command claude.exe).Source
-npm run verify -- --ui --window --codex-local --claude-local --journey --desktop *> build/verify06.log
-if ($LASTEXITCODE -ne 0) { throw '验证失败，请检查 build/verify06.log' }
+npm run verify -- --ui --window --codex-local --claude-local --journey --desktop *> build/verify11.log
+if ($LASTEXITCODE -ne 0) { throw '验证失败，请检查 build/verify11.log' }
 pwsh -NoProfile -File tools/package.ps1 -Offline
 ```
 
@@ -46,3 +50,29 @@ quick.py 测试默认部署、应用表单、扫码回调、后台模型通道�
 仅在明确需要实际使用当前登录的 Codex 时运行 python -B tests/quick.py live-codex。该项使用本机模型额度，发送不含个人信息的合成样品问题。容器和飞书通信仍保持隔离。
 
 镜像推送、真实模型账号、飞书扫码、机构审批与线上消息需要分别核实。正式版本未发布前不能声称远程升级或真实收发已验收。
+
+## 专家整理和图文交付
+
+完整套件使用 `npm run verify -- --ui --window --codex-local --claude-local --journey --desktop --parallel`。设置 `LABRELAY_CLAUDE_TEST` 为本机 Claude Code 可执行文件。除基础环境外需要 Pillow、ReportLab 和 openpyxl 生成合成测试材料。正式程序不依赖 Windows Python。
+
+- `tests/study.py codex --readback` 和 `tests/study.py claude` 使用真实本机客户端、隔离桌面与本地模型响应。验证沿链接阅读、拒绝未选文件、授权、访谈时暂停、完全关窗重启、阅读断点、选择性发布。附加 readback 在断网 Docker 中用 Hermes 插件回读获准章节和脚本。
+- `tests/study_docs.py` 在隔离容器阅读 163 页 PDF、无文字 PDF、Office 文件和 IPYNB。`tests/test_delivery.py` 覆盖同卡更新、竞态、附件失败、越界路径、用户隔离及补图。`tests/quick.py upgrade` 检查模板更新和个人状态保留。
+- 另行选择 `python -B tests/study_live.py --synthetic-topics` 和 `python -B tests/quick.py live-codex` 可使用已登录的 Codex 处理合成资料并消耗模型额度。后者在断网网关内生成图和采样数据，拦截飞书收发。两者都不代替真实飞书私聊验收。
+
+## 全量工作流与跨专业复测
+
+正式 UI 的全量测试使用每个客户端各自的独立配置，种入 455 条模拟记忆和 50 项模拟技能。断言旧筛选不生效、没有文件选择器、每个来源读完、未读完的提前结束被拦截、未出现的原文不能作为校对锚点。再运行原件选读、跳过、暂停、恢复和发布回读。
+
+`tests/team_study.py` 提供相互独立的虚构资料集，`tests/transfer.py` 的问题只在成稿后发给隔离的 Hermes 实例。作者和校对者均只看通用规则与当次资料，测试预期不会放入生成提示。使用已登录的本机 Codex 需要额度。仅在需要复测时运行以下命令，各次选用新的本地输出文件。
+
+```powershell
+foreach ($profileName in 'film','simulation','sensors','versions') {
+    python -B tests/team_study.py --signed-in-codex $profileName
+    if ($LASTEXITCODE -ne 0) { throw '初稿或校对未通过' }
+    $out = Join-Path $env:TEMP ("labtwin-" + [guid]::NewGuid().ToString() + ".json")
+    python -B tests/transfer.py --signed-in-codex $profileName $out
+    if ($LASTEXITCODE -ne 0) { throw '问答复测未通过' }
+}
+```
+
+测试关注新数值复算、撤回条件、缺失输入、只出现一次的实际案例、同名量的不同含义，以及多个版本号各自修饰的对象。自动断言核对关键数值和部分用词，仍需阅读完整回复判断是否误用了前提。测试结果不代表对任何新成员的专业能力作出保证。

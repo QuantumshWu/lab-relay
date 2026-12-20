@@ -48,3 +48,20 @@ https://hub.docker.com/r/nousresearch/hermes-agent
 Docker Desktop, Windows, Codex, Claude Code and model access are supplied
 separately. Review the bundled license files, upstream terms and any source
 distribution requirements before external redistribution.
+
+Lark CLI 1.0.101, Copyright (c) 2026 Lark Technologies Pte. Ltd.
+MIT License. The official Linux executable includes Lark's skill references.
+https://github.com/larksuite/cli/releases/tag/v1.0.101
+The full license is bundled in the public image at /opt/labrelay/LICENSE-lark-cli.
+
+Bundled in the unified Linux image, with license files under /opt/labtwin/science:
+NumPy, SciPy, Matplotlib and their binary and Python dependencies (versions
+and checksums are recorded in assets/image/science.json). Noto Sans SC Regular
+from Noto CJK Sans2.004 is distributed under the SIL Open Font License 1.1.
+The font and license are in /usr/local/share/fonts/labtwin.
+
+The unified Linux image also includes Debian TeX Live, XeTeX, CJK fonts and
+their dependencies. Package names, Debian pool paths, versions and checksums
+are listed in assets/image/tex-packages.json. See the installed packages'
+copyright and licensing files under /usr/share/doc/<package>/copyright.
+The LabTwin style and editable sample reports are included in assets/tex.

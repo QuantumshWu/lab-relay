@@ -7,8 +7,39 @@ use std::sync::mpsc;
 
 fn progress(job:&Session,i:u64,state:&str,detail:&str)->Res<()>{
     job.dispatch("update_step",json!({"index":i,"state":state,"detail":detail}))?;
-    job.lock().persist();
     Ok(())
+}
+
+// Update the current line without generating hundreds of history entries or
+// rewriting the same recovery checkpoint every second during a large pull.
+fn image_progress(job:&Session,stage:&str,size:f64)->Res<()>{
+    let mut s=job.lock();
+    s.ready()?;
+    let detail=if stage.contains("秒"){
+        format!("{stage} · 首次下载约 {size:.2} GB")
+    }else{stage.to_owned()};
+    if s.ui["steps"][0]["detail"]!=detail{
+        s.ui["steps"][0]["detail"]=json!(detail);
+        s.ui["notice"]=json!(detail);
+        s.touch()
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn long_pull_updates_one_line_and_still_cancels(){
+    let job=Job::new(json!({"task":"deploy","quick":true}));
+    job.lock().ui["steps"]=json!([{"title":"检查本机环境","state":"running"}]);
+    for n in 1..=400{
+        image_progress(&job,&format!("正在下载 · 已用 {n} 秒"),1.805).unwrap();
+    }
+    let state=job.snapshot();
+    assert_eq!(state["steps"][0]["detail"],state["notice"]);
+    assert!(state["notice"].as_str().unwrap().contains("400 秒"));
+    assert_eq!(state["events"].as_array().unwrap().len(),0);
+    job.lock().cancel=true;
+    assert!(image_progress(&job,"正在下载",1.805).is_err());
 }
 
 fn host(job:&Session)->Res<()>{
@@ -115,11 +146,12 @@ fn application(job:&Session,id:&str)->Res<()>{
 pub(super) fn run(job:&Session)->Res<()>{
     let c=&job.cfg;
     let id=field(c,"id");
-    let kind=field(c,"kind");
-    let custom=field(c,"custom");
+    let robot=workspace::assistant(&id)?.ok_or("请先选择机器人模型。")?;
+    let kind=field(&robot,"kind");
+    let custom=field(&robot,"custom");
     let name=if kind=="claude"{"Claude Code"}else{"Codex"};
-    let title=format!("连接本机 {name}");
-    let steps=json!(["检查本机环境",title,"绑定飞书","启动机器人","验证实际回复"]);
+    let title=format!("连接机器人模型 · {name}");
+    let steps=json!(["检查本机环境",title,"绑定飞书","一次申请全部应用权限","选择使用成员","启动机器人","验证实际回复"]);
     job.dispatch("set_plan",json!({"steps":steps}))?;
     progress(job,1,"running","正在本机检查 Docker、运行镜像和实例。")?;
     let check=thread::spawn({
@@ -128,33 +160,37 @@ pub(super) fn run(job:&Session)->Res<()>{
     });
     host(job)?;
     let info=workspace::indicators(&id)?;
-    if info["legacyPlugin"]==true{return Err("该实例保留了旧飞书插件。请先备份，再将其移出 state/plugins。".into())}
-    if info["runtimeCurrent"]!=true{
-        let status=docker::handle("status",&json!({"id":id}))?;
-        if status["stopped"]!=true || status["workRunning"]==true{
-            return Err("该机器人正在运行，更新模板会中断服务。请先停止此实例，再续办。".into())
-        }
-        job.lock().ready()?;
-        workspace::handle("upgrade",&json!({"id":id,"version":info["knowledgeVersion"]}))?;
-        job.lock().push("ok","已备份旧模板并升级，个人资料与凭据保持不变。");
-    }
+    let replace=info["runtimeCurrent"]!=true;
+    if info["legacyPlugin"]==true{return Err("检测到独立旧插件，本版仅支持全新环境。请选择新建机器人。".into())}
+    if replace&&c["replaceRuntime"]!=true{return Err("请在本机选中此机器人，点「应用新版」后继续。".into())}
+    if info["configReadable"]!=true{return Err("此实例的配置无法解析，请核对重复字段。".into())}
     let cached=docker::image_ready()?;
     if !cached{
         if c["prepare"]!=true{return Err("当前镜像缺失。请勾选自动准备运行环境后继续。".into())}
-        progress(job,1,"running","正在校验并准备公共镜像。首次导入约 1.2 GB。")?;
-        docker::prepare_public_image()?;
+        let size=crate::image::channel()?.bytes as f64/1_000_000_000.;
+        progress(job,1,"running",&format!("正在准备统一镜像，含中文排版环境。首次下载约 {size:.2} GB。"))?;
+        docker::prepare_with_progress(|stage|image_progress(job,stage,size))?;
     }
-    progress(job,1,"done",if cached{"本机镜像已就绪，直接复用。"}else{"运行镜像已准备好。"})?;
+    progress(job,1,"done",if cached{"已复用本机统一镜像。"}else{"Hermes、飞书及中文排版环境已就绪。"})?;
     progress(job,2,"running",&format!("正在核对 {name} 的登录状态。"))?;
     check.join().map_err(|_|"无法检查本机助手。")??;
     job.lock().ready()?;
-    let old=workspace::assistant(&id)?;
-    let changed=old.as_ref().is_some_and(|o|o["kind"]!=kind||o["custom"]!=custom);
-    if changed && docker::handle("status",&json!({"id":id}))?["stopped"]!=true{
-        return Err("切换模型会影响运行中的任务，请先停止这个机器人。".into())
+    if replace{
+        // Prepare and check the new image and client before interrupting the
+        // selected service. Stop uses container IDs, never the old Compose.
+        let target=json!({"id":id,"version":job.lock().knowledge_version});
+        let status=docker::handle("status",&target)?;
+        progress(job,2,"running","正在备份并替换当前机器人的运行文件，保留个人知识和飞书配置。")?;
+        if status["stopped"]!=true||status["workRunning"]==true{
+            docker::handle("stop",&target)?;
+            let status=docker::handle("status",&target)?;
+            if status["stopped"]!=true||status["workRunning"]==true{return Err("未能确认当前机器人已停止，未更改运行文件。".into())}
+        }
+        workspace::handle("upgrade",&target)?;
+        workspace::verify_runtime(&id)?;
+        job.lock().acts.insert("upgrade".into());
     }
-    workspace::remember_assistant(&id,&kind,&custom)?;
-    progress(job,2,"done",&format!("已选用本机 {name}。无需另选模型。"))?;
+    progress(job,2,"done",&format!("机器人已接入 {name}。"))?;
     progress(job,3,"running","正在检查现有的飞书应用。")?;
     let mut info=workspace::indicators(&id)?;
     if info["configReadable"]!=true{return Err("此实例的配置无法解析，请核对重复字段。".into())}
@@ -163,16 +199,27 @@ pub(super) fn run(job:&Session)->Res<()>{
         info=workspace::indicators(&id)?;
         if info["appReady"]!=true{return Err("尚未完成飞书应用绑定，已保留本机进度。".into())}
     }
-    if info["userCount"].as_u64().unwrap_or(0)==0{
-        if job.dialog(json!({"action":"access"}))?["approved"]!=true{
-            return Err("应用已保存。确认允许使用的成员后即可启动。".into())
-        }
+    progress(job,3,"done","已绑定飞书应用。")?;
+    progress(job,4,"running","正在核对整批飞书权限…")?;
+    permissions::ensure(job,&id)?;
+    progress(job,4,"done","全部标配应用权限已生效。")?;
+    let access=workspace::deployment_audience("audienceGet",&json!({"id":id}))?;
+    let empty=info["userCount"].as_u64().unwrap_or(0)==0;
+    let fresh=access["configured"]!=true&&!replace&&(c["new"]==true||
+        docker::handle("status",&json!({"id":id}))?["running"]!=true);
+    if empty||fresh{
+        progress(job,5,"running","确认哪些成员可以使用机器人。")?;
+        job.ask(json!({"type":"audience","question":"谁可以使用这台机器人？","access":access}))?;
+        progress(job,5,"done","已保存成员范围。")?;
+    }else{
+        progress(job,5,"done","沿用已确认的成员范围，可在「管理」中修改。")?;
     }
-    progress(job,3,"done","飞书绑定成功，已保存本应用的成员名单。")?;
-    progress(job,4,"running","正在启动 Hermes 网关和独立 Linux 工作容器。")?;
+    progress(job,6,"running","正在启动 Hermes 网关和独立 Linux 工作容器。")?;
     let v=docker::handle("status",&json!({"id":id}))?;
     if v["running"]!=true{
         docker::handle("launch",&json!({"id":id}))?;
+    }else if job.lock().ui["materialsApplied"]==true{
+        docker::handle("start",&json!({"id":id}))?;
     }else if v["workRunning"]==true{
         model::attach(&id)?;
     }else{return Err("工作容器未启动，请在运行维护中核对服务。".into())}
@@ -195,16 +242,16 @@ pub(super) fn run(job:&Session)->Res<()>{
         let key=(checked["feishu"]=="disconnected",elapsed/5);
         if previous!=Some(key){
             let reason=if key.0{"暂未连上飞书，正在自动重试。"}else{"正在等待飞书长连接握手。"};
-            progress(job,4,"running",&format!("{reason}请等连接成功后再发消息。已等待 {elapsed} 秒。"))?;
+            progress(job,6,"running",&format!("{reason}请等连接成功后再发消息。已等待 {elapsed} 秒。"))?;
             previous=Some(key)
         }
         for _ in 0..7{thread::sleep(Duration::from_millis(200));job.lock().ready()?;}
     }
-    progress(job,4,"done","飞书长连接、工作容器和本机模型通道均已就绪。")?;
-    progress(job,5,"running","请用飞书私聊验证实际收发。")?;
+    progress(job,6,"done","飞书长连接、工作容器和本机模型通道均已就绪。")?;
+    progress(job,7,"running","请用飞书私聊验证实际收发。")?;
     let answer=job.dispatch("confirm_delivery",json!({}))?;
     let verified=answer["approved"]==true;
-    progress(job,5,if verified{"done"}else{"blocked"},if verified{
+    progress(job,7,if verified{"done"}else{"blocked"},if verified{
         "本人已核对实际回复。"
     }else{"服务已启动，真实飞书收发仍待验证。"})?;
     let summary=if verified{"部署完成，已核对飞书私聊回复。"}else{"机器人已在本机运行。核对飞书应用发布和实际回复后可续办。"};

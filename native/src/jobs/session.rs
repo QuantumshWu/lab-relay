@@ -1,4 +1,4 @@
-//! Bidirectional local CLI sessions. The vendor, not LabRelay, supplies the
+//! Bidirectional local CLI sessions. The vendor, not LabTwin, supplies the
 //! user's configured tools and permission policy. stdio carries JSON frames.
 use super::*;
 use std::{io::{BufRead,BufReader},process::ChildStdin,sync::mpsc};
@@ -47,18 +47,26 @@ impl Wire{
 fn label(s:&str,n:usize)->String{crate::output::clean(s).chars().take(n).collect()}
 
 fn text_input(text:&str)->Value{json!([{"type":"text","text":text,"text_elements":[]}])}
-fn dynamics()->Vec<Value>{
-    bridge::tools().iter().map(|t|json!({"type":"function","name":format!("labrelay_{}",field(t,"name")),
+fn dynamics(study:bool,planning:bool)->Vec<Value>{
+    let tools=if planning{bridge::plan_tools()}else{bridge::catalogue(study)};
+    tools.iter().map(|t|json!({"type":"function","name":format!("labrelay_{}",field(t,"name")),
         "description":t["description"],"inputSchema":t["inputSchema"],"deferLoading":false})).collect()
 }
 fn initial_request()->Value{
     json!({"id":1,"method":"initialize","params":{
-        "clientInfo":{"name":"labrelay","title":"LabRelay","version":env!("CARGO_PKG_VERSION")},
+        "clientInfo":{"name":"labrelay","title":"LabTwin","version":env!("CARGO_PKG_VERSION")},
         "capabilities":{"experimentalApi":true,"requiredHumanApproval":true,"requestAttestation":false}}})
 }
-fn thread_request(cwd:&std::path::Path)->Value{
-    // No policy, config, tool, model, account or sandbox overrides.
-    json!({"id":2,"method":"thread/start","params":{"cwd":cwd,"ephemeral":true,"dynamicTools":dynamics()}})
+fn thread_request(cwd:&std::path::Path,p:&Value)->Value{
+    let mut req=json!({"id":2,"method":"thread/start","params":{"cwd":cwd,"ephemeral":true ,"dynamicTools":dynamics(p["study"]==true,p["planning"]==true)}});
+    crate::preferences::codex(&mut req["params"],p);
+    if p["study"]==true||p["planning"]==true{
+        req["params"]["approvalPolicy"]=json!("never");
+        req["params"]["sandbox"]=json!("read-only");
+        req["params"]["config"]["project_doc_max_bytes"]=json!(0);
+        req["params"]["config"]["web_search"]=json!("disabled");
+    }
+    req
 }
 fn claude_input(prompt:&str)->Value{
     json!({"type":"user","message":{"role":"user","content":[{"type":"text","text":prompt}]},"parent_tool_use_id":null})
@@ -78,6 +86,7 @@ fn gui_result(job:&Session,params:&Value)->Value {
 }
 
 fn approval(job:&Session,question:&str,preview:&str)->bool{
+    if job.cfg["task"]=="distill"{return false}
     // Approval is never inferred from a chat answer. Show the exact request
     // locally (not in the transcript) or refuse if it cannot be safely shown.
     if preview.trim().is_empty()||preview.len()>96*1024||workspace::looks_private(preview) {
@@ -193,6 +202,7 @@ impl Job{
         st.ui["draft"]=json!(label(partial,6000));st.touch()
     }
     fn native_plan(&self,p:&Value){
+        if self.cfg["task"]=="distill"{return}
         let Some(items)=p["plan"].as_array()else{return};
         let plan:Vec<_>=items.iter().take(24).map(|item|json!({"title":label(&field(item,"step"),160),
             "state":match item["status"].as_str(){Some("completed")=>"done",Some("inProgress")=>"running",_=>"pending"},
@@ -330,7 +340,10 @@ fn next_turn(job:&Session,progress:&mut Progress)->Res<Option<String>>{
     let connection=job.cfg["task"]=="connect";
     if question&&!connection{
         drop(s);
-        let ans=job.ask(json!({"type":"question","question":summary,"source":"conversation"}))?;
+        let ans=if job.cfg["task"]=="distill"{
+            if job.lock().ui["study"]["questions"].as_u64().unwrap_or(0)>=10{return Ok(Some("访谈已达到十次上限，结束访谈并按现有证据完成专题。".into()))}
+            job.dispatch("ask_user",json!({"question":summary,"options":["我来补充","暂时不确定"]}))?
+        }else{job.ask(json!({"type":"question","question":summary,"source":"conversation"}))?};
         progress.last.clear();progress.seen_text=false;
         return Ok(Some(field(&ans,"answer")))
     }
@@ -339,7 +352,7 @@ fn next_turn(job:&Session,progress:&mut Progress)->Res<Option<String>>{
     // status requires complete_task even on a health check or knowledge task.
     s.completed=Some(false);
     if connection&&!s.has_answer{s.ui["summary"]=json!("助手已回复，但没有完成双向工具联调。请核对客户端与工具版本。")}
-    if job.cfg["task"]=="deploy"{s.ui["summary"]=json!("助手本轮已结束。飞书端的收发结果仍需本人核对。")}
+    if job.cfg["task"]=="deploy"&&job.cfg["chat"]!=true{s.ui["summary"]=json!("助手本轮已结束。飞书端的收发结果仍需本人核对。")}
     Ok(None)
 }
 
@@ -350,7 +363,7 @@ fn current_stage(job:&Job,label:&str){
 fn failed(v:&Value)->String{
     let text=field(v,"message");
     let safe=cli::failure(&text);
-    if !text.is_empty()&&text.len()<400&&crate::output::clean(&text)==text&&!text.contains('{')&&!text.contains("://"){
+    if !text.is_empty()&&text.len()<240&&!text.contains(['<','>','\n','\r'])&&crate::output::clean(&text)==text&&!text.contains('{')&&!text.contains("://"){
         format!("{safe} {text}")
     }else{safe}
 }
@@ -376,7 +389,11 @@ fn protocol(job:&Session,child:&mut Child,work:&std::path::Path,initial:&str)->R
     let mut initialized=false;
     let mut active=false;
     let mut first=Instant::now();
-    if codex{io.send(&initial_request())?}
+    if codex{
+        let mut init=initial_request();
+        if job.cfg["settings"]["access"]=="full"{init["params"]["capabilities"]["requiredHumanApproval"]=json!(false);}
+        io.send(&init)?
+    }
     else{io.send(&claude_input(initial))?;active=true}
     current_stage(job,if codex{"已启动本机 Codex，正在读取当前配置。"}else{"已启动本机 Claude Code，等待会话就绪。"});
     loop{
@@ -503,7 +520,7 @@ fn protocol(job:&Session,child:&mut Child,work:&std::path::Path,initial:&str)->R
             match id{
                 1=>{
                     io.send(&json!({"method":"initialized","params":{}}))?;
-                    io.send(&thread_request(work))?
+                    io.send(&thread_request(work,&job.cfg["settings"]))?
                 }
                 2=>{
                     initialized=true;
@@ -531,7 +548,7 @@ pub(super) fn run(job:&Session,work:&std::path::Path,initial:&str)->Res<()>{
         Some(bridge::listen(move|op,v|j.dispatch(op,v))?)
     }else{None};
     job.lock().ready()?;
-    let mut child=cli::spawn(&field(&job.cfg,"kind"),&field(&job.cfg,"custom"),work,ui.as_ref().map(|b|b.session.as_str()))?;
+    let mut child=cli::spawn(&field(&job.cfg,"kind"),&field(&job.cfg,"custom"),work,ui.as_ref().map(|b|b.session.as_str()),&job.cfg["settings"])?;
     let _group=match contain(&child){Ok(h)=>h,Err(e)=>{let _=child.kill();let _=child.wait();return Err(e)}};
     let res=protocol(job,&mut child,work,initial);
     if child.try_wait().ok().flatten().is_none(){let _=child.kill();}
@@ -557,7 +574,7 @@ mod tests {
     }
 
     #[test] fn inherits_cli_policy_with_auxiliary_ui_only(){
-        let req=thread_request(std::path::Path::new("instance"));
+        let req=thread_request(std::path::Path::new("instance"),&Value::Null);
         let p=&req["params"];
         assert_eq!(p.as_object().unwrap().len(),3);
         assert!(p["ephemeral"]==true&&p["cwd"]=="instance");
@@ -634,4 +651,3 @@ mod tests {
         assert!(!j.snapshot().to_string().contains("+two"));
     }
 }
-

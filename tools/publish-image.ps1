@@ -1,65 +1,42 @@
 #Requires -Version 7.0
-# The default invocation is entirely local. A maintainer must explicitly request
-# publication and separately authenticate Docker to the destination registry.
+# Re-publish an already verified manifest only. For a new runtime, use the
+# repository's manual publish-runtime job and tools/lock_release.py.
 [CmdletBinding(SupportsShouldProcess=$true)]
-param(
-    [Parameter(Mandatory)][string]$Repository,
-    [switch]$Publish,
-    [string]$Archive=(Join-Path $env:LOCALAPPDATA 'LabRelay\images\labrelay-hermes-amd64.tar')
-)
+param([string]$Repository, [switch]$Publish, [string]$Archive)
 $ErrorActionPreference='Stop'
-if($Repository -cnotmatch '^ghcr\.io/[a-z0-9][a-z0-9-]{0,38}/[a-z0-9][a-z0-9._-]{0,119}$'){
-    throw 'Expected ghcr.io/owner/package in lowercase, with no tag.'
-}
 $base=Split-Path -Parent $PSScriptRoot
+$pin=Get-Content -Raw -LiteralPath (Join-Path $base 'assets/image/channel.json') | ConvertFrom-Json
 $release=Get-Content -Raw -LiteralPath (Join-Path $base 'native/src/image.rs')
 function Get-ImageConstant([string]$name) {
     if($release -cmatch ('pub const '+$name+':&str="([^"]+)";')){return $Matches[1]}
     throw "Release constant missing $name"
 }
 $tag=Get-ImageConstant TAG
-$expected=Get-ImageConstant MANIFEST
-$hash=Get-ImageConstant TAR_HASH
-if($expected -cnotmatch '^sha256:[0-9a-f]{64}$' -or $hash -cnotmatch '^[0-9a-f]{64}$'){throw 'Invalid pins.'}
+if(!$Repository){$Repository=$pin.repository}
+if($Repository -cne (Get-ImageConstant REPOSITORY) -or $pin.repository -cne $Repository -or
+   !$tag.StartsWith($Repository+':') -or $pin.digest -cnotmatch '^sha256:[0-9a-f]{64}$' -or
+   $pin.archive_hash -cnotmatch '^[a-f0-9]{64}$'){throw 'Unexpected registry or release lock.'}
+if(!$Archive){$Archive=Join-Path $env:LOCALAPPDATA ('LabTwin\images\'+(Get-ImageConstant TAR))}
 if((Get-Item -LiteralPath $Archive).Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'Use a regular archive file.'}
-if((Get-FileHash -Algorithm SHA256 -LiteralPath $Archive).Hash -ne $hash){throw 'Archive hash mismatch. No image was published.'}
+if((Get-FileHash -LiteralPath $Archive).Hash -ne $pin.archive_hash){throw 'Archive hash mismatch.'}
 $docker=@("$env:LOCALAPPDATA\Programs\DockerDesktop\resources\bin\docker.exe","$env:ProgramFiles\Docker\Docker\resources\bin\docker.exe") |
-    Where-Object {Test-Path -LiteralPath $_ -PathType Leaf} |Select-Object -First 1
-if(!$docker){throw 'Docker Desktop is required on this Windows publishing host.'}
-$env:PATH=(Split-Path -Parent $docker)+';'+$env:PATH
+    Where-Object {Test-Path -LiteralPath $_ -PathType Leaf} | Select-Object -First 1
+if(!$docker){throw 'Docker Desktop is required.'}
 $local=@('--host','npipe:////./pipe/docker_engine')
-$target=$Repository+':'+$tag.Split(':')[-1]
-$source=$tag.Split(':')[0]+'@'+$expected
 function Assert-ImageDigest([string]$ref){
-    $actual=& $docker @local image inspect $ref --format '{{.Descriptor.Digest}}'
-    if($LASTEXITCODE -ne 0 -or $actual -cne $expected){
-        throw 'Expected the exact archived manifest on Docker Desktop. Import the pinned TAR in a clean image store first.'
+    $raw=& $docker @local image inspect $ref --format '{{json .Descriptor}}'
+    if($LASTEXITCODE -ne 0 -or ($raw|ConvertFrom-Json).digest -cne $pin.digest){
+        throw 'Expected the pinned manifest in the Docker Desktop containerd image store.'
     }
 }
 Assert-ImageDigest $tag
+Write-Output "Verified archive and local manifest $tag $($pin.digest)"
+if(!$Publish){Write-Output 'Dry run only. No registry or file changes.';return}
+if(!$PSCmdlet.ShouldProcess($tag,'Publish verified public runtime')){return}
+& $docker @local image push $tag
+if($LASTEXITCODE){throw 'Push failed.'}
+$source=$Repository+'@'+$pin.digest
+& $docker @local image pull --platform linux/amd64 $source
+if($LASTEXITCODE){throw 'Could not verify published manifest.'}
 Assert-ImageDigest $source
-$channel=Join-Path $base 'assets/image/channel.json'
-$payload=([ordered]@{repository=$Repository;digest=$expected}|ConvertTo-Json -Compress)
-Write-Output "Verified archive and local image $source"
-Write-Output "Target $target"
-Write-Output $payload
-if(!$Publish){
-    Write-Output 'Dry run complete. No network push or file change.'
-    return
-}
-if(!$PSCmdlet.ShouldProcess($target,'Publish verified software-only container image and record digest')){return}
-# This reference contains a content hash, never the latest local build or a
-# mutable developer image. Never build or commit an instance from here.
-$present=& $docker @local image ls --quiet --filter "reference=$target"
-if($LASTEXITCODE -ne 0){throw 'Unable to check target.'}
-if($present){Assert-ImageDigest $target}
-& $docker @local image tag $source $target
-if($LASTEXITCODE -ne 0){throw 'Could not tag image.'}
-Assert-ImageDigest $target
-& $docker @local image push $target
-if($LASTEXITCODE -ne 0){throw 'Push failed. No channel update.'}
-& $docker @local image pull --platform linux/amd64 "$Repository@$expected"
-if($LASTEXITCODE -ne 0){throw 'Could not verify exact uploaded manifest. No channel update.'}
-Assert-ImageDigest "$Repository@$expected"
-[IO.File]::WriteAllText($channel, $payload+[char]10, [Text.UTF8Encoding]::new($false))
-Write-Output 'Channel pinned. Rebuild, verify and sign the member EXE before distributing it.'
+Write-Output "Verified $source"

@@ -5,7 +5,13 @@ use tao::{dpi::LogicalSize,event::{Event,WindowEvent},event_loop::{ControlFlow,E
 use wry::{WebContext,WebViewBuilder,http::{Request,Response}};
 mod assets { include!(concat!(env!("OUT_DIR"),"/assets.rs")); }
 mod workspace;
+mod preferences;
+mod materials;
+mod knowledge;
+mod evidence;
 mod docker;
+use docker::tex;
+mod cleanup;
 mod update;
 mod bridge;
 mod cli;
@@ -18,7 +24,7 @@ mod guidance;
 mod frame;
 
 fn data()->Result<PathBuf,String>{
-    let p=PathBuf::from(env::var_os("LOCALAPPDATA").ok_or("缺少本机应用目录")?).join("LabRelay");
+    let p=PathBuf::from(env::var_os("LOCALAPPDATA").ok_or("缺少本机应用目录")?).join("LabTwin");
     fs::create_dir_all(&p).map_err(|_|"无法建立本机应用目录。")?;
     Ok(p)
 }
@@ -31,12 +37,36 @@ fn open(path:&str)->Result<Value,String>{
     system("explorer.exe").arg(path).spawn().map_err(|_|"无法打开，请使用系统资源管理器。")?;
     Ok(json!({}))
 }
+fn draft()->Value{
+    let n=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos() as u32;
+    json!({"id":format!("bot-{n:08x}"),"name":"","domain":"","scope":"","notes":""})
+}
 fn run(op:&str,a:&Value)->Result<Value,String>{
     let id=a["id"].as_str().unwrap_or("");
     match op {
+      "claudeStatus"=>Ok(json!({"ready":model::ready("claude",a["custom"].as_str().unwrap_or("")).is_ok()})),
+      "claudeLogin"=>cli::login_claude(a["custom"].as_str().unwrap_or("")),
+      "draft"=>workspace::allocate_draft(a),
+      "localRobots"|"robotRemovalPreview"|"removeLocalRobot"|"localImages"|"removeLocalImage"=>cleanup::handle(op,a),
+      "audienceGet"|"audienceSave"|"audienceDirectory"=>workspace::audience(op,a),
+      "feishuScopes"=>Ok(json!({"manifest":include_str!("../../assets/image/feishu-scopes.json")})),
+      "models"=>Ok(preferences::models()),
+      "discoverMaterials"=>materials::discover(),
+      "knowledgeOpen"|"knowledgeClear"|"knowledgePublished"|"knowledgeFolder"|"knowledgePin"=>knowledge::handle(op,a),
+      "studyPick"=>evidence::pick(a),
+      "conversationMemories"=>materials::conversations(),
+      "assistant"=>Ok(workspace::assistant(id)?.unwrap_or(Value::Null)),
+      "saveAssistant"=>{
+          let kind=a["kind"].as_str().unwrap_or("");
+          let path=a["custom"].as_str().unwrap_or("");
+          let bot=jobs::robot_choice(a)?;
+          if !path.is_empty(){cli::verify_entry(&json!({"kind":kind,"path":path}))?;}
+          workspace::remember_assistant(id,kind,path,&bot["settings"])?;
+          Ok(json!({}))
+      },
       "environment"=>Ok(prereqs::inspect()),
       "prepareEnvironment"=>prereqs::perform(a["action"].as_str().unwrap_or("")),
-      "list"|"issues"|"create"|"publish"|"rollback"|"backup"|"skills"|"skill"|"restore"=> workspace::handle(op,a),
+      "list"|"issues"|"create"|"publish"|"rollback"|"backup"|"skills"|"skill"|"materials"|"saveMaterials"|"restore"=> workspace::handle(op,a),
       "access"|"upgrade"=>{
         let probe=docker::handle("probe",&json!({}))?;
         // Updating a user's allowlist must never silently leave an old one active.
@@ -64,6 +94,8 @@ fn run(op:&str,a:&Value)->Result<Value,String>{
         }
         open(&dir.to_string_lossy())?; Ok(json!({"path":dir}))
       },
+      "link" if matches!(a["target"].as_str(),Some("audienceAdmin"|"audienceAuth"))=>
+          open(&workspace::audience_portal(id,a["target"]=="audienceAdmin")?),
       "link"=>open(match a["target"].as_str().unwrap_or(""){
         "docker"=>"https://docs.docker.com/desktop/setup/install/windows-install/",
         "feishu"=>"https://open.feishu.cn/app",
@@ -76,7 +108,7 @@ fn run(op:&str,a:&Value)->Result<Value,String>{
 fn reply(req:&Value)->String {
     let op=req["op"].as_str().unwrap_or_default();
     let result=if op.starts_with("agent"){jobs::handle(op,&req["args"])}
-      else if jobs::active()&&!matches!(op,"manual"|"link"|"list"|"issues"|"skills"|"channel"|"checkUpdate"){
+      else if jobs::active()&&!matches!(op,"studyPick"|"knowledgeFolder"|"feishuScopes"|"manual"|"link"|"list"|"issues"|"skills"|"channel"|"checkUpdate"){
         Err("助手正在接管，请先结束当前任务。".into())
       }else{run(op,&req["args"])};
     let mut data=match result {Ok(v)=>json!({"value":v}), Err(e)=>json!({"error":e})};
@@ -100,19 +132,20 @@ fn boot()->Result<(),String>{
       let p=env::temp_dir().join(format!("labrelay-smoke-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos()));
       fs::create_dir(&p).map_err(|_|"无法创建隔离测试目录。")?;
       // Set once, before any threads or the Windows event loop start.
-      unsafe{env::set_var("LABRELAY_HOME",p.join("instances"))}
+      unsafe{env::set_var("LABRELAY_HOME",p.join("robots"))}
       p
     }else{data()?};
     let events=EventLoopBuilder::<Signal>::with_user_event().build();
-    let window=WindowBuilder::new().with_title("LabRelay").with_visible(false)
+    let window=WindowBuilder::new().with_title("LabTwin").with_visible(false)
       .with_inner_size(LogicalSize::new(750.,555.)).with_min_inner_size(LogicalSize::new(460.,340.))
       .build(&events).map_err(|_|"无法创建桌面窗口。")?;
     let caption_proxy=events.create_proxy();
     frame::install(&window,move |v|{let _=caption_proxy.send_event(Signal::Caption(v));})?;
-    let mut context=WebContext::new(Some(app_dir.join("WebView")));
+    let mut context=WebContext::new(Some(app_dir.join("ChatUI")));
     let (tx,rx)=mpsc::sync_channel::<String>(32);
     let proxy=events.create_proxy();
     std::thread::spawn(move||{
+      let reading=std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
       for raw in rx {
         let Ok(req)=serde_json::from_str::<Value>(&raw) else {continue};
         if req["op"]=="exit" {
@@ -120,6 +153,23 @@ fn boot()->Result<(),String>{
           break;
         }
         if smoke && !matches!(req["op"].as_str(),Some("manual"|"create"|"list"|"skills"|"publish"|"rollback"|"skill"|"backup"|"restore"|"access")){continue}
+        if matches!(req["op"].as_str(),Some("agentDirectory"|"audienceDirectory")){
+          // Keep Cancel, poll and the owner-only path available even if the
+          // Feishu directory is slow. At most one lookup per window.
+          use std::sync::atomic::Ordering;
+          if reading.swap(true,Ordering::AcqRel){
+            let _=proxy.send_event(Signal::Reply(json!({"seq":req["seq"],"error":"正在读取通讯录，请稍后刷新。"}).to_string()));
+          }else{
+            let busy=reading.clone();
+            let dest=proxy.clone();
+            std::thread::spawn(move||{
+              let response=reply(&req);
+              busy.store(false,Ordering::Release);
+              let _=dest.send_event(Signal::Reply(response));
+            });
+          }
+          continue
+        }
         let _=proxy.send_event(Signal::Reply(reply(&req)));
       }
     });
@@ -134,7 +184,7 @@ fn boot()->Result<(),String>{
       .with_download_started_handler(|_,_|false)
       .with_new_window_req_handler(|_,_|wry::NewWindowResponse::Deny)
       .with_ipc_handler(move|msg|{
-          if msg.body().len()<=4*1024*1024 && matches!(msg.uri().host(),Some("labrelay.localhost"|"localhost")){
+          if msg.body().len()<=16*1024*1024 && matches!(msg.uri().host(),Some("labrelay.localhost"|"localhost")){
              let _=tx.try_send(msg.into_body());
           }
       })
@@ -188,9 +238,110 @@ fn inspect_instance(id:&str)->Result<Value,String>{
     }
     Ok(state)
 }
+// Local maintenance only. The same guards and template transaction are used
+// by the window. A runtime refresh never submits Feishu scope requests or
+// claims a message was delivered.
+fn update_running_instance(id:&str)->Result<Value,String>{
+    let _lock=jobs::operation_lock()?;
+    let state=workspace::indicators(id)?;
+    if state["appReady"]!=true || state["userCount"].as_u64().unwrap_or(0)==0{
+        return Err("请先在窗口中完成飞书绑定与名单设置。".into())
+    }
+    let args=json!({"id":id,"version":state["knowledgeVersion"]});
+    let client=workspace::assistant(id)?.ok_or("此实例尚未选择模型。")?;
+    model::ready(client["kind"].as_str().unwrap_or(""),client["custom"].as_str().unwrap_or(""))?;
+    if !docker::image_ready()? {return Err("请先准备新版公共镜像。".into())}
+    let before=docker::handle("status",&args)?;
+    if before["running"]!=true || before["workRunning"]!=true{return Err("只更新正在运行的机器人，其他实例请从窗口续办。".into())}
+    if state["runtimeCurrent"]==true{return Ok(json!({"changed":false,"id":id}))}
+    docker::handle("stop",&args)?;
+    let stopped=docker::handle("status",&args)?;
+    if stopped["stopped"]!=true || stopped["workRunning"]==true{return Err("未能核对停机状态，未替换运行模板。".into())}
+    let since=Instant::now();
+    while model::online(id) && since.elapsed()<Duration::from_secs(30){std::thread::sleep(Duration::from_millis(250))}
+    if model::online(id){return Err("旧模型通道尚未关闭，请稍后从窗口续办。".into())}
+    workspace::handle("upgrade",&args)?;
+    workspace::verify_runtime(id)?;
+    docker::handle("launch",&args)?;
+    Ok(json!({"changed":true,"id":id,"image":image::TAG,"version":state["knowledgeVersion"]}))
+}
 fn main(){
+    if env::args().nth(1).as_deref()==Some("--update-running"){
+        let args:Vec<_>=env::args().collect();
+        if args.len()!=4||args[3]!="--confirmed"{eprintln!("LabTwin.exe --update-running <id> --confirmed");std::process::exit(2)}
+        match update_running_instance(&args[2]){
+            Ok(result)=>{println!("{result}");return},
+            Err(e)=>{eprintln!("{}",output::clean(&e));std::process::exit(1)}
+        }
+    }
+    if env::args().nth(1).as_deref()==Some("--typeset"){
+        use std::io::{Read,Write};
+        use base64::{engine::general_purpose::STANDARD,Engine};
+        let mut input=String::new();
+        if std::io::stdin().take(150001).read_to_string(&mut input).is_err(){std::process::exit(2)}
+        match tex::compile(input.trim_start_matches('\u{feff}')){
+            Ok(encoded)=>if let Ok(bytes)=STANDARD.decode(encoded){
+                if std::io::stdout().write_all(&bytes).is_ok(){return}
+            },
+            Err(e)=>eprintln!("{e}"),
+        }
+        std::process::exit(1)
+    }
     if env::args().nth(1).as_deref()==Some("--model-host"){
         std::process::exit(if model::broker(&env::args().nth(2).unwrap_or_default()).is_ok(){0}else{1})
+    }
+    if env::args().nth(1).as_deref()==Some("--distill-all"){
+        let args=env::args().collect::<Vec<_>>();
+        if !matches!(args.len(),5|6)||args[4]!="--draft-only"||!matches!(args[3].as_str(),"codex"|"claude"){
+            eprintln!("LabTwin.exe --distill-all <id> codex|claude --draft-only [focus]");std::process::exit(2)
+        }
+        let guide=args.get(5).map(String::as_str).unwrap_or("");
+        match jobs::whole_library_draft(&args[2],&args[3],guide){
+            Ok(ok)=>std::process::exit(if ok{0}else{3}),
+            Err(e)=>{eprintln!("{}",output::clean(&e));std::process::exit(2)}
+        }
+    }
+    if env::args().nth(1).as_deref()==Some("--render-study"){
+        let Some(id)=env::args().nth(2)else{std::process::exit(2)};
+        match knowledge::handle("knowledgeOpen",&json!({"id":id})){
+            Ok(data) if data["framework"].as_u64().is_some_and(|n|n>=3)=>{
+                println!("{}",json!({"revision":data["revision"],"finished":data["finished"],
+                    "stats":data["stats"],"visibleChapters":data["topics"].as_array().map_or(0,Vec::len)}));return
+            }
+            Ok(_)=>std::process::exit(3),
+            Err(e)=>{eprintln!("{}",output::clean(&e));std::process::exit(2)}
+        }
+    }
+    if env::args().nth(1).as_deref()==Some("--study-counts"){
+        // Local dry run of the same source discovery. No agent, network, file
+        // picker, checkpoint or raw source content in the result.
+        match evidence::Library::discover(&json!({"scope":"all"})){
+            Ok(library)=>{
+                let mut counts=json!({"total":library.sources.len(),"limited":library.limited,"attachments":library.paths.len(),"unnamed":library.sources.values().filter(|s|s.title.contains("未命名资料")).count(),"characters":library.sources.values().filter_map(|s|s.body.as_ref()).map(|s|s.chars().count()).sum::<usize>()});
+                for x in library.sources.values(){
+                    counts[&x.origin][&x.kind]=json!(counts[&x.origin][&x.kind].as_u64().unwrap_or(0)+1)
+                }
+                println!("{counts}");return
+            }
+            Err(_)=>std::process::exit(1)
+        }
+    }
+    if env::args().nth(1).as_deref()==Some("--material-counts"){
+        match materials::discover(){
+            Ok(v)=>{
+                let mut counts=json!({"skipped":v["skipped"]});
+                for item in v["items"].as_array().unwrap(){
+                    let source=item["source"].as_str().unwrap();
+                    let kind=item["kind"].as_str().unwrap();
+                    counts[source][kind]=json!(counts[source][kind].as_u64().unwrap_or(0)+1);
+                }
+                println!("{counts}");return
+            },
+            Err(_)=>std::process::exit(1)
+        }
+    }
+    if env::args().nth(1).as_deref()==Some("--list-agents"){
+        println!("{}",cli::discover());return
     }
     if env::args().nth(1).as_deref()==Some("--check-model"){
         let result=model::check(&env::args().nth(2).unwrap_or_default(),&env::args().nth(3).unwrap_or_default());
@@ -217,7 +368,7 @@ fn main(){
             else if op=="--verify-image"{
                 image::archive().ok_or_else(||"没有找到对应的本机离线镜像。".to_owned())
                     .and_then(|p|image::verify_file(&p))
-                    .map(|_|json!({"verified":true,"sha256":image::TAR_HASH,"tag":image::TAG}))
+                    .and_then(|_|Ok(json!({"verified":true,"sha256":image::channel()?.archive_hash,"tag":image::TAG})))
             }
             else if op=="--prepare-image"{
                 if env::args().nth(2).as_deref()==Some("--confirmed"){docker::prepare_public_image()}
@@ -237,7 +388,7 @@ fn main(){
     if let Err(e)=boot(){
         if env::args().nth(1).as_deref()!=Some("--self-test"){
           let message:Vec<u16>=e.encode_utf16().chain([0]).collect();
-          unsafe {windows_sys::Win32::UI::WindowsAndMessaging::MessageBoxW(std::ptr::null_mut(),message.as_ptr(),windows_sys::core::w!("LabRelay"),16);}
+          unsafe {windows_sys::Win32::UI::WindowsAndMessaging::MessageBoxW(std::ptr::null_mut(),message.as_ptr(),windows_sys::core::w!("LabTwin"),16);}
         }
         std::process::exit(1);
     }

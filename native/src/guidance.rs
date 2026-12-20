@@ -11,6 +11,10 @@ fn shell(v:&Value)->String{v.as_str().map(ps).unwrap_or_else(||"$null".into())}
 pub fn render(c:&Value)->Res<String>{
     let task=c["task"].as_str().ok_or("未选任务")?;
     let prefix=if c["kind"]=="claude"{"mcp__labrelay__"}else{"labrelay_"};
+    if task=="plan"{
+        let fields=json!({"name":c["name"],"domain":c["domain"],"scope":c["scope"],"instructions":c["instructions"]});
+        return Ok(format!("你正在讨论一份尚未部署的机器人草稿。只回答问题。本人明确给出的名称、研究方向和范围可用 {prefix}configure_robot 暂存，不能臆造默认名。需要补充时用 {prefix}ask_user。勾选资料只在窗口暂存，禁止读取、建档、发布、启动或修改服务。准备好后提示本人点「部署」，用 {prefix}complete_task 结束本次讨论，不能宣称已部署。草稿和本轮要求：{fields}"))
+    }
     if task=="connect" {
         return Ok(format!("本次只进行本地助手联调，不操作机器人和系统。调用 {prefix}set_plan(steps=[\"本机工具与窗口双向联调\"])，然后使用你的原生终端输出短标记 LABRELAY_NATIVE_OK（Windows PowerShell 用 Write-Output 'LABRELAY_NATIVE_OK'）。禁止任何文件改动、外部操作或询问个人信息。用 {prefix}ask_user 询问“是否收到联调消息？”，给出“已收到”和“结束测试”两个选项。等待窗口的答复，收到后用 {prefix}show_report 报告终端是否成功和答复已收到，再用 {prefix}update_step 标记第 1 步 done，调用 {prefix}complete_task，最后简短结束。命令未获准或失败时如实说明。不要模拟工具调用。"))
     }
@@ -29,6 +33,12 @@ pub fn render(c:&Value)->Res<String>{
     for k in ["task","id","name","domain","scope","new","runtimeCurrent","appReady","userCount","version","previous","instructions"]{
         if !c[k].is_null(){selected[k]=c[k].clone()}
     }
+    selected["配置助手"]=json!({"kind":c["kind"],"settings":c["settings"]});
+    selected["机器人推理"]=json!({"kind":c["robot"]["kind"],"settings":c["robot"]["settings"]});
+    if c["chat"]==true{
+        selected["配置对话"]=json!("你负责本机配置对话，与飞书机器人的推理模型完全独立。只按用户本次要求处理，不要主动部署或改动现有服务。用 configure_robot 设置机器人名称、方向、范围或其独立模型；绝不从本机助手推断机器人设置。指定了部署才在配置完成后调用 continue_deployment，常规问题直接回答并 complete_task。用户在主窗口点「选择记忆与技能」暂存选择，由本人点击部署或应用更新后生效，不读取未选择的个人资料。若用户要求整理其在本次发送的知识笔记，可用 instance_dialog 发布。只有本轮消息是最新指令，历史仅作参考。");
+    }
+    selected["常规检查"]=json!("优先调用 inspect_instance。正常部署交回 continue_deployment，不在终端重复检查 Docker 或枚举个人资料。只使用本任务明确提交的材料。");
     if task=="knowledge"{selected["existing"]=c["existing"].clone();selected["source"]=c["source"].clone()}
     if c["new"]==true{selected["新建说明"]=json!("窗口已负责初次建档及发布本人核对过的初始材料，请先验证实际文件。")}
     let mut guide=String::new();
@@ -42,7 +52,7 @@ pub fn render(c:&Value)->Res<String>{
         // Read-only checks receive only the inspection portion.
         let reftext=if task=="health"{reftext.split("## 2.").next().unwrap_or("")}else{&reftext};
         guide=reftext.replace("{{LAUNCHER}}",&launcher).replace("{{ID}}",&ps(id)).replace("{{ROOT}}",&root).replace("{{PROJECT}}",&project)
-            .replace("{{IMAGE}}",&shell(&env["tag"])).replace("{{BUILD}}",&shell(&env["context"]))
+            .replace("{{IMAGE}}",&shell(&env["tag"]))
             .replace("{{ARCHIVE}}",&shell(&env["archive"])).replace("{{ARCHIVEHASH}}",&shell(&env["archiveHash"]))
             .replace("{{LABEL}}",&shell(&env["label"])).replace("{{REGISTRY}}",&shell(&env["registry"]));
         selected["允许自动准备缺失的公共镜像"]=c["prepare"].clone();
