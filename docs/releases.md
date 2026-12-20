@@ -1,5 +1,17 @@
 # 公共版本怎样更新
 
+## 两个分发文件
+
+普通构建与验证只生成 `dist/public/LabTwin.exe`。GitHub 上传这一份。公开镜像不需要包含机构邀请。
+
+实验室内部分发时，维护者将飞书的机构邀请海报保存在仓库之外。在打包机上安装 Pillow 和 zxing-cpp，用海报上的实际失效日期运行以下命令。仅当海报注明手机区号限制时才加 `--phone`。
+
+```powershell
+npm run build:team -- "D:\Private\invitation.jpg" --expires YYYY-MM-DD --phone +86
+```
+
+生成的 `dist/LabTwin.exe` 只发给拟邀请的成员。二维码直接由内置的邀请链接在本机生成。无需另发海报或配置文件。该文件的持有者都能提取邀请信息。切勿公开上传或把它放进镜像。邀请码变更时用新海报重新打内部包即可。已加入机构、已绑定应用的机器人不受邀请失效影响。
+
 发布者维护一份已经试用过的 LabTwin。成员只需从受信渠道取得公共程序，选择本机需要更新的实例。个人知识、技能、飞书凭据、模型接入、白名单和会话留在本机。
 
 **应用内订阅更新**　可选的更新渠道支持 GitHub 公开仓库，订阅后会核验实验室的发行签名。首次部署只需 LabTwin.exe，统一镜像的校验信息已经内置。程序不会自行安装新版本、批量停机、执行来自群聊的脚本或发布任何内容。若程序包含实验室私有代码，请沿用组织内部的软件分发方式。
@@ -31,7 +43,7 @@ node -e "const c=JSON.parse(require('node:fs').readFileSync('channel.json','utf8
 
 ```powershell
 $keyDir = Join-Path $env:LOCALAPPDATA 'LabTwinReleaseKeys'
-node tools/release.mjs sign $keyDir dist/LabTwin.exe dist/release
+node tools/release.mjs sign $keyDir dist/public/LabTwin.exe dist/release
 ```
 
 输出目录必须为空。脚本只在本地生成 `LabTwin.exe` 和 `labrelay.json`。发布者将这两个文件上传至指定仓库的正式 Release，标签严格采用 `v主版本.次版本.修订号`，并标为最新正式版。不要覆盖已发布过的版本，修订应递增版本号。GitHub 的[最新发行附件链接](https://docs.github.com/en/repositories/releasing-projects-on-github/linking-to-releases)负责指向当前清单。

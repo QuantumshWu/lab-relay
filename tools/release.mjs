@@ -99,7 +99,9 @@ function run([op,first,second,third]) {
       return;
     }
     const version=/^version\s*=\s*"([^"]+)"/m.exec(readFileSync(join(project,"native/Cargo.toml"),"utf8"))?.[1];
-    const image=readFileSync(second || join(project,"dist/LabTwin.exe"));
+    const image=readFileSync(second || join(project,"dist/public/LabTwin.exe"));
+    if(image.includes("LT.TeamInvite.v1")||image.includes(".feishu.cn/invite/"))
+      throw Error("此 EXE 包含机构邀请，只能内部转发。请签署公开版。");
     const manifest=makeManifest(source.repo,version,image,key);
     const out=resolve(third || join(project,"dist/release"));
     mkdirSync(out,{recursive:true});

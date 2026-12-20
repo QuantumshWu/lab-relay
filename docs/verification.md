@@ -16,7 +16,9 @@
 
 ## 单文件与镜像验收
 
-用 `python -B tests/single_image.py dist/LabTwin.exe` 验证独立目录中的 EXE、固定镜像摘要、重复使用和中文排版。干净的 Docker 环境可加 `--cold`，该选项检查没有预装本版镜像或离线包。工具不会删除已有镜像。运行后应能得到一页短文和七页报告，且 Docker 镜像列表保持不变。`python -B tests/quick.py qr` 会在隔离的扫码测试中关闭主窗口，调用 Hermes 的 `lab_report` 工具，检查 PDF 和源码包。
+检查 `--image-info` 中的 `teamInvite`。公开版必须为 false，内部版为 true。测试二维码使用虚构邀请，本机实际邀请与生成的二维码应按解码后的内容比对，不进入仓库或测试报告。新建应用前必须先完成机构选择，已有应用必须可直接复用。
+
+用 `python -B tests/single_image.py dist/public/LabTwin.exe` 验证独立目录中的 EXE、固定镜像摘要、重复使用和中文排版。干净的 Docker 环境可加 `--cold`，该选项检查没有预装本版镜像或离线包。工具不会删除已有镜像。运行后应能得到一页短文和七页报告，且 Docker 镜像列表保持不变。`python -B tests/quick.py qr` 会在隔离的扫码测试中关闭主窗口，调用 Hermes 的 `lab_report` 工具，检查 PDF 和源码包。
 
 ## 维护者本地回归
 

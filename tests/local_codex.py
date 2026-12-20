@@ -125,7 +125,7 @@ def main():
             http.server.ThreadingHTTPServer(("127.0.0.1", 0), Mock) as server:
         tmp = Path(folder)
         base = f"http://127.0.0.1:{server.server_port}"
-        exe = Path(sys.argv[1]).resolve() if len(sys.argv)>1 else Path(__file__).resolve().parents[1]/"dist/LabTwin.exe"
+        exe = Path(sys.argv[1]).resolve() if len(sys.argv)>1 else Path(__file__).resolve().parents[1]/"dist/public/LabTwin.exe"
         server.expected=secrets.token_hex(24)
         server.command_ok=False
         task=tmp/"LabTwin/dialog/connection-test"

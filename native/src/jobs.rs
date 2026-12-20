@@ -148,10 +148,10 @@ impl Job{
                 s.push("delivery","已提交答复");
                 break Ok(v)
             }
-            // The service is already live at this point. Never time out an
-            // owner who stepped away during the private delivery check.
-            let receipt=s.ui["quick"]==true&&matches!(s.ui["pending"]["type"].as_str(),Some("delivery"|"audience"));
-            if !receipt && start.elapsed()>Duration::from_secs(1700){break Err("本人未及时答复，操作未执行。请停止本轮并说明续办入口。".into())}
+            // Joining an organization may require waiting for a person. No
+            // short-lived application registration has been requested yet.
+            let interactive=s.ui["quick"]==true&&matches!(s.ui["pending"]["type"].as_str(),Some("binding"|"delivery"|"audience"));
+            if !interactive && start.elapsed()>Duration::from_secs(1700){break Err("本人未及时答复，操作未执行。请停止本轮并说明续办入口。".into())}
             s=self.wake.wait_timeout(s,Duration::from_secs(1)).unwrap().0;
         };
         s.ui["pending"]=Value::Null;

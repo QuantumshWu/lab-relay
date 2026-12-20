@@ -13,6 +13,6 @@
 1. 更新 [构建脚本](../tools/image.py)、依赖锁、[Dockerfile](../assets/image/Dockerfile)、Compose 与客户端中的版本和内容标记。仅处理公共依赖，切勿导出成员容器。
 2. 在主分支手动运行 [镜像发布](../.github/workflows/publish-runtime.yml)。它在独立工作区构建并测试，核对清单与每层摘要，再推送原始清单。每次镜像变更使用新标签。
 3. 记下成功任务输出的清单摘要。用干净的 Docker 配置匿名拉取该摘要并验证。使用支持 OCI 导出的 Docker Desktop 保存镜像，运行 `python -B tools/lock_release.py <导出文件> --digest <sha256:摘要> --output <外部目录>/labtwin-linux-amd64-r7.tar --write-pin`，生成固定的 [发行清单](../assets/image/channel.json) 与离线归档。制备归档需 Python 3.11 以上。
-4. 运行 `npm run verify`。在 Windows Docker Desktop 上用 `python -B tests/single_image.py dist/LabTwin.exe` 核验独立 EXE、镜像复用和中文排版，再运行 `pwsh -File tools/package.ps1`。需要离线包时追加 `-Offline -Archive <离线归档路径>`。只分发经过验证的发行文件，不打包成员数据。
+4. 运行 `npm run verify`。在 Windows Docker Desktop 上用 `python -B tests/single_image.py dist/public/LabTwin.exe` 核验独立 EXE、镜像复用和中文排版，再运行 `pwsh -File tools/package.ps1`。需要离线包时追加 `-Offline -Archive <离线归档路径>`。只分发经过验证的发行文件，不打包成员数据。
 
 本次 r7 可追溯至 [构建与发布记录](https://github.com/QuantumshWu/lab-relay/actions/runs/50584452117)。

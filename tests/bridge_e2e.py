@@ -1,7 +1,7 @@
 """Offline protocol checks against the compiled Windows GUI executable.
 
     python tests/bridge_e2e.py
-    python tests/bridge_e2e.py --exe dist/LabTwin.exe
+    python tests/bridge_e2e.py --exe dist/public/LabTwin.exe
 
 All subprocess I/O is through anonymous pipes. This fixture only binds to IPv4
 loopback, implements the desktop end of the authenticated wire protocol, and
@@ -25,7 +25,7 @@ import threading
 import unittest
 
 
-EXE = Path(__file__).resolve().parents[1] / "dist" / "LabTwin.exe"
+EXE = Path(__file__).resolve().parents[1] / "dist" / "public" / "LabTwin.exe"
 TIMEOUT = 6
 LIMIT = 512 * 1024
 

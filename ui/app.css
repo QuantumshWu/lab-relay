@@ -73,6 +73,21 @@ h1.step-title{margin:0;font-size:inherit}
 .dialog .dialog-content.detail-dialog{min-width:min(31em,72vw);max-width:74vw;max-height:62vh;display:flex;flex-direction:column;gap:1em;overflow-y:auto}
 .detail-dialog>*{flex:none}
 .qr-code{align-self:center;image-rendering:pixelated;max-width:min(18em,95%);max-height:40vh;object-fit:contain}
+#surface:has(.feishu-connect)>.chat-bar,
+.conversation:has(.feishu-connect)>:not(:has(.feishu-connect)){display:none}
+.conversation>.vbox:has(>.feishu-connect){margin-block:auto}
+.feishu-connect{display:flex;align-items:center;justify-content:center;gap:clamp(1em,4vw,3em);margin-inline:auto;max-width:100%}
+.feishu-connect .qr-code{width:clamp(146px,min(31vw,41vh),244px);height:auto;max-width:44%;max-height:none;flex:none}
+.feishu-copy{max-width:23em;line-height:1.55;gap:var(--card-pad)}
+.feishu-copy h1{font-size:1.34em;line-height:1.32}
+.feishu-copy .note-long{font-size:.94em}
+.feishu-copy .wizard-details>summary{color:var(--ink-accent);cursor:pointer}
+@media(max-width:550px) and (min-height:520px){
+  .feishu-connect{flex-direction:column;text-align:center}
+  .feishu-connect .qr-code{width:min(48vw,33vh);max-width:80%}
+  .feishu-copy .wizard-details>summary{margin-inline:auto}
+}
+@media(max-height:430px){.feishu-copy{gap:var(--row-gap)}.feishu-copy h1{font-size:1.17em}}
 .detail-dialog .report{max-height:none;resize:none}
 .boot{margin:auto;color:var(--muted-ink)}
 .agent-output[hidden]{display:none}

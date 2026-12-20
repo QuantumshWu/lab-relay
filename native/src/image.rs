@@ -51,7 +51,8 @@ pub fn verify_file(path:&Path)->Res<()>{
 pub fn describe()->Res<Value>{
     let c=channel()?;
     Ok(json!({"tag":TAG,"label":LABEL,"archive":archive(),"archiveName":TAR,"archiveHash":c.archive_hash,
-          "registry":registry()?,"digest":c.digest,"config":c.config,"downloadBytes":c.bytes,"compiler":"xelatex","unified":true}))
+          "registry":registry()?,"digest":c.digest,"config":c.config,"downloadBytes":c.bytes,"compiler":"xelatex","unified":true,
+          "teamInvite":cfg!(labtwin_team)}))
 }
 
 #[cfg(test)]

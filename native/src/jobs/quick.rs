@@ -77,8 +77,38 @@ fn host(job:&Session)->Res<()>{
     Err(field(&facts,"detail"))
 }
 
+fn binding_request()->Res<Value>{
+    let request=json!({"type":"binding","question":"连接飞书"});
+    #[cfg(labtwin_team)]
+    let request={
+        let invite:Value=serde_json::from_str(include_str!(env!("LABTWIN_TEAM_FILE")))
+            .map_err(|_|"邀请配置不完整，请联系分发人员。")?;
+        let mut value=request;
+        value["organization"]=invite;
+        value
+    };
+    Ok(request)
+}
+
+#[cfg(test)]
+#[test]
+fn invite_is_for_the_window_only(){
+    let mut req=binding_request().unwrap();
+    assert_eq!(req["organization"].is_object(),cfg!(labtwin_team));
+    req["organization"]=json!({"name":"Fixture","url":"private-invite-only"});
+    let job=Job::new(json!({"task":"deploy","quick":true}));
+    let mut state=job.lock();
+    state.ui["pending"]=req;
+    let snapshot=state.safe_snapshot().to_string();
+    assert!(!snapshot.contains("invite")&&!snapshot.contains("Fixture")&&!snapshot.contains("organization"));
+}
+
 fn application(job:&Session,id:&str)->Res<()>{
-    let reply=job.ask(json!({"type":"binding","question":"连接飞书"}))?;
+    // No application registration or expiry countdown until the member
+    // explicitly continues. Only the mode/credentials reply enters Docker.
+    let request=binding_request()?;
+    let organization=request["organization"]["name"].clone();
+    let reply=job.ask(request)?;
     if reply["mode"]=="later"{return Err("本机助手和镜像已准备好。以后可直接续办飞书绑定。".into())}
     job.lock().ready()?;
     let manual=reply["mode"]=="manual";
@@ -112,7 +142,7 @@ fn application(job:&Session,id:&str)->Res<()>{
                         }
                         let mut s=job.lock();
                         s.counter+=1;
-                        s.ui["pending"]=json!({"type":"bindingQr","nonce":s.counter,"question":"请用飞书扫码","url":url});
+                        s.ui["pending"]=json!({"type":"bindingQr","nonce":s.counter,"question":"创建飞书机器人","url":url,"organizationName":organization});
                         s.ui["status"]=json!("waiting");
                         s.push("wait","等待飞书返回授权结果。");
                     }

@@ -24,7 +24,7 @@ def test(method,review=None):
         home=Path(folder)
         live=method=="live-codex"
         claude=method=="claude"
-        exe=journey.build(home,pilot="live" if live else "quick-claude" if claude else "quick",review_size=len(review.topics) if review else 0)
+        exe=journey.build(home,pilot="live" if live else "quick-claude" if claude else "quick",review_size=len(review.topics) if review else 0,team=method=="qr")
         bot="pilot-"+home.name[-12:]
         if review:review.seed(home,bot)
         root=home/"LABRELAY_HOME"/bot
@@ -87,6 +87,9 @@ def test(method,review=None):
             assert (root/"state/qa-applied").is_file()
             print("PASS: batch application covers all missing scopes then waits for 76/76")
             events=journey.entries(home/"events")
+            if method=="qr":
+                assert events.index("quickbinding")<events.index("quickqr")<events.index("audience")
+                print("PASS: invitation before registration, distinct QR screens, callback advanced automatically")
             assert events.index("audience") < events.index("quickdelivery"),events
             grants=json.loads((root/"state/labtwin-audience.json").read_text(encoding="utf8"))
             assert grants=={"users":[],"tenant":"","groups":[] if method=="qr" else ["oc_qa_test"]},grants

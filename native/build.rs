@@ -15,6 +15,19 @@ fn embed(path:&Path,root:&Path,src:&mut String){
 }
 fn main() {
     let out=PathBuf::from(env::var("OUT_DIR").unwrap());
+    // Distribution-only input. Never put it in the web bundle, help, runtime,
+    // source package, repository or command line arguments.
+    println!("cargo:rustc-check-cfg=cfg(labtwin_team)");
+    println!("cargo:rerun-if-env-changed=LABTWIN_TEAM_FILE");
+    if let Some(file)=env::var_os("LABTWIN_TEAM_FILE"){
+        let file=PathBuf::from(file).canonicalize().expect("Missing team invitation");
+        assert!(!file.starts_with(Path::new("..").canonicalize().unwrap()));
+        let meta=fs::read_to_string(&file).expect("Cannot load team invitation");
+        assert!(meta.len()<=2048 && meta.starts_with(r#"{"format":"LT.TeamInvite.v1","#),
+            "Use the team packager to generate a valid invitation");
+        println!("cargo:rerun-if-changed={}",file.display());
+        println!("cargo:rustc-cfg=labtwin_team");
+    }
     icon::emit(&out.join("icon.res"));
     println!("cargo:rerun-if-changed=icon.rs");
     println!("cargo:rerun-if-changed=../assets/image");

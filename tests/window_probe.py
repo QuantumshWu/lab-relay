@@ -389,7 +389,7 @@ def disposable_desktop(prefix):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("exe", type=Path, nargs="?", default=ROOT / "dist" / "LabTwin.exe")
+    parser.add_argument("exe", type=Path, nargs="?", default=ROOT / "dist" / "public" / "LabTwin.exe")
     source = parser.parse_args().exe.resolve(strict=True)
     require(source.is_file() and source.suffix.lower() == ".exe", "Pass the LabTwin Windows EXE")
     (ROOT / "build").mkdir(exist_ok=True)

@@ -6,11 +6,12 @@ $ErrorActionPreference='Stop'
 $base=Split-Path $PSScriptRoot -Parent
 $ver=(Get-Content -Raw -LiteralPath (Join-Path $base 'package.json') | ConvertFrom-Json).version
 if($ver -notmatch '^\d+\.\d+\.\d+$'){throw 'Invalid version.'}
-$dist=Join-Path $base 'dist'
+$dist=Join-Path $base 'dist/public'
 $exe=Join-Path $dist 'LabTwin.exe'
 $hash=(Get-FileHash -LiteralPath $exe).Hash.ToLowerInvariant()
 $pin=Get-Content -Raw -LiteralPath (Join-Path $base 'assets/image/channel.json') | ConvertFrom-Json
 $meta=& $exe --image-info | Out-String | ConvertFrom-Json
+if($meta.teamInvite -ne $false){throw 'Only a verified public build can be packaged. Do not publish a team invitation.'}
 if($LASTEXITCODE -or !$meta.unified -or $meta.registry -cne ($pin.repository+'@'+$pin.digest) -or
    $meta.archiveHash -cne $pin.archive_hash -or $meta.archiveName -cnotmatch '^labtwin-linux-amd64-r\d+\.tar$'){
     throw 'Client and published image differ.'

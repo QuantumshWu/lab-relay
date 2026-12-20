@@ -36,10 +36,13 @@
         marker("pass");return
     }
     if(resumed){
-        await click("扫码新建")
-        await until("scan",()=>document.querySelector("img.qr-code"),50000)
+        if(!document.querySelector("img.organization-qr")||find("扫码新建"))throw Error("team-invite-missing")
+        await click("我已加入，继续")
+        await until("scan",()=>document.querySelector("img.application-qr"),50000)
+        if(document.querySelector("img.organization-qr"))throw Error("invitation-not-replaced")
         await trace("quickqr")
     }else{
+        if(document.querySelector("img.organization-qr")||!find("扫码新建"))throw Error("unexpected-invite")
         await click("复用已有应用")
         await fill("App ID","cli_fixture_manual")
         await fill("App Secret","qa_synthetic_only")

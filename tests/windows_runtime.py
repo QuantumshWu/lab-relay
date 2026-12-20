@@ -1,11 +1,11 @@
 """Opt-in Windows Docker Desktop test. Never uses any member's instance or cloud.
-python -B tests/windows_runtime.py dist/LabTwin.exe
+python -B tests/windows_runtime.py dist/public/LabTwin.exe
 A preloaded public image is required. Only fresh QA projects can be removed.
 """
 from pathlib import Path
 import hashlib,json,os,shutil,subprocess,sys,tempfile,time,uuid
 ROOT=Path(__file__).resolve().parents[1]
-BIN=Path(sys.argv[1]).resolve() if __name__=="__main__" and len(sys.argv)>1 else ROOT/"dist/LabTwin.exe"
+BIN=Path(sys.argv[1]).resolve() if __name__=="__main__" and len(sys.argv)>1 else ROOT/"dist/public/LabTwin.exe"
 DOCKER=next(f for f in (Path(os.environ["LOCALAPPDATA"])/"Programs/DockerDesktop/resources/bin/docker.exe",
     Path(os.environ["ProgramFiles"])/"Docker/Docker/resources/bin/docker.exe") if f.is_file())
 ENGINE=["--host","npipe:////./pipe/docker_engine"]

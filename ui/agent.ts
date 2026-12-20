@@ -8,9 +8,10 @@ import {action,area,ask,clearNotice,diff,el,fail,info,input,link,note,row,show,s
 import {ComboBox,Dialog,Segmented,command,form,checkBox,row as setting,titleRow} from "./zlc/fluent/index.js"
 import {privateTest,recordPrivateReceipt} from "./operations.js"
 import qr from "qrcode-generator"
+import {joinPanel,applicationPanel,type Invitation} from "./feishu.js"
 
 type Agent={kind:string;available:boolean;version:string;path:string;detail:string}
-type Question={access?:Access;interview?:boolean;number?:number;limit?:number;files?:{id:string;name:string;size?:number}[];preview?:string;nonce:number;type:string;question:string;options?:string[];action?:string;notes?:string;old?:string;title?:string;body?:string;url?:string;users?:string[];feishuName?:string}
+type Question={organization?:Invitation;organizationName?:string;access?:Access;interview?:boolean;number?:number;limit?:number;files?:{id:string;name:string;size?:number}[];preview?:string;nonce:number;type:string;question:string;options?:string[];action?:string;notes?:string;old?:string;title?:string;body?:string;url?:string;users?:string[];feishuName?:string}
 type ScopeCheck={total:number;granted?:number;state:string;message:string;missing?:string[];pending?:string[]}
 type Snapshot={profileDraft?:Partial<Draft>;materialsApplied?:boolean;creating?:boolean;created?:boolean;study?:{review?:{checked:number;topics:number;unassigned:number};read:number;partial:number;excluded?:number;total:number;chapters:number;questions:number};scopeCheck?:ScopeCheck;quick?:boolean;draft?:string;mode?:string;environment?:HostState;lastText?:string;run:string;rev:number;kind:string;task:string;id:string;active:boolean;status:string;
  steps:{title:string;state:string;detail?:string}[];events:{seq?:number;time:number;text:string;kind:string}[];
@@ -592,22 +593,17 @@ export class AgentPanel{
         },"primary")
         const validate=()=>save.disabled=!/^cli_[a-z0-9_-]+$/i.test(id.value.trim())||!secret.value.trim()
         validate();id.oninput=secret.oninput=validate
-        this.content.append(labelled("App ID",id),labelled("App Secret",secret),link("打开飞书开发者后台","feishu"))
+        this.content.append(labelled("App ID",id),labelled("App Secret",secret),row(link("打开飞书开发者后台","feishu"),action("复制飞书权限清单",()=>this.copyScopes(),"quiet")))
         foot(action("上一步",()=>this.pending(q,j)),save)
         id.focus()
       }
-      this.content.append(note("绑定后自动批量申请飞书权限，包括群消息、通讯录和文档管理。已有应用请直接复用。"),row(action("复制飞书权限清单",()=>this.copyScopes())),
-        row(action("复用已有应用",remember)),note("首次创建请确认手机上已切换到实验室所在的飞书机构。"))
-      foot(action("稍后绑定",()=>this.send(q,{mode:"later"})),action("扫码新建",()=>this.send(q,{mode:"qr"}),"primary"))
+      const permissions=disclosure("权限说明",note("绑定后会一次申请所需的飞书权限，包括群消息、通讯录和云文档管理。"),
+        row(action("复制飞书权限清单",()=>this.copyScopes(),"quiet")))
+      this.content.replaceChildren(joinPanel(q.organization,permissions))
+      this.footer.replaceChildren(action("稍后绑定",()=>this.send(q,{mode:"later"}),"quiet"),space(),
+        action("复用已有应用",remember),action(q.organization?"我已加入，继续":"扫码新建",()=>this.send(q,{mode:"qr"}),"primary"))
     }else if(q.type==="bindingQr"){
-      try{
-        const url=new URL(q.url??"")
-        if(url.protocol!=="https:"||!["open.feishu.cn","accounts.feishu.cn"].includes(url.host)||url.username||url.password)throw Error()
-        const matrix=qr(0,"M");matrix.addData(q.url!);matrix.make()
-        const img=el("img","qr-code")
-        img.src=matrix.createDataURL(6,18);img.alt="飞书新应用授权二维码"
-        this.content.append(img,note("扫码后请在手机上核对机构和权限。收到飞书授权结果后自动继续，无需重复扫码。"))
-      }catch{this.content.append(info("无法显示飞书二维码，请停止后核对应用状态。",true))}
+      this.content.replaceChildren(applicationPanel(q.url??"",q.organizationName))
       foot()
     }else if(q.type==="native"){
       this.content.append(note("这是本机助手发出的授权请求。请核对操作范围后决定。"),words(q.preview??"","review native-preview"))

@@ -6,10 +6,12 @@ import {tmpdir} from 'node:os'
 import {fileURLToPath} from 'node:url'
 const repo=resolve(dirname(fileURLToPath(import.meta.url)),'..')
 process.chdir(repo)
-const file=resolve(process.env.LABRELAY_STAGE_DIR||"dist","LabTwin.exe")
+const file=resolve(process.env.LABRELAY_STAGE_DIR||"dist/public","LabTwin.exe")
 const run=(exe,args,opts={})=>execFileSync(exe,args,{stdio:'inherit',windowsHide:true,...opts})
 run(process.execPath,['tools/ui.mjs'])
 for(const command of ['test','build'])run('pwsh',['-NoProfile','-File','tools/native.ps1',command])
+if(JSON.parse(run(file,['--image-info'],{stdio:'pipe',encoding:'utf8'})).teamInvite!==false||
+   readFileSync(file).includes('LT.TeamInvite.v1'))throw Error("Refusing to verify a private invitation for publication")
 run('python',['-B','tests/runtime_guard.py'])
 run('python',['-B','tests/binding.py'])
 run('python',['-B','tests/feishu_link.py'])
@@ -36,6 +38,7 @@ try{
   }
 }
 if(process.argv.includes('--ui'))run('python',['-B','tests/render.py'])
+if(process.argv.includes('--invite'))run('python',['-B','tests/feishu_invite.py'])
 if(process.argv.includes('--window'))run('python',['-B','tests/window_probe.py',file])
 // QA copies run on distinct private desktops and disposable Docker projects.
 // Bound concurrency on workstations. The default still runs sequentially.

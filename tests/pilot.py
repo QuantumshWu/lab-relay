@@ -71,7 +71,7 @@ class Sequence:
             assert all(s in request for s in ("--instance-status",self.target.name,"guard.py --check","--prepare-image"))
             return ("set_plan",dict(steps=["核对本机镜像","在断网容器核对 R81","确认实际送达"]))
         if i==1:
-            exe=ps(ROOT/"dist/LabTwin.exe")
+            exe=ps(ROOT/"dist/public/LabTwin.exe")
             cmd=f"""$ErrorActionPreference='Stop'
 $env:LABRELAY_HOME={ps(self.target.parent)}
 $lab={exe}
@@ -155,7 +155,7 @@ enabled=false
 
 def main():
     assert os.name=="nt"
-    info=json.loads(subprocess.check_output([ROOT/"dist/LabTwin.exe","--image-info"]))
+    info=json.loads(subprocess.check_output([ROOT/"dist/public/LabTwin.exe","--image-info"]))
     assert docker("image","inspect",info["tag"],"--format",'{{index .Config.Labels "io.labrelay.runtime"}}').strip()==info["label"]
     with local_codex.test_profile() as folder,http.server.ThreadingHTTPServer(("127.0.0.1",0),local_codex.Mock) as server:
         root=Path(folder)

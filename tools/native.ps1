@@ -1,5 +1,11 @@
-param([string]$Action='build',[string]$Filter='')
+param([string]$Action='build',[string]$Filter='',[switch]$Team)
 $ErrorActionPreference='Stop'
+if($Team){
+  if(!$env:LABTWIN_TEAM_FILE -or !$env:LABRELAY_STAGE_DIR){throw 'Use npm run build:team for an internal copy.'}
+}else{
+  # An inherited local path must never opt a public build into a team invite.
+  $env:LABTWIN_TEAM_FILE=$null
+}
 $repo=Split-Path -Parent $PSScriptRoot
 $tools=if($env:ZLC_V3_TOOLS){$env:ZLC_V3_TOOLS}else{Join-Path (Split-Path -Parent $repo) 'Zou_lab_control_v3\.tools'}
 $rust=Join-Path $tools 'rust-1.99.1-x86_64-pc-windows-gnu'
@@ -32,7 +38,7 @@ if($Filter){$params+=$Filter}
 cargo @params
 if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
 if($Action -eq 'build'){
-  $dest=if($env:LABRELAY_STAGE_DIR){$env:LABRELAY_STAGE_DIR}else{Join-Path $repo 'dist'}
+  $dest=if($env:LABRELAY_STAGE_DIR){$env:LABRELAY_STAGE_DIR}else{Join-Path $repo 'dist/public'}
   New-Item -ItemType Directory -Path $dest -Force|Out-Null
   Copy-Item -LiteralPath (Join-Path $env:CARGO_TARGET_DIR "$target\release\lab-relay.exe") -Destination (Join-Path $dest 'LabTwin.exe') -Force
 }

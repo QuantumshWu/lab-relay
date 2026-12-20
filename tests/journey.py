@@ -73,7 +73,7 @@ RECEIVER = r'''
 '''
 
 
-def build(tmp, pilot=False, study_all=False, review_size=0):
+def build(tmp, pilot=False, study_all=False, review_size=0, team=False):
     win.require(tmp.is_dir() and not any(tmp.iterdir()), "Need a fresh temporary directory")
     project = ROOT
     tools = Path(os.getenv("ZLC_V3_TOOLS", project.parent / "Zou_lab_control_v3" / ".tools"))
@@ -226,6 +226,16 @@ fn open_portal(url:&str)->bool{
         dep = max(deps.glob(f"lib{name}-*.rlib"), key=lambda x: x.stat().st_mtime)
         args.extend(["--extern", f"{name}={dep}"])
     compiler_env = os.environ.copy()
+    compiler_env.pop("LABTWIN_TEAM_FILE",None)
+    if team:
+        assert pilot=="quick"
+        # Synthetic invitation only. No screenshots of a real invitation.
+        profile=tmp/"synthetic-invitation.json"
+        profile.write_text(json.dumps({"format":"LT.TeamInvite.v1","name":"DemoLab",
+            "url":"https://example.feishu.cn/invite/Example123456?join=1&team_name=DemoLab",
+            "expires":"2099-02-01","phone":"+86"}),encoding="utf8")
+        args.extend(["--cfg","labtwin_team"])
+        compiler_env["LABTWIN_TEAM_FILE"]=str(profile)
     compiler_env["OUT_DIR"] = str(max((release / "build").glob("lab-relay-*/out/assets.rs"),
                                       key=lambda x: x.stat().st_mtime).parent)
     if pilot in ("quick","live","quick-claude"):
