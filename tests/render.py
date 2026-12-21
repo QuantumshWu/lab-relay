@@ -197,7 +197,7 @@ with sync_playwright() as playwright:
     print("PASS: 4 roles, all -> blocked -> reopen -> restore all, reset elevated roles, sandbox round trip")
     click("部署机器人")
     template=page.get_by_label("对话", exact=True).input_value()
-    assert "机器人名称" in template and "研究方向" not in template
+    assert "名称沿用飞书" in template and "机器人名称：" not in template and "研究方向" not in template
     click("检查与维护")
     assert "飞书连接" in page.get_by_label("对话", exact=True).input_value()
     page.get_by_label("对话",exact=True).fill("")

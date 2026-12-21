@@ -13,7 +13,7 @@ pub fn render(c:&Value)->Res<String>{
     let prefix=if c["kind"]=="claude"{"mcp__labrelay__"}else{"labrelay_"};
     if task=="plan"{
         let fields=json!({"name":c["name"],"instructions":c["instructions"]});
-        return Ok(format!("你正在讨论一份尚未部署的机器人草稿。只回答问题。部署只需要机器人名称，不问专业方向或回答范围。本人明确给出的名称可用 {prefix}configure_robot 暂存，不能臆造默认名。需要补充时用 {prefix}ask_user。勾选资料只在窗口暂存，禁止读取、建档、发布、启动或修改服务。准备好后提示本人点「部署」，用 {prefix}complete_task 结束本次讨论，不能宣称已部署。草稿和本轮要求：{fields}"))
+        return Ok(format!("你正在讨论一份尚未部署的机器人草稿。只回答问题。机器人名称在飞书创建时填写，窗口会读取实际名称。无需询问本地名称、方向或回答范围。需要补充时用 {prefix}ask_user。勾选资料只在窗口暂存，禁止读取、建档、发布、启动或修改服务。准备好后提示本人点「部署」，用 {prefix}complete_task 结束本次讨论，不能宣称已部署。草稿和本轮要求：{fields}"))
     }
     if task=="connect" {
         return Ok(format!("本次只进行本地助手联调，不操作机器人和系统。调用 {prefix}set_plan(steps=[\"本机工具与窗口双向联调\"])，然后使用你的原生终端输出短标记 LABRELAY_NATIVE_OK（Windows PowerShell 用 Write-Output 'LABRELAY_NATIVE_OK'）。禁止任何文件改动、外部操作或询问个人信息。用 {prefix}ask_user 询问“是否收到联调消息？”，给出“已收到”和“结束测试”两个选项。等待窗口的答复，收到后用 {prefix}show_report 报告终端是否成功和答复已收到，再用 {prefix}update_step 标记第 1 步 done，调用 {prefix}complete_task，最后简短结束。命令未获准或失败时如实说明。不要模拟工具调用。"))

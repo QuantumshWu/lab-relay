@@ -232,8 +232,9 @@ impl Layers{
     }
 }
 
-// Pull only the compiled, public digest. A clean configuration prevents a
-// stale private GHCR credential in the user's Docker profile from breaking it.
+// Pull the versioned public tag once. The pinned digest/config and runtime
+// labels are checked before use. Pulling repo@digest and then tagging it
+// produces a second <none> entry on Docker Desktop's containerd store.
 fn fetch_public<F:FnMut(&str)->Res<()>>(exe:&Path,reference:&str,mut tick:F)->Res<()>{
     use std::io::{BufRead,BufReader};
     let dir=workspace::child(&crate::data()?,&format!(".pull-{}-{}",std::process::id(),
@@ -292,12 +293,14 @@ fn prepare_image_with<F:FnMut(&str)->Res<()>>(exe:&Path,mut tick:F)->Res<&'stati
         }
         "已校验并导入统一离线镜像。"
     }else{
-        if !image_state(exe,&remote)?{fetch_public(exe,&remote,&mut tick)?;}
-        tick("正在校验 Hermes、飞书与 XeLaTeX 统一镜像…")?;
-        if !image_state(exe,&remote)?{return Err("未找到刚下载的镜像摘要。".into())}
-        if !image_state(exe,image::TAG)?&&!hidden(cli(exe).args(["tag",&remote,image::TAG]),60)?.success(){
-            return Err("Docker 无法标记已校验的镜像。".into())
+        if image_state(exe,&remote)?{
+            if !hidden(cli(exe).args(["tag",&remote,image::TAG]),60)?.success(){
+                return Err("Docker 无法标记已校验的镜像。".into())
+            }
+        }else{
+            fetch_public(exe,image::TAG,&mut tick)?;
         }
+        tick("正在校验 Hermes、飞书与 XeLaTeX 统一镜像…")?;
         "统一镜像已就绪，已包含中文排版环境。"
     };
     if !image_state(exe,image::TAG)? {return Err("镜像没有出现在当前 Docker 引擎中。".into())}
@@ -525,8 +528,19 @@ pub fn directory_request(id:&str,request:&Value)->Res<Value>{
     directory_read(id,false,term)
 }
 
-fn directory_read(id:&str,tenant_only:bool,term:&str)->Res<Value>{
-    workspace::verify_runtime(id)?;
+pub fn refresh_bot_name(id:&str)->Res<Value>{
+    let dir=workspace::path_for(id)?;
+    workspace::audience_portal(id,"appOwner")?;
+    let mut cmd=lookup_command(id)?;
+    let r=hidden(cmd.arg("--name"),15)?;
+    if !r.success()||r.truncated{return Err("飞书名称暂时无法刷新，保留上次名称。".into())}
+    let data:Value=serde_json::from_str(&r.out).map_err(|_|"飞书名称无效。")?;
+    let name=workspace::display_name(&data["name"]).ok_or("未获得飞书名称。")?;
+    let result=json!({"name":name});
+    workspace::replace(&dir,&workspace::child(&dir,"state/.labtwin-name.json")?,result.to_string().as_bytes())?;
+    Ok(result)
+}
+fn lookup_command(id:&str)->Res<Command>{
     let target=Target{exe:executable().ok_or(NOT_INSTALLED)?,root:workspace::path_for(id)?,project:format!("labrelay-{id}")};
     let mut cmd=cli(&target.exe);
     if let Some(c)=target.current()?.filter(|c|c.state=="running"){
@@ -543,6 +557,11 @@ fn directory_read(id:&str,tenant_only:bool,term:&str)->Res<Value>{
             "--entrypoint","/opt/hermes/.venv/bin/python",image::TAG]);
     }
     cmd.args(["-I","-B","-c",include_str!("roster.py")]);
+    Ok(cmd)
+}
+fn directory_read(id:&str,tenant_only:bool,term:&str)->Res<Value>{
+    workspace::verify_runtime(id)?;
+    let mut cmd=lookup_command(id)?;
     if tenant_only{cmd.arg("--tenant");}
     // A person's name belongs in a short-lived pipe, not in the process
     // command line, Docker configuration, logs or a deployment checkpoint.
@@ -614,7 +633,7 @@ mod removal {
     struct Plan {
         // Stable service order stops the gateway before the worker.
         containers:Vec<(String,String)>,
-        anonymous:Vec<String>,
+        anonymous:BTreeMap<String,String>,
         networks:BTreeMap<String,String>,
         volumes:BTreeMap<String,String>,
     }
@@ -671,6 +690,23 @@ mod removal {
         }
         Ok((fingerprint(&json!([t.root,id,v[0],v[1],v[2],v[3]])),verified_path(&v[3],&t.root)?))
     }
+    fn anonymous_stamp(t:&Target,name:&str)->Res<String>{
+        if !full_id(name){return Err(FOREIGN.into())}
+        let meta=metadata(t,"volume",name,"[{{json .Name}},{{json .CreatedAt}},{{json .Driver}},{{json .Labels}},{{json .Options}}]")?;
+        if meta[0]!=name||meta[1].as_str().is_none_or(str::is_empty)||meta[2]!="local"||
+            meta[3]["com.docker.volume.anonymous"]!=""||!meta[4].is_null(){return Err(FOREIGN.into())}
+        Ok(fingerprint(&json!([t.root,meta])))
+    }
+    fn anonymous_exists(t:&Target,name:&str)->Res<bool>{
+        if !full_id(name){return Err(FOREIGN.into())}
+        Ok(inspection(t,&["volume","ls","--quiet","--filter",&format!("name={name}")])?.lines().any(|v|v==name))
+    }
+    fn detached(t:&Target,name:&str,stamp:&str)->Res<()>{
+        if anonymous_stamp(t,name)?!=stamp{return Err(CHANGED.into())}
+        let users=inspection(t,&["ps","--all","--quiet","--no-trunc","--filter",&format!("volume={name}")])?;
+        if !users.trim().is_empty(){return Err(SHARED.into())}
+        Ok(())
+    }
     fn previous(root:&Path)->Res<Value>{
         let file=workspace::child(root,RECEIPT)?;
         if !file.try_exists().map_err(|_|FOREIGN)?{return Ok(json!({}))}
@@ -698,11 +734,10 @@ mod removal {
                     Some("/run/lab-work")=>"work-link",
                     Some("/opt/data") if role=="work"&&m["Type"]=="volume"=>{
                         let name=m["Name"].as_str().filter(|s|full_id(s)).ok_or(FOREIGN)?;
-                        let meta=metadata(t,"volume",name,"[{{json .Driver}},{{json .Labels}},{{json .Options}}]")?;
-                        if meta[0]!="local"||meta[1]["com.docker.volume.anonymous"]!=""||!meta[2].is_null(){return Err(FOREIGN.into())}
+                        let stamp=anonymous_stamp(t,name)?;
                         let users=inspection(t,&["ps","--all","--quiet","--no-trunc","--filter",&format!("volume={name}")])?;
                         if users.trim()!=c.id{return Err(SHARED.into())}
-                        plan.anonymous.push(name.to_owned());
+                        plan.anonymous.insert(name.to_owned(),stamp);
                         continue
                     }
                     _ if m["Type"]=="volume"=>return Err(FOREIGN.into()),
@@ -716,6 +751,16 @@ mod removal {
             plan.containers.push((c.id,c.state));
         }
         let receipt=previous(&t.root)?;
+        // A removed worker no longer has mounts to inspect. Only recover exact
+        // anonymous volumes verified and recorded before the worker was removed.
+        if let Some(old)=receipt["anonymous"].as_object(){
+            for (name,stamp) in old{
+                if plan.anonymous.contains_key(name)||!anonymous_exists(t,name)?{continue}
+                let stamp=stamp.as_str().ok_or(FOREIGN)?;
+                detached(t,name,stamp)?;
+                plan.anonymous.insert(name.clone(),stamp.to_owned());
+            }
+        }
         let filter=format!("label=com.docker.compose.project={}",t.project);
         let vols=inspection(t,&["volume","ls","--filter",&filter,"--format","{{.Name}}"])?;
         for name in vols.lines().filter(|v|!v.is_empty()){
@@ -794,9 +839,9 @@ mod removal {
         if plan==Plan::default(){return Ok(())}
         // Leave a scoped receipt with the profile until local deletion succeeds.
         // A failed retry can identify orphaned resources without trusting names.
-        if !plan.volumes.is_empty()||!plan.networks.is_empty(){
+        if !plan.volumes.is_empty()||!plan.networks.is_empty()||!plan.anonymous.is_empty(){
             let file=workspace::child(&t.root,RECEIPT)?;
-            let receipt=json!({"volumes":plan.volumes,"networks":plan.networks});
+            let receipt=json!({"volumes":plan.volumes,"networks":plan.networks,"anonymous":plan.anonymous});
             workspace::replace(&t.root,&file,receipt.to_string().as_bytes())?;
         }
         for (id,state) in &plan.containers{
@@ -812,9 +857,19 @@ mod removal {
             }
         }
         plan.containers.clear();
-        for name in plan.anonymous.drain(..){
-            let left=inspection(t,&["volume","ls","--quiet","--filter",&format!("name={name}")])?;
-            if left.lines().any(|v|v==name){return Err("工作容器匿名卷仍在使用，请核对 Docker 卷。".into())}
+        for (name,stamp) in std::mem::take(&mut plan.anonymous){
+            if !anonymous_exists(t,&name)?{continue}
+            // Docker may retain the image-declared /opt/data volume after
+            // rm -v. Existence is not evidence of an active mount.
+            if let Err(e)=detached(t,&name,&stamp){
+                if !anonymous_exists(t,&name)?{continue}
+                return Err(e)
+            }
+            let _=hidden(cli(&t.exe).args(["volume","rm",&name]),45)?;
+            if anonymous_exists(t,&name)?{
+                detached(t,&name,&stamp)?;
+                return Err("Docker 未能移除已卸载的工作卷。已保存清理进度，可重新点击删除。".into())
+            }
         }
         if collect(t)?!=plan{return Err(CHANGED.into())}
         for id in plan.networks.keys(){

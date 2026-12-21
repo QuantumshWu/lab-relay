@@ -88,7 +88,8 @@ def build(tmp, pilot=False, study_all=False, review_size=0, team=False):
     # contact identity selection and the deployment save path under test.
     picker=(src/"roster.py").read_text(encoding="utf8")
     picker=picker[:picker.index("def fetch(")]+"""
-def fetch(tenant_only=False,query=""):
+def fetch(tenant_only=False,query="",bot_name=False):
+    if bot_name:return {"name":"Local QA bot"}
     def get(path,**kw):
         if path=="tenant/v2/tenant/query":return {"tenant":{"tenant_key":"tenant_fixture","name":"Fixture Lab"}}
         if path=="im/v1/chats":return {"items":[{"chat_id":"oc_qa_test","name":"测试课题组"}]}
@@ -187,7 +188,7 @@ fn open_portal(url:&str)->bool{
     text = path.read_text(encoding="utf8")
     # Fix the otherwise random ID and seed the same synthetic notes as before.
     testid="pilot-"+tmp.name[-12:] if pilot else "journey-film"
-    seed={"name":"林同学的实验助手","id":testid,
+    seed={"name":"" if pilot=="quick" and team else "林同学的实验助手","id":testid,
           "notes":"Sample R81 measured 37 ohm." if pilot else ""}
     text=text[:text.index("fn draft()->Value")]+"fn draft()->Value{json!("+json.dumps(seed,ensure_ascii=False)+")}\n"+text[text.index("fn run(op:"):]
     needle = ".with_ipc_handler(move|msg|{"

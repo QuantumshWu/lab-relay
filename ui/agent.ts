@@ -118,14 +118,13 @@ export class AgentPanel{
       void this.selectMemory().catch(fail);return
     }
     const samples:Record<string,string>={
-      deploy:"请部署飞书机器人。\n机器人名称：\n自动准备运行环境，沿用我选定的模型与资料。",
+      deploy:"请部署飞书机器人。\n名称沿用飞书，扫码时填写一次。\n自动准备运行环境，沿用我选定的模型与资料。",
       check:"请检查这个机器人的飞书连接、权限、公共镜像和模型。说明缺什么，并帮我处理。"
     }
     this.templates.setCurrent(key)
     this.reply.value=samples[key]!
     this.reply.rows=key==="deploy"?3:2
     this.reply.focus()
-    if(key==="deploy"){const pos=this.reply.value.indexOf("名称：")+3;this.reply.setSelectionRange(pos,pos)}
     this.enabled()
   }
   private async copyScopes(){
@@ -209,7 +208,7 @@ export class AgentPanel{
   }
   private async refresh(){
     const epoch=++this.generation
-    this.bots=await api<Instance[]>("list")
+    this.bots=(await api<Instance[]>("list")).map(b=>b.feishuName?{...b,name:b.feishuName}:b)
     if(this.selected&&!this.current()){this.selected="";await this.freshDraft()}
     const p=this.current()
     await this.robot.load(this.selected,this.agents)
@@ -233,7 +232,7 @@ export class AgentPanel{
       if(!this.active)this.idle()
     }).catch(e=>{if(epoch===this.generation){this.counter.textContent="扫描失败，点此重试";this.memory.disabled=false;fail(e)}})
     if(!this.history.childElementCount){
-      const message=this.resume?"上次部署未完成，可以直接续办。":p?.appReady?"可以直接告诉我想修改什么。" :"可以先选资料或讨论配置，点「部署」才会创建机器人。"
+      const message=this.resume?"上次部署未完成，可以直接续办。":p?.appReady?"可以直接告诉我想修改什么。" :"可以先选资料，点「部署」后在飞书取名。"
       const intro=words(message);intro.classList.add("welcome")
       this.history.append(intro)
     }
@@ -276,8 +275,8 @@ export class AgentPanel{
           this.history.replaceChildren();this.live.replaceChildren();this.content.replaceChildren()
           await this.freshDraft()
         }
-        await this.refresh()
       })
+      await this.refresh()
     }finally{this.busy=false;this.enabled()}
   }
   private enabled(){
@@ -433,20 +432,6 @@ export class AgentPanel{
     }
     await this.start(false)
   }
-  private async deploymentDraft(){
-    const draft=this.formDraft()
-    if(draft.name)return draft
-    const d=new Dialog("部署新机器人")
-    const name=input(draft.name,"机器人名称",80)
-    d.content.append(labelled("机器人名称",name),note("已选 "+(this.review?.size??0)+" 项，开始部署时生效。"))
-    d.addAction("取消","no")
-    const yes=d.addAction("开始部署","yes","primary")
-    const validate=()=>yes.disabled=!name.value.trim()
-    name.oninput=validate;validate()
-    if(await d.open()!=="yes")return
-    this.draft={...draft,name:name.value.trim()}
-    return this.draft
-  }
   private async start(quick:boolean,test=false){
     if(this.active||this.busy)return
     if(!quick&&!this.available(this.operator)){await this.settings("operator");return}
@@ -457,8 +442,7 @@ export class AgentPanel{
     const instructions=history&&request?"历史对话（仅供参考）\n"+history+"\n本轮要求\n"+request:request
     const current=this.current()
     const planning=!current&&!quick&&!test
-    const draft=!current&&quick?await this.deploymentDraft():undefined
-    if(quick&&!current&&!draft)return
+    const draft=!current&&quick?this.formDraft():undefined
     const pending=quick?this.selections.get(this.selected||this.draft.id):undefined
     const replaceRuntime=quick&&current?.runtimeCurrent===false
     if(replaceRuntime&&!await ask("应用新版 · "+current!.name,"镜像准备好后会重启这台机器人，问答会短暂中断。保留知识、配置、工作文件、已安装的包和 Hermes 修改。源码冲突时保留本地稿，先用公共版本。","更新并启动"))return
@@ -472,7 +456,7 @@ export class AgentPanel{
       if(planning)this.draft=this.formDraft()
       if(request){this.turns.push("你："+request);this.reply.value=""}
       if(draft){this.draft=draft;this.reply.value=""}
-      this.message("你",request||(test?"测试配置助手连接":draft?"部署 "+draft.name+" · 已选 "+(pending?.size??0)+" 项":this.deploy.textContent||"部署"))
+      this.message("你",request||(test?"测试配置助手连接":draft?"部署飞书机器人 · 已选 "+(pending?.size??0)+" 项":this.deploy.textContent||"部署"))
       this.apply(j)
     })
     this.poll()

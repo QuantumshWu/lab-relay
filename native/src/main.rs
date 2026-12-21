@@ -50,6 +50,7 @@ fn run(op:&str,a:&Value)->Result<Value,String>{
       "draft"=>workspace::allocate_draft(a),
       "localRobots"|"robotRemovalPreview"|"removeLocalRobot"|"localImages"|"removeLocalImage"=>cleanup::handle(op,a),
       "audienceGet"|"audienceSave"|"audienceDirectory"=>workspace::audience(op,a),
+      "refreshBotName"=>docker::refresh_bot_name(id),
       "instrumentFolder"=>{
           workspace::verify_runtime(id)?;
           let dir=workspace::child(&workspace::path_for(id)?,"instruments")?;
@@ -161,7 +162,7 @@ fn boot()->Result<(),String>{
           break;
         }
         if smoke && !matches!(req["op"].as_str(),Some("manual"|"create"|"list"|"skills"|"publish"|"rollback"|"skill"|"backup"|"restore"|"access")){continue}
-        if req["op"]=="chatCatalog"{
+        if matches!(req["op"].as_str(),Some("chatCatalog"|"refreshBotName")){
           // ZIP indexing can take time. Keep window messages responsive.
           let dest=proxy.clone();
           std::thread::spawn(move||{let _=dest.send_event(Signal::Reply(reply(&req)));});

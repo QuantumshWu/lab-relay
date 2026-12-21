@@ -50,10 +50,10 @@ class Endpoint(http.server.BaseHTTPRequestHandler):
                 self.server.office+=1
             elif "R81 procedure card" in prompt and "HERMES_VERIFIED_VALUE" not in prompt:
                 self.server.identity=("Tester" in prompt and "ou_permitted_fixture" in prompt)
-                response={"action":"reference","value":"v1-1"}
+                response={"action":"reference","value":getattr(self.server,"revision","v1")+"-1"}
                 self.server.references+=1
             elif "R81 procedure card" in prompt and "APPROVED_SKILL_QA" not in prompt:
-                response={"action":"reference","value":"v1-2"}
+                response={"action":"reference","value":getattr(self.server,"revision","v1")+"-2"}
                 self.server.references+=1
             elif "10027" in prompt:
                 response={"action":"answer","value":"37 ohm, 10027"}

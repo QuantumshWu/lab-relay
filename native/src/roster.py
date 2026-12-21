@@ -141,7 +141,7 @@ def roster(get,owners,tenant_only=False,query=""):
         except Exception as e:issue(action.__name__,e)
     return data
 
-def fetch(tenant_only=False,query=""):
+def fetch(tenant_only=False,query="",bot_name=False):
     cfg=dotenv_values("/opt/data/.env",interpolate=False)
     base={"feishu":"https://open.feishu.cn","lark":"https://open.larksuite.com"}[cfg.get("FEISHU_DOMAIN","feishu")]+"/open-apis/"
     started=time.monotonic()
@@ -152,6 +152,13 @@ def fetch(tenant_only=False,query=""):
             allowed_methods=frozenset(["GET","POST"]),status_forcelist=(502,503,504),respect_retry_after_header=False)))
         token=s.post(base+"auth/v3/tenant_access_token/internal",json={"app_id":cfg["FEISHU_APP_ID"],
             "app_secret":cfg["FEISHU_APP_SECRET"]},timeout=(4,8),allow_redirects=False).json()["tenant_access_token"]
+        if bot_name:
+            resp=s.get(base+"bot/v3/info",headers={"Authorization":"Bearer "+token},timeout=(3,5),allow_redirects=False)
+            result=resp.json()
+            bot=result.get("bot") or {}
+            name=bot.get("app_name") or bot.get("bot_name") or bot.get("name")
+            if result.get("code")!=0 or not isinstance(name,str) or not name.strip():raise ValueError("bot name")
+            return {"name":name.strip()}
         def get(path,**params):
             if time.monotonic()-started>38:raise TimeoutError()
             r=s.get(base+path,params=params,
@@ -167,5 +174,5 @@ if __name__=="__main__":
         if "--search" in sys.argv:
             query=sys.stdin.buffer.read(512).decode("utf8").strip()
             if not query:raise ValueError()
-        print(json.dumps(fetch("--tenant" in sys.argv,query),ensure_ascii=False))
+        print(json.dumps(fetch("--tenant" in sys.argv,query,"--name" in sys.argv),ensure_ascii=False))
     except Exception:sys.exit(1)

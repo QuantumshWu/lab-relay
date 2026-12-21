@@ -3,7 +3,7 @@ import {action,ask,note,row,space,words,wrap} from "./view.js"
 import {Dialog,Segmented,ruledList} from "./zlc/fluent/index.js"
 import {manageAudience} from "./audience.js"
 
-type Robot={id:string;name:string;version:number;hasBackups:boolean;bound?:boolean}
+type Robot={id:string;name:string;feishuName?:string;version:number;hasBackups:boolean;bound?:boolean}
 type Preview=Robot&{ticket:string;containers:number;running:boolean;volumes:number;networks:number;offline:boolean}
 type LocalImage={tag:string;id:string;bytes:number;usedBy:string[]}
 
@@ -26,7 +26,7 @@ export async function manageLocal(selected:string,onRemoved:(id:string)=>Promise
   },"管理对象")
   tabs.setChoices([["robots","机器人"],["images","镜像"]])
   tabs.setCurrent(tab)
-  const refresh=action("刷新",()=>load(),"quiet")
+  const refresh=action("刷新",()=>load("",true),"quiet","重新读取飞书名称和本机状态")
   const portals=row(
     action("机构全部应用 ↗",()=>api("link",{target:"adminApps"}),"quiet","在飞书管理后台选择任意应用"),
     action("我的飞书应用 ↗",()=>api("link",{target:"feishu"}),"quiet","打开飞书开发者后台")
@@ -51,18 +51,19 @@ export async function manageLocal(selected:string,onRemoved:(id:string)=>Promise
     finally{busy(false)}
   }
   function robotRow(item:Robot){
+    const name=item.feishuName||item.name
     const members=action("成员与沙盒",()=>change(async()=>{
       feedback.textContent="正在读取成员名单…"
-      const saved=await manageAudience(item)
-      return saved?"已保存「"+item.name+"」的成员权限。":""
+      const saved=await manageAudience({...item,name})
+      return saved?"已保存「"+name+"」的成员权限。":""
     }))
-    members.setAttribute("aria-label","管理成员 "+item.name)
+    members.setAttribute("aria-label","管理成员 "+name)
     const remove=action("删除本地实例",()=>change(async()=>{
       feedback.textContent="正在核对这台机器人的资源…"
       const plan=await api<Preview>("robotRemovalPreview",{id:item.id})
-      if(plan.id!==item.id||plan.name!==item.name||plan.version!==item.version)throw Error("配置已变化，请先刷新。")
+      if(plan.id!==item.id||plan.name!==item.name||plan.feishuName!==item.feishuName||plan.version!==item.version)throw Error("配置已变化，请先刷新。")
       const parts=[
-        plan.name+"（"+plan.id+"）",
+        name+"（"+plan.id+"）",
         "将永久删除本机配置、飞书凭据、会话、实验程序、本机任务文件、实例内知识历史"+(plan.hasBackups?"和实例内备份":"")+"。",
         ...(plan.containers||plan.volumes||plan.networks?[
           (plan.running?"将先停止服务。":"")+"同时移除 "+plan.containers+" 个容器、"+plan.volumes+" 个数据卷和 "+plan.networks+" 个专用网络。工作文件、已安装的包和 Hermes 修改会一并删除。"
@@ -70,24 +71,25 @@ export async function manageLocal(selected:string,onRemoved:(id:string)=>Promise
         "保留 Knowledge 目录、原始资料、公共镜像和飞书云端应用。"
       ]
       if(!await ask("删除本机机器人？",parts.join("\n\n"),"确认删除",true))return ""
-      feedback.textContent="正在删除 "+plan.name+"…"
+      feedback.textContent="正在删除 "+name+"…"
       await api("removeLocalRobot",{id:item.id,ticket:plan.ticket,confirmed:true})
       names.delete(item.id)
       await onRemoved(item.id)
-      return "已删除本机机器人「"+item.name+"」。"
+      return "已删除本机机器人「"+name+"」。"
     }),"destructive")
-    remove.setAttribute("aria-label","删除机器人 "+item.name+" "+item.id)
-    const title=words(item.name+(item.id===selected?" · 当前":""),"metric")
+    remove.setAttribute("aria-label","删除机器人 "+name+" "+item.id)
+    const title=words(name+(item.id===selected?" · 当前":""),"metric")
     title.title=item.id
-    const identity=wrap("row-txt",title,note(item.id))
+    const legacy=item.feishuName&&item.name!==name&&!item.name.startsWith("待绑定飞书 · ")?item.name:""
+    const identity=wrap("row-txt",title,note(legacy?"本地原名 "+legacy+" · "+item.id:item.id))
     const entry=wrap("list-row",row(identity,space(),members,remove))
     if(item.bound){
-      const link=(name:string,target:string,hint:string)=>{
-        const button=action(name+" ↗",async()=>{
+      const link=(label:string,target:string,hint:string)=>{
+        const button=action(label+" ↗",async()=>{
           try{await api("link",{id:item.id,target});feedback.textContent=""}
           catch(e){feedback.textContent=e instanceof Error?e.message:String(e)}
         },"quiet",hint)
-        button.setAttribute("aria-label",name+" "+item.name)
+        button.setAttribute("aria-label",label+" "+name)
         return button
       }
       entry.append(row(link("管理员 · 范围与启停","audienceAdmin","管理此应用的可用人员范围和启停状态"),
@@ -115,7 +117,7 @@ export async function manageLocal(selected:string,onRemoved:(id:string)=>Promise
     const status=used.length?"正在使用 · "+used.join("、"):"未占用"
     return wrap("list-row",row(wrap("row-txt",label,note([bytes(item.bytes),status].filter(Boolean).join(" · "))),space(),remove))
   }
-  async function load(done=""){
+  async function load(done="",sync=false){
     const rev=++generation
     list.replaceChildren()
     feedback.textContent=done||"正在读取…"
@@ -125,8 +127,18 @@ export async function manageLocal(selected:string,onRemoved:(id:string)=>Promise
       if(tab==="robots"){
         const bots=await api<Robot[]>("localRobots")
         if(rev!==generation)return
+        if(sync){
+          feedback.textContent="正在从飞书更新名称…"
+          let failed=0
+          await Promise.all(bots.filter(b=>b.bound).map(async b=>{
+            try{b.feishuName=(await api<{name:string}>("refreshBotName",{id:b.id})).name}
+            catch{failed++}
+          }))
+          if(rev!==generation)return
+          if(failed)done=failed+" 个应用暂时无法刷新，沿用上次名称。"
+        }
         names.clear()
-        for(const bot of bots)names.set(bot.id,bot.name)
+        for(const bot of bots)names.set(bot.id,bot.feishuName||bot.name)
         bots.sort((a,b)=>Number(b.id===selected)-Number(a.id===selected))
         list.replaceChildren(...bots.map(robotRow))
       }else{

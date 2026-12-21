@@ -45,7 +45,7 @@ fn identity(dir:&Path,id:&str)->Res<(Value,String)>{
         let p=workspace::child(dir,file)?;
         if p.try_exists().map_err(|_|IO)?{digest.update(Sha256::digest(read_small(&p,1024*1024)?));}
     }
-    Ok((json!({"name":name,"id":id,"version":ver,
+    Ok((json!({"name":name,"id":id,"version":ver,"feishuName":workspace::bot_name(dir),
         "hasBackups":workspace::child(dir,"backups")?.is_dir()}),format!("{:x}",digest.finalize())))
 }
 

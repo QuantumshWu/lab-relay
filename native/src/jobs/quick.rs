@@ -234,6 +234,16 @@ pub(super) fn run(job:&Session)->Res<()>{
     progress(job,4,"running","正在核对整批飞书权限…")?;
     permissions::ensure(job,&id)?;
     progress(job,4,"done","全部标配应用权限已生效。")?;
+    // The QR flow owns the name. Resolve it before the first gateway
+    // starts so its profile, welcome prompt and picker all agree.
+    if field(c,"name").starts_with("待绑定飞书 · ")&&let Ok(bot)=docker::refresh_bot_name(&id){
+        let ver=job.lock().knowledge_version;
+        if bot["name"].as_str().is_some_and(|s|s.encode_utf16().count()<=80){
+            let row=workspace::handle("profile",&json!({"id":id,"version":ver,"name":bot["name"]}))?;
+            job.lock().knowledge_version=row["version"].as_u64();
+        }
+        job.lock().ui["feishuName"]=bot["name"].clone();
+    }
     let mut access=workspace::deployment_audience("audienceGet",&json!({"id":id}))?;
     let empty=info["userCount"].as_u64().unwrap_or(0)==0;
     let fresh=access["configured"]!=true&&!replace&&(c["new"]==true||
@@ -264,7 +274,7 @@ pub(super) fn run(job:&Session)->Res<()>{
             return Err("网关或工作容器已退出，请检查运行维护中的诊断。".into())
         }
         if checked["feishu"]=="connected" && checked["modelOnline"]==true{
-            job.lock().ui["feishuName"]=checked["feishuName"].clone();
+            if checked["feishuName"].is_string(){job.lock().ui["feishuName"]=checked["feishuName"].clone();}
             break
         }
         let elapsed=start.elapsed().as_secs();

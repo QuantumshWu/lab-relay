@@ -721,12 +721,31 @@ fn access(dir:&Path,args:&Value) -> Res<()> {
     replace(dir,&file,after.as_bytes())
 }
 
+pub(crate) fn display_name(v:&Value)->Option<String>{
+    let name=v.as_str()?.trim();
+    (!name.is_empty()&&name.chars().count()<=100&&!name.chars().any(char::is_control)&&!looks_private(name))
+        .then(||name.to_owned())
+}
+// A name is presentation metadata, never an identifier or a permission.
+pub(crate) fn bot_name(dir:&Path)->Option<String>{
+    let mut candidates=vec![];
+    for file in ["state/.labrelay-link.json","state/.labtwin-name.json"]{
+        let Ok(p)=child(dir,file)else{continue};
+        let Ok(m)=fs::metadata(&p)else{continue};
+        if !m.is_file()||m.len()>4096{continue}
+        let Some(data)=fs::read(&p).ok().and_then(|b|serde_json::from_slice::<Value>(&b).ok())else{continue};
+        if let Some(name)=display_name(&data["name"]){candidates.push((m.modified().ok(),name))}
+    }
+    candidates.into_iter().max_by_key(|r|r.0).map(|r|r.1)
+}
+
 fn summary(dir:&Path,mut p:Value) -> Value {
     let settings = child(dir,SECRET).and_then(|p|read(&p)).and_then(|raw|parse_settings(&raw));
     let (ready,users) = settings.as_ref().cloned().unwrap_or_default();
     p["canRollback"] = json!(p["previous"].as_u64().unwrap_or(0)>0);
     p["users"] = json!(users);
     p["appReady"] = json!(ready);
+    if ready{p["feishuName"]=json!(bot_name(dir));}
     p["selectedClient"] = child(dir,"assistant.json").and_then(|f|read(&f)).ok()
         .and_then(|raw|serde_json::from_str::<Value>(&raw).ok())
         .filter(|v|matches!(v["kind"].as_str(),Some("codex"|"claude"))).map(|v|v["kind"].clone()).unwrap_or(Value::Null);

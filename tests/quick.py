@@ -109,8 +109,12 @@ def test(method,review=None):
                 assert len(review.topics)<=len(catalog)<=2*len(review.topics)
             else:
                 assert len(catalog)==2 and "DO_NOT_IMPORT_ME" not in (root/"history/v00000001.json").read_text(encoding="utf8")
-                assert "APPROVED_SKILL_QA" in (root/"state/labrelay"/catalog["v1-2"]).read_text()
-                assert "HERMES_VERIFIED_VALUE" in (root/"state/labrelay"/catalog["v1-1"]).read_text()
+                server.revision="v2" if method=="qr" else "v1"
+                if method=="qr":
+                    assert json.loads((root/"history/v00000002.json").read_text(encoding="utf8"))["name"]=="Local QA bot"
+                    print("PASS: automatic Feishu name, no local name prompt",flush=True)
+                assert "APPROVED_SKILL_QA" in (root/"state/labrelay"/catalog[server.revision+"-2"]).read_text()
+                assert "HERMES_VERIFIED_VALUE" in (root/"state/labrelay"/catalog[server.revision+"-1"]).read_text()
                 assert "HERMES_VERIFIED_VALUE" not in task
             assert (root/"assistant.json").is_file() and (root/"model.ready").is_file()
             kind=json.loads((root/"assistant.json").read_text(encoding="utf8"))["kind"]

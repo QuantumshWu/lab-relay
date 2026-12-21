@@ -514,8 +514,9 @@ fn task_config(a:&Value)->Res<Value>{
     if !new && existing.is_none(){return Err("请先选择已有实例。".into())}
     cfg["id"]=json!(id);cfg["new"]=json!(new);cfg["prepare"]=json!(a["prepare"]==true);
     for (k,max) in [("name",80),("instructions",4096),("notes",65536),("source",65536)]{
-        let t=field(a,k);
-        if (new&&k=="name"&&t.is_empty())||t.encode_utf16().count()>max{
+        let mut t=field(a,k);
+        if new&&k=="name"&&t.is_empty(){t=format!("待绑定飞书 · {id}")}
+        if t.encode_utf16().count()>max{
             return Err("请核对机器人名称和材料长度。".into())
         }
         if workspace::looks_private(&t){return Err("字段可能含凭据。请先移除密钥或令牌。".into())}
