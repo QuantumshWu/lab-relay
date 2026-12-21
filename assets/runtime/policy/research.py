@@ -34,16 +34,18 @@ staged file names. Aim for fewer than 1200 Chinese characters. Do not paste full
 of sampled points into the handoff. The parent agent typesets the report from your verified results.
 If the task is underspecified, identify missing inputs; do not claim experimental verification."""
 
-def post(path,data,timeout):
+def post(path,data,timeout,token=None):
+    headers={"Content-Type":"application/json"}
+    if token:headers["X-LabTwin-Turn"]=token
     req=urllib.request.Request("http://127.0.0.1:18761/v1/"+path,
-        data=json.dumps(data,ensure_ascii=False).encode(),headers={"Content-Type":"application/json"})
+        data=json.dumps(data,ensure_ascii=False).encode(),headers=headers)
     with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req,timeout=timeout) as res:
         return json.loads(res.read(4_200_000))
 
 def current():
     ctx=office.identity()
     turn=delivery.find(ctx)
-    if not office.authorized(ctx) or not turn or turn.finishing:
+    if not office.authorized(ctx) or not turn or turn.finishing or turn.cancelled:
         raise ValueError("This turn is not active")
     return ctx
 
@@ -90,11 +92,13 @@ def delegate(args,**kwargs):
         ticket="analysis-"+secrets.token_hex(6)
         messages=[{"role":"system","content":CHILD},{"role":"user","content":task}]
         runs=[]; staged=[]; start=time.monotonic()
+        parent=delivery.find(ctx)
         for i in range(9):
-            if time.monotonic()-start>1100 or not delivery.find(ctx):break
+            if time.monotonic()-start>1100 or not delivery.find(ctx) or parent.cancelled:break
             delivery.stage(ctx,f"{name} 正在{'核对计算结果' if runs else '设计计算方法'} · 第 {i+1} 轮")
             response=post("chat/completions",{"model":"labrelay-local","messages":messages,
-                "tools":[SHELL],"tool_choice":"auto","stream":False,"labtwin_research":True,"labtwin_coder":agent},875)
+                "tools":[SHELL],"tool_choice":"auto","stream":False,"labtwin_research":True,"labtwin_coder":agent},875,parent.token)
+            if parent.cancelled:break
             if response.get("labtwin_error"):
                 return encode({"agent":agent,"error":response["labtwin_error"],"exit_codes":runs,"staged":staged})
             msg=response["choices"][0]["message"]
@@ -144,7 +148,11 @@ def report(args,**kwargs):
         if not re.search(r"\\documentclass(?:\[[^]]+\])?\{[^{}]+\}",src) or r"\end{document}" not in src:
             return encode({"error":"请提供完整、自包含的 XeLaTeX 文稿。"})
         delivery.stage(ctx,"正在用 XeLaTeX 排版 PDF…")
+        original=delivery.find(ctx)
+        revision=original.revision
         data=post("compile",{"source":src},255)
+        if original.cancelled or original.revision!=revision:
+            return encode({"note":"排版期间要求已变化，未发送旧版。请检查最新要求。"})
         if not data.get("ok"):
             delivery.stage(ctx,"排版未通过，正在核对编译错误…")
             return encode({"error":data.get("error","排版失败")})

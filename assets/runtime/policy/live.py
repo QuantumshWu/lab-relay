@@ -1,0 +1,206 @@
+"""Feishu turn controls. Only the sender of an active turn can steer it.
+
+The model endpoint is on the same container's loopback interface. A random
+per-turn key links previews to the correct reply, independent of subject,
+session text, or the order in which concurrent model requests return.
+"""
+import asyncio
+import functools
+import logging
+import re
+import time
+from . import delivery,feishu_actions as office,research
+
+log=logging.getLogger(__name__)
+CANCEL=re.compile(r"^(?:请|先|帮我|麻烦)?(?:停止|结束|终止|取消|暂停|停下|别算了|不用算了|stop|cancel)(?:一下|吧|当前|这次|这个|本次|上一个|刚才的|这个任务|吧|了|的|任务|计算|运行|生成|执行|操作|重算|回复|\s)*[。.!！]*$",re.I)
+STATUS=re.compile(r"(?:进度|还要多久|还在(?:算|跑|做)|现在(?:在|正|到|做|算)|干什么呢|到哪了|还没好|卡住|怎么样了|跑完了吗|算完了吗|status\b|how long|still running)",re.I)
+INSTALL=re.compile(r"安装|装了|要装|在装|装好|在下[载]|install(?:ing|ed)?\b|pip\b",re.I)
+QUESTION=re.compile(r"[?？]|吗[！!。]?$|(?:是不是|是否|为什么|怎么回事|干嘛|什么情况|想问|我确认|能解释|啥意思|为啥|what |how |why |are you |did you )",re.I)
+EDIT=re.compile(r"^(?:补充|更正|纠正|改为|改成|追加|注意|还有|再加|这次|换成|别再|不要|不用|不需要|先别|别装|算错|请改|把.+改|改一下|instead\b|actually\b|use\b)|(?:参数|条件|单位|步长|初态|颜色|图例|时间).{0,12}(?:改成|改为|用|设为)|\d\s*(?:khz|mhz|hz|μs|us|ms|nm)\b",re.I)
+NEW=re.compile(r"^(?:另外(?:一个|帮|请)|另开|开个新|新任务|下一个任务|顺便帮|新问题|separate task|new task)",re.I)
+PRIVATE=re.compile(r"(?i)app[_ ]?secret|password\s*[:=]|authorization\s*:|bearer\s|(?:sk-|ghp_|github_pat_)\S{10,}|<(?:think|analysis|tool_call)>|(?:^|\s)MEDIA\s*[:：]|/workspace/|\\Users\\")
+PACKAGES=re.compile(r"(?i)(?:^|[\s/])(?:pip(?:3(?:\.\d+)?)?|uv\s+pip|conda|mamba|apt(?:-get)?)\s+(?:-[^\s]+\s+)*install(?:\s+([^\n;&|]+))?")
+BACKGROUND=set()
+
+
+def spawn(coro):
+    task=asyncio.create_task(coro)
+    BACKGROUND.add(task)
+    def complete(f):
+        BACKGROUND.discard(f)
+        if not f.cancelled() and f.exception():log.warning("Feishu foreground operation did not finish")
+    task.add_done_callback(complete)
+    return task
+
+
+def install_model_headers():
+    # The pinned Hermes conversation loop builds a fresh request on every
+    # model turn. Attach routing only on the loopback model request.
+    from agent import conversation_loop as loop
+    original=loop.build_api_request
+    if getattr(original,"_labtwin_stream",False):return
+    @functools.wraps(original)
+    def build(agent,**kwargs):
+        built=original(agent,**kwargs)
+        try:
+            if str(agent.base_url or "").rstrip("/")=="http://127.0.0.1:18761/v1":
+                ctx=office.identity()
+                turn=delivery.find(ctx)
+                if turn and not turn.finishing and isinstance(built.api_kwargs,dict):
+                    headers=dict(built.api_kwargs.get("extra_headers") or {})
+                    headers["X-LabTwin-Turn"]=turn.token
+                    built.api_kwargs["extra_headers"]=headers
+        except Exception:
+            log.debug("No Feishu delivery attached to this model call")
+        return built
+    build._labtwin_stream=True
+    loop.build_api_request=build
+
+
+def control(turn,op="status",**args):
+    return research.post("live",{"op":op,"token":turn.token,**args},4)
+
+
+def preview(text):
+    if not isinstance(text,str) or PRIVATE.search(text):return ""
+    # A draft is a plain string. Do not parse images or mention anybody.
+    return text.replace("<at ","＜at ").replace("@_all","＠_all")[:4500]
+
+
+def command_start(ctx,command):
+    turn=delivery.find(ctx)
+    if not turn:return
+    match=PACKAGES.search(str(command))
+    if match:
+        # Don't echo raw commands, arguments, repositories, credentials or URLs.
+        name=next((v for v in (match[1] or "").split() if re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_.-]{0,45}",v)),"")
+        turn.installing=True
+        turn.installation="安装命令正在执行"+(" · "+name if name else "")
+        turn.stage=turn.installation
+    else:turn.stage="正在工作容器中执行计算…"
+
+
+def command_end(ctx,result):
+    turn=delivery.find(ctx)
+    if not turn:return
+    if turn.installing:
+        turn.installing=False
+        outcome="已执行完成，等待核验" if result.get("status")==0 and not result.get("timed_out") else "未能确认成功"
+        turn.installation=turn.installation.replace("正在执行",outcome)
+        turn.stage=turn.installation
+    elif result.get("status")==0:turn.stage="计算命令已完成，正在核对结果…"
+    else:turn.stage="命令未正常完成，正在核对原因…"
+
+
+def active(adapter,event,session):
+    src=event.source
+    if getattr(src,"is_bot",False) or getattr(event,"internal",False):return
+    if getattr(event,"media_urls",None) or getattr(event,"media_types",None):return
+    raw=getattr(getattr(getattr(event,"raw_message",None),"event",None),"message",None)
+    if not raw or not getattr(event,"message_id",None) or raw.message_id!=event.message_id:return
+    if getattr(raw,"message_type","text") not in ("text","post"):return
+    if getattr(raw,"chat_type","")=="group" and not adapter._mentions_self(raw):return
+    uid,chat=getattr(src,"user_id",""),getattr(src,"chat_id","")
+    if not office.authorized({"user_id":uid,"chat_id":chat,"chat_type":getattr(src,"chat_type","")}):return
+    with delivery.GUARD:
+        options=[t for t in delivery.TURNS.values() if t.actor==uid and t.chat==chat and
+            t.adapter is adapter and t.session==session and not t.finishing and not t.result and not t.side]
+    return options[0] if len(options)==1 else None
+
+
+def intent(text):
+    if CANCEL.fullmatch(text):return "stop"
+    if STATUS.search(text) and not EDIT.search(text):return "status"
+    if QUESTION.search(text) and INSTALL.search(text) and not re.search(r"^(不要|别装|先别|不用装|禁止)",text):return "package"
+    if NEW.search(text):return "queue"
+    if EDIT.search(text):return "amend"
+    if QUESTION.search(text):return "ask"
+    if re.match(r"^(?:请|帮我|给我|麻烦)?(?:计算|查一下|新建|创建|运行|帮我写|启动|发给|删除|做一个)",text):return "queue"
+    return "amend"
+
+
+def snapshot(turn):
+    seconds=max(0,int(time.monotonic()-turn.started))
+    return (turn.stage or turn.task).rstrip("…。.")+"（已用时 "+str(seconds)+" 秒）"
+
+
+async def ask_side(adapter,event,parent,text):
+    turn=delivery.begin(event)
+    turn.side=True;turn.adapter=adapter;turn.task="正在回答追问，原任务继续运行…"
+    done=asyncio.get_running_loop().create_future()
+    pump=spawn(delivery.tick(adapter,turn,done,delay=1.2))
+    async def normal(answer):
+        return await adapter.send(turn.chat,answer,reply_to=turn.mid,metadata=turn.metadata or None)
+    try:
+        messages=[{"role":"system","content":"你是当前 Hermes 的前台助手。用户在原任务仍运行时追问。根据快照回答最新问题，事实不明时直说。仅解释，不执行或授权操作、改变任务，也不声称看到未返回的结果。回答简洁。"},
+                  {"role":"user","content":parent.question[:3500]},
+                  {"role":"assistant","content":snapshot(parent)+"。"+parent.installation},
+                  {"role":"user","content":text}]
+        try:
+            data=await asyncio.to_thread(research.post,"chat/completions",
+                {"model":"labrelay-local","messages":messages,"tool_choice":"none","tools":[],"stream":False},85,turn.token)
+            answer=data["choices"][0]["message"]["content"]
+            if not answer:raise ValueError()
+        except Exception:answer="追问暂时未能完成。原任务最近状态为"+snapshot(parent)+"。"
+        ctx={"chat_id":turn.chat,"user_id":turn.actor,"chat_type":event.source.chat_type}
+        if office.authorized(ctx):await delivery.deliver(adapter,turn,answer,normal)
+    finally:
+        done.set_result("SUCCESS")
+        await asyncio.gather(pump,return_exceptions=True)
+        await delivery.finish(adapter,event,"SUCCESS",expected=turn)
+
+
+async def follow(adapter,event,session):
+    text=(getattr(event,"text","") or "").strip()
+    if not text or len(text)>5000 or text.startswith(("!","/","！","确认 ","取消 ")):return False
+    turn=active(adapter,event,session)
+    if not turn:return False
+    mid=event.message_id
+    if mid in turn.followups:return True
+    kind=intent(text)
+    if kind=="queue":return False
+    if turn.cancelled and kind not in ("status","package"):return False
+    turn.followups.add(mid)
+    if kind=="ask":
+        spawn(ask_side(adapter,event,turn,text))
+        return True
+    if kind in ("stop","amend"):
+        try:
+            outcome=await asyncio.to_thread(control,turn,kind,mid=mid,text=text if kind=="amend" else "")
+        except Exception:
+            turn.followups.discard(mid)
+            return False
+        if outcome.get("late"):
+            turn.followups.discard(mid)
+            return False
+        turn.revision=outcome["rev"]
+        if kind=="stop":
+            turn.cancelled=True
+            turn.note="已取消后续步骤，正在收尾。已开始的操作可能仍在运行。"
+        else:
+            turn.question+="\n"+text
+            turn.note="已收到补充，下一次决策会使用新要求。"
+        if not turn.finishing:
+            await delivery.status(adapter,turn,turn.note)
+        return True
+    answer=snapshot(turn)+"。"
+    if kind=="package":
+        answer=(turn.installation or "目前没有检测到本轮执行安装命令。")+" "+answer+"这条追问不会触发安装。"
+    meta={"thread_id":event.source.thread_id} if getattr(event.source,"thread_id",None) else None
+    await adapter.send(turn.chat,answer,reply_to=mid,metadata=meta)
+    return True
+
+
+def install(cls):
+    if getattr(cls,"_labtwin_live",False):return
+    original=cls._handle_message_while_active
+    async def busy(self,event,session_key):
+        try:
+            if await follow(self,event,session_key):
+                event._gateway_accepted=True
+                return
+        except Exception:
+            log.warning("Could not deliver a busy-session update")
+        return await original(self,event,session_key)
+    cls._handle_message_while_active=busy
+    cls._labtwin_live=True

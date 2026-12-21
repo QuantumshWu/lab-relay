@@ -207,9 +207,14 @@ async def processing(adapter, hook, event, outcome=None):
             done.set_result("TIMEOUT")
     timer = asyncio.get_running_loop().call_later(7200, expire)
     done.add_done_callback(lambda _: timer.cancel())
-    delivery.begin(event)
+    turn=delivery.begin(event)
+    if __package__ and hasattr(adapter,"_event_session_key"):
+        from . import live
+        turn.adapter=adapter
+        turn.session=adapter._event_session_key(event)
+        live.install_model_headers()
     spawn(feedback(adapter, event, done))
-    spawn(progress(adapter, event, done))
+    spawn(progress(adapter, event, done,delay=2))
 
 
 def install_feedback():

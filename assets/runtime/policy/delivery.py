@@ -16,6 +16,8 @@ import logging
 from pathlib import PurePosixPath
 import re
 import threading
+import time
+import secrets
 from typing import Any
 
 log = logging.getLogger(__name__)
@@ -63,6 +65,16 @@ class Turn:
     person: str = ""
     channel: str = ""
     checks: str = ""
+    token: str = field(default_factory=lambda:secrets.token_hex(16))
+    started: float = field(default_factory=time.monotonic)
+    session: str = ""
+    followups: set[str] = field(default_factory=set)
+    note: str = ""
+    installation: str = ""
+    installing: bool = False
+    cancelled: bool = False
+    side: bool = False
+    revision: int = 0
 
 
 def summary(text):
@@ -337,16 +349,34 @@ async def tick(adapter,turn,done,delay=10,interval=900):
     loop=asyncio.get_running_loop()
     turn.loop,turn.adapter=loop,adapter
     start=loop.time()
-    heartbeat=start+delay
+    live_enabled=bool(__package__ and (turn.session or turn.side))
+    heartbeat=start+(min(delay,0.8) if live_enabled else delay)
     while not done.done() and not turn.finishing:
         await asyncio.wait([done],timeout=max(0,heartbeat-loop.time()))
         if done.done() or turn.finishing:return
         elapsed=loop.time()-start
         msg=turn.stage or turn.task
-        if elapsed>=60:msg+=f"（已用时 {int(elapsed//60)} 分钟）"
+        body=""
+        if live_enabled and not turn.cancelled:
+            from . import live
+            try:
+                update=await asyncio.to_thread(live.control,turn)
+                if update.get("rev")==turn.revision:
+                    body=live.preview(update.get("preview"))
+                    if turn.revision and update.get("accepted",0)>=turn.revision:
+                        turn.note="正在按最新补充处理。"
+            except Exception:pass
+            if done.done() or turn.finishing:return
+        if body:msg=body+"\n\n…"
+        elif live_enabled and elapsed>=12:msg+=f"（已用时 {int(elapsed//12)*12} 秒）"
+        elif elapsed>=60:msg+=f"（已用时 {int(elapsed//60)} 分钟）"
+        if turn.note:msg=turn.note+("\n\n"+msg if not turn.cancelled else "")
+        if live_enabled and elapsed<delay and not body and not turn.note and not turn.stage:
+            heartbeat=loop.time()+.8
+            continue
         await status(adapter,turn,msg)
         # Keep long tasks alive; never create a separate periodic message.
-        heartbeat=loop.time()+min(interval,4 if turn.card_id else interval)
+        heartbeat=loop.time()+min(interval,.9 if live_enabled else 4 if turn.card_id else interval)
 
 
 async def upload(adapter,item):
@@ -454,6 +484,9 @@ def visible_text(text,items):
 
 
 async def deliver(adapter,turn,content,normal):
+    if turn.cancelled:
+        turn.items.clear();turn.errors.clear()
+        content="本轮已停止，不再执行后续步骤。已完成的操作不会自动撤销。"
     if turn.card_id and not turn.disabled and any(x.name.lower().endswith(".pdf") for x in turn.items.values()):
         await status(adapter,turn,"正在上传 PDF 和附件…")
     with GUARD:turn.finishing=True
@@ -544,6 +577,10 @@ async def finish(adapter,event,outcome,expected=None):
         turn=TURNS.pop(key,None)
     if not turn:return
     turn.finishing=True
+    if __package__ and (turn.session or turn.side):
+        from . import live
+        try:await asyncio.to_thread(live.control,turn,"close")
+        except Exception:pass
     async with turn.lock:
         if turn.card_id and not turn.result:
             detail={"CANCELLED":"任务已取消。","FAILURE":"处理未完成，请重试。"}.get(outcome,"本轮处理已结束。")
@@ -572,7 +609,7 @@ def install(cls):
             return await send(self,chat_id,text,reply_to=reply_to,metadata=metadata)
         if not turn or turn.chat!=chat_id:return await normal(content)
         result=await deliver(self,turn,content,normal)
-        if __package__ and getattr(result,"success",False) and turn.question:
+        if __package__ and getattr(result,"success",False) and turn.question and not turn.cancelled:
             try:
                 from . import learning
                 learning.enqueue(turn.mid,turn.actor,turn.channel,turn.question,

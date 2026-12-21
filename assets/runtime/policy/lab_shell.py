@@ -30,7 +30,9 @@ def run(args, **kwargs):
     except Exception:
         return json.dumps({"error":"Missing authorized Feishu session."})
     staging=not kwargs.get("background") and delivery.find(ctx) is not None
-    if staging:delivery.stage(ctx,"正在执行计算并生成结果…")
+    if staging:
+        from . import live
+        if delivery.find(ctx).cancelled:return json.dumps({"error":"任务已停止。"})
     timeout = args.get("timeout") or 180
     seconds = min(3600, max(1, timeout)) if isinstance(timeout, int) else 180
     try:
@@ -41,8 +43,17 @@ def run(args, **kwargs):
             client.sendall((json.dumps(request,ensure_ascii=False)+"\n").encode("utf8"))
             with client.makefile("rb") as stream:
                 uid=json.loads(stream.readline(4096))["uid"]
+        if staging:
+            turn=delivery.find(ctx)
+            if not turn or turn.cancelled:return json.dumps({"error":"任务已停止。"})
+            revision=turn.revision
+            live.command_start(ctx,args["command"])
         result=research.post("job",{"command":args["command"],"scope":scope,"actor":actor,
             "private":private,"uid":uid,"timeout":seconds},seconds+330)
+        if staging:live.command_end(ctx,result)
+        if staging and (turn.cancelled or turn.revision!=revision):
+            result["artifacts"]=[]
+            result["note"]="命令已返回，但条件已变化。复核结果后再根据最新要求交付文件，不要重复有副作用的操作。"
         if staging and result.get("status")==0 and not result.get("timed_out"):
             turn=delivery.find(ctx)
             if turn and isinstance(result.get("output"),str):

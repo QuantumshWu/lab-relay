@@ -40,6 +40,91 @@ class Busy(Exception):
     pass
 
 
+# One random route per admitted Feishu turn. These keys never enter an LLM
+# prompt or a chat history. A follow-up may supersede a model decision while
+# it is still being generated; completed tools are never replayed.
+ACTIVE=threading.local()
+ROUTES={}
+ROUTE_LOCK=threading.RLock()
+
+
+class Live:
+    def __init__(self):
+        self.at=time.monotonic()
+        self.rev=0
+        self.notes=[]
+        self.stopped=False
+        self.preview=""
+        self.answered=False
+        self.request=None
+        self.accepted=0
+        self.seen=set()
+
+
+def flow(token,op="status",text="",mid=""):
+    if not isinstance(token,str) or not re.fullmatch("[a-f0-9]{32}",token):raise ValueError("invalid route")
+    with ROUTE_LOCK:
+        if op=="close":
+            ROUTES.pop(token,None)
+            return {}
+        if len(ROUTES)>256:
+            for k,v in list(ROUTES.items()):
+                if time.monotonic()-v.at>7200:ROUTES.pop(k,None)
+        if token not in ROUTES and len(ROUTES)>=512:raise Busy()
+        r=ROUTES.setdefault(token,Live())
+        if op in ("amend","stop") and mid not in r.seen:
+            if not isinstance(mid,str) or not mid or len(mid)>200:raise ValueError()
+            if r.answered or r.stopped:return {"late":True}
+            if op=="amend":
+                if not isinstance(text,str) or not text.strip() or len(text)>5000 or len(r.notes)>=32:raise ValueError()
+                r.notes.append(text)
+            else:r.stopped=True
+            r.seen.add(mid)
+            r.rev+=1
+            r.preview=""
+            if r.request:
+                owner,key=r.request
+                owner.interrupt(key)
+        return {"preview":r.preview,"rev":r.rev,"accepted":r.accepted,"stopped":r.stopped}
+
+
+def routed_completion(body,token):
+    if not token:return completion(body)
+    flow(token)
+    with ROUTE_LOCK:r=ROUTES[token]
+    while True:
+        with ROUTE_LOCK:
+            rev=r.rev
+            if r.stopped:return {"role":"assistant","content":"已停止接收后续操作。"},"stop"
+            request=dict(body)
+            if r.notes:
+                extra="\n".join(r.notes)
+                messages=list(body["messages"])
+                # Keep tool receipts after their originating user request.
+                # Moving the user boundary past an attachment would hide it.
+                for i in range(len(messages)-1,-1,-1):
+                    if messages[i].get("role")=="user":
+                        messages[i]={**messages[i],"content":flatten(messages[i].get("content"))+
+                            "\n同一提问人对本轮任务的最新补充。优先遵从新条件，复用仍有效的结果，不重复有副作用的操作。\n"+extra}
+                        break
+                request["messages"]=messages
+            r.preview=""
+            r.accepted=rev
+        ACTIVE.current=(r,rev)
+        try:
+            try:result=completion(request)
+            except Exception:
+                with ROUTE_LOCK:
+                    if r.rev!=rev:continue
+                raise
+        finally:ACTIVE.current=None
+        with ROUTE_LOCK:
+            if r.rev!=rev:continue
+            if not body.get("labtwin_coder") and result[1]=="stop":r.answered=True
+            else:r.preview=""
+            return result
+
+
 class Bridge:
     """Bound waiting callers separately from active work. Serialize writes,
     never the model calls. A late, duplicate or unknown reply has no recipient.
@@ -56,6 +141,7 @@ class Bridge:
         self.compile_waiting = deque()
         self.job_waiting = deque()
         self.pending = {}
+        self.preview = {}
         self.outgoing = queue.Queue(maxsize=width+5)
         self.closed = False
 
@@ -64,6 +150,8 @@ class Bridge:
         answer = queue.Queue(maxsize=1)
         frame = {**payload, "request_id": key}
         lane = payload["type"]
+        active=getattr(ACTIVE,"current",None) if lane=="completion" else None
+        if active and not payload.get("coder") and not payload.get("learn"):frame["live"]=True
         if lane=="job":
             waiting,width,timeout=self.job_waiting,4,payload["timeout"]+245
         elif lane=="compile":
@@ -92,10 +180,16 @@ class Bridge:
                 except queue.Full:
                     raise Busy() from None
                 self.pending[key] = (lane,answer)
+                if active:self.preview[key]=active
             finally:
                 waiting.remove(key)
                 self.changed.notify_all()
         try:
+            if active:
+                r,rev=active
+                with ROUTE_LOCK:
+                    r.request=(self,key)
+                    if r.rev!=rev:self.interrupt(key)
             try:
                 response = answer.get(timeout=timeout)
             except queue.Empty:
@@ -104,14 +198,33 @@ class Bridge:
                 raise ConnectionError("owner disconnected")
             return response
         finally:
+            if active:
+                with ROUTE_LOCK:
+                    if r.request==(self,key):r.request=None
             with self.changed:
                 self.pending.pop(key, None)
+                self.preview.pop(key,None)
                 self.changed.notify_all()
+
+    def interrupt(self,key):
+        # Only model requests can be cancelled this way. A hardware operation,
+        # already running shell command or compiler is never force-killed.
+        with self.changed:
+            if key not in self.preview:return
+            try:self.outgoing.put_nowait({"type":"cancel","request_id":key})
+            except queue.Full:pass
 
     def accept(self, frame):
         key = frame.pop("request_id")
         if not isinstance(key, str) or not re.fullmatch("[0-9a-f]{32}", key):
             raise ValueError("bad response id")
+        if frame.get("event")=="preview":
+            with self.changed:active=self.preview.get(key)
+            if active and isinstance(frame.get("text"),str):
+                r,rev=active
+                with ROUTE_LOCK:
+                    if r.rev==rev and not r.stopped:r.preview=frame["text"][:6000]
+            return
         with self.changed:
             target = self.pending.pop(key, None)
             if target is not None:
@@ -365,9 +478,10 @@ class Handler(BaseHTTPRequestHandler):
         self.result({},404)
 
     def do_POST(self):
+        control=self.path=="/v1/live"
         compile_report = self.path=="/v1/compile"
         job = self.path=="/v1/job"
-        if not (compile_report or job) and self.path!="/v1/chat/completions":
+        if not (compile_report or job or control) and self.path!="/v1/chat/completions":
             return self.result({},404)
         try:
             self.connection.settimeout(20)
@@ -376,6 +490,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.result({"ok":False,"error":"Request too large."} if compile_report
                                    else {"error":{"message":"Request too large."}},413)
             body=json.loads(self.rfile.read(n))
+            if control:
+                return self.result(flow(body.get("token"),body.get("op","status"),body.get("text",""),body.get("mid","")))
             if job:
                 if not isinstance(body,dict):return self.result({"error":"无效的工作请求。"},400)
                 host=body.get("target") in ("windows","instrument")
@@ -399,7 +515,7 @@ class Handler(BaseHTTPRequestHandler):
                         raise ValueError("Invalid report")
                     return self.result({"ok":True,"pdf":pdf})
                 return self.result({"ok":False,"error":str(report.get("error","报告编译未完成。"))[:4096]})
-            msg, finish=completion(body)
+            msg, finish=routed_completion(body,self.headers.get("X-LabTwin-Turn"))
             stream=bool(body.get("stream"))
             fields={"id":"chatcmpl-"+uuid.uuid4().hex, "created":int(time.time()), "model":MODEL,
                     "object":"chat.completion.chunk" if stream else "chat.completion"}

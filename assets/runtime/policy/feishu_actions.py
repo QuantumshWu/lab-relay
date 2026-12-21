@@ -590,6 +590,8 @@ def tool(args,**kwargs):
         a=json.loads(args["request"])
         ctx=identity()
         from . import delivery
+        turn=delivery.find(ctx)
+        if turn and turn.cancelled:return encode({"error":"本轮已停止。"})
         if isinstance(a,dict):
             state={"create":"正在创建并回读飞书文档…","read":"正在阅读文档正文…","update":"正在写入并核对文档…","people":"正在查找飞书成员…","attach":"正在核对工作区文件…"}
             if a.get("op") in state:delivery.stage(ctx,state[a["op"]])
@@ -642,6 +644,9 @@ def install_adapter(adapter):
     if getattr(adapter,"_labrelay_office",False):return
     from . import delivery, audience
     delivery.install(adapter)
+    if hasattr(adapter,"_handle_message_while_active"):
+        from . import live
+        live.install(adapter)
     original=adapter._admit
     def admit(self,sender,msg,**kw):
         try:capture_group(self,sender,msg)
