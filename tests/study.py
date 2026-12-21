@@ -1,6 +1,6 @@
 """End-to-end research case. Real isolated desktop, real CLI and task protocol.
 The model and file picker use synthetic, local fixtures. No actual user files."""
-import http.server,tempfile,json,os,secrets,shutil,sys,threading,uuid,time
+import http.server,tempfile,json,os,secrets,shutil,sys,threading,uuid,time,subprocess
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import journey,window_probe as win,local_codex
@@ -75,6 +75,18 @@ enabled=false
             (parent/filename).write_text(json.dumps(dict(type="session_meta",payload=dict(id=tid,cwd="D:/lab/Project A")))+"\n"+json.dumps(dict(type="event_msg",payload=dict(type="user_message",message="RAW_CHAT_SHOULD_NOT_ENTER")))+"\n")
         (home/"session_index.jsonl").write_text("\n".join(json.dumps({"id":i,"thread_name":n}) for i,n in [("qa-current","双镜校准笔记"),("qa-past","归档中的接线图")]))
         (source.parent/'claude-history.jsonl').write_text(json.dumps(dict(type="user",cwd="D:/lab/Project B",message=dict(role="user",content="探测器标定")))+"\n")
+        # Raw-block Zstandard frames split inside a JSON line. No Python
+        # compression library is required on the test or end user's machine.
+        packed=b""
+        sample="\n".join(json.dumps(v) for v in [
+            dict(type="session_meta",payload=dict(id="qa-compressed",cwd="D:/lab/Project C")),
+            dict(type="event_msg",payload=dict(type="user_message",message="压缩后的对话")),
+            dict(type="response_item",payload=dict(type="function_call_output",output="NO_COMMAND")),
+            dict(type="response_item",payload=dict(type="message",role="assistant",content=[dict(type="output_text",text="COMPRESSED_ANSWER")]))]).encode()
+        for off in range(0,len(sample),115):
+            chunk=sample[off:off+115]
+            packed+=b"\x28\xb5\x2f\xfd\x20"+bytes([len(chunk)])+((len(chunk)<<3)|1).to_bytes(3,"little")+chunk
+        (home/"archived_sessions/compressed.jsonl.zst").write_bytes(packed)
         import zipfile
         with zipfile.ZipFile(project/"synthetic-chat.zip","w") as z:
             def thread(title,visible):
@@ -128,8 +140,10 @@ enabled=false
             assert not any(n in prompt for n in ("past.jsonl","claude-history.jsonl","synthetic-chat.zip","不选的聊天","归档中的接线图","探测器标定","UNSELECTED_QUESTION"))
             if not all_scope:
                 clips=list(root.rglob("LabTwin-chat-*.md"))
-                assert len(clips)==1
-                excerpt=clips[0].read_text(encoding="utf8")
+                assert len(clips)==3
+                excerpt="\n".join(p.read_text(encoding="utf8") for p in clips)
+                assert "COMPRESSED_ANSWER" in excerpt and "NO_COMMAND" not in excerpt
+                assert excerpt.index("DESKTOP_QUESTION")<excerpt.index("DESKTOP_ANSWER") and "NO_REASONING" not in excerpt
                 assert "SELECTED_QUESTION" in excerpt and "PUBLIC_ANSWER" in excerpt
                 assert not any(text in excerpt for text in ("UNSELECTED_QUESTION","WRONG_BRANCH","NEVER_SEND_ATTACHMENTS"))
             assert "detail.md" in prompt
@@ -149,12 +163,17 @@ enabled=false
         desk=win.checked(win.create_desk(name,None,None,0,0x8F,None))
         threading.Thread(target=server.serve_forever,daemon=True).start()
         try:
-            with ThreadPoolExecutor(max_workers=1) as pool:pool.submit(exercise,desk,name,exe,root,env).result(timeout=230)
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                if not all_scope:
+                    script=journey.ROOT/"tests/desktop_chats.mjs"
+                    helper=pool.submit(subprocess.run,["node",script,root],timeout=70,check=True)
+                pool.submit(exercise,desk,name,exe,root,env).result(timeout=230)
+                if not all_scope:helper.result()
             saved=root/"Knowledge"/"library"
             assert server.seen
             if not claude:assert len(list(saved.glob("Archive-*/keep.md")))==1
             state=json.loads((saved/"Drafts/progress.json").read_text(encoding="utf8"))
-            assert sum(s["kind"]=="chat" for s in state["sources"].values())==(0 if all_scope else 2)
+            assert sum(s["kind"]=="chat" for s in state["sources"].values())==(0 if all_scope else 4)
             assert not list(root.rglob("LabTwin-chat-*.md"))
             assert state["finished"] and state["stats"]["chapters"]==2 and state["stats"]["cited"]==1
             if all_scope and not claude:

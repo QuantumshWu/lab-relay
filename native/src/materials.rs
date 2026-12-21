@@ -46,10 +46,9 @@ const RESEARCH_TOTAL_BYTES:usize=96_000_000;
 const RESEARCH_ITEMS:usize=10000;
 #[derive(Default)]
 struct Scan{items:Vec<Value>, skipped:usize,limited:usize, bytes:usize, visited:usize, seen:HashSet<String>}
-// Windows ships SQLite. Read only the consolidated summaries from the local
-// Codex memory store, never the general thread database or raw_memory.
+// Read only the columns requested by fixed, parameter-free queries.
 #[cfg(windows)]
-fn summaries(file:&Path,limited:&mut usize)->Vec<(String,String)>{
+pub(crate) fn sqlite_rows<const N:usize>(file:&Path,sql:&'static std::ffi::CStr,mut visit:impl FnMut([&str;N]))->bool{
     use std::ffi::{CString,CStr,c_char,c_void};
     use std::ptr::{null,null_mut};
     type Ptr=*mut c_void;
@@ -62,33 +61,40 @@ fn summaries(file:&Path,limited:&mut usize)->Vec<(String,String)>{
         fn sqlite3_finalize(s:Ptr)->i32;
         fn sqlite3_close(db:Ptr)->i32;
     }
-    if !file.is_file()||!local(file){return vec![]}
-    let Ok(path)=CString::new(file.to_string_lossy().as_bytes())else{return vec![]};
+    if !file.is_file()||!local(file){return false}
+    let Ok(path)=CString::new(file.to_string_lossy().as_bytes())else{return false};
     let mut db=null_mut();
     let mut stmt=null_mut();
-    let mut values=Vec::new();
-    // SQLITE_OPEN_READONLY. Copy the column bytes before advancing. All
-    // constant SQL and C strings outlive each call, handles are closed here.
+    let mut success=false;
+    // SQLITE_OPEN_READONLY. Borrow column text only until the next step.
     unsafe{
         if sqlite3_open_v2(path.as_ptr(),&mut db,1,null())==0{
-            let sql=c"SELECT thread_id,rollout_summary FROM stage1_outputs WHERE length(rollout_summary)>0 ORDER BY generated_at DESC";
             if sqlite3_prepare_v2(db,sql.as_ptr(),-1,&mut stmt,null_mut())==0 && !stmt.is_null(){
-                let mut used=0;
-                while sqlite3_step(stmt)==100{
-                    let k=sqlite3_column_text(stmt,0);
-                    let v=sqlite3_column_text(stmt,1);
-                    if k.is_null()||v.is_null(){continue}
-                    let (Ok(id),Ok(text))=(CStr::from_ptr(k).to_str(),CStr::from_ptr(v).to_str())else{continue};
-                    if id.len()>128{continue}
-                    if text.len()>RESEARCH_ITEM_BYTES||used+text.len()>RESEARCH_TOTAL_BYTES||values.len()>=RESEARCH_ITEMS{*limited+=1;continue}
-                    used+=text.len();
-                    values.push((id.to_owned(),text.to_owned()));
+                loop{
+                    let code=sqlite3_step(stmt);
+                    if code!=100{success=code==101;break}
+                    visit(std::array::from_fn(|i|{
+                        let p=sqlite3_column_text(stmt,i as i32);
+                        if p.is_null(){""}else{CStr::from_ptr(p).to_str().unwrap_or_default()}
+                    }));
                 }
                 sqlite3_finalize(stmt);
             }
         }
         if !db.is_null(){sqlite3_close(db);}
     }
+    success
+}
+
+#[cfg(windows)]
+fn summaries(file:&Path,limited:&mut usize)->Vec<(String,String)>{
+    let mut values=vec![];let mut used=0;
+    let sql=c"SELECT thread_id,rollout_summary FROM stage1_outputs WHERE length(rollout_summary)>0 ORDER BY generated_at DESC";
+    sqlite_rows(file,sql,|[id,text]|{
+        if id.is_empty()||text.is_empty()||id.len()>128{return}
+        if text.len()>RESEARCH_ITEM_BYTES||used+text.len()>RESEARCH_TOTAL_BYTES||values.len()>=RESEARCH_ITEMS{*limited+=1;return}
+        used+=text.len();values.push((id.to_owned(),text.to_owned()));
+    });
     values
 }
 

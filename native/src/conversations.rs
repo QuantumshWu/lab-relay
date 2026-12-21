@@ -4,6 +4,7 @@ use crate::{evidence::{self,Source},materials,workspace};
 use serde_json::{json,Value};
 use std::{collections::{BTreeMap,BTreeSet,HashMap},fs,io::{BufRead,BufReader,Read,Seek,SeekFrom,Write},
     path::{Path,PathBuf},process::Stdio,sync::{Mutex,OnceLock},time::UNIX_EPOCH};
+pub(crate) mod desktop;
 type Res<T>=Result<T,String>;
 const CHANGED:&str="会话文件有更新或已移动，请重新选择。";
 const EXPORT:&str="未能读取聊天导出。请选择含 conversations*.json 的 ZIP、JSON 或单个会话 JSONL。";
@@ -12,7 +13,7 @@ const MAX_FILE:u64=2_147_483_648;
 #[derive(Clone)]
 struct Entry{
     path:PathBuf,origin:String,title:String,project:String,modified:u64,
-    version:String,archived:bool,part:Option<usize>,
+    version:String,archived:bool,part:Option<usize>,identity:Option<String>,
 }
 impl Entry{
     fn id(&self)->String{
@@ -20,7 +21,7 @@ impl Entry{
     }
     fn summary(&self)->Value{
         json!({"id":self.id(),"title":self.title,"source":self.origin,"project":self.project,
-            "modified":self.modified,"archived":self.archived})
+            "modified":self.modified,"archived":self.archived,"desktop":self.origin=="ChatGPT 桌面","compressed":compressed(&self.path)})
     }
 }
 static CATALOG:OnceLock<Mutex<BTreeMap<String,Entry>>>=OnceLock::new();
@@ -41,21 +42,98 @@ fn title(raw:&str)->String{
     clean.lines().next().unwrap_or("").trim().trim_start_matches('#').trim().chars().take(88).collect()
 }
 fn value(v:&Value,k:&str)->String{title(v[k].as_str().unwrap_or(""))}
+// Use event time, not the time a transcript was moved or an archive downloaded.
+fn millis(n:f64)->Option<u64>{
+    (n.is_finite()&&n>0.).then(||if n<1e11{(1000.*n) as u64}else{n as u64})
+}
+fn when(v:&Value)->Option<u64>{
+    if let Some(n)=v.as_f64(){return millis(n)}
+    let s=v.as_str()?.trim();
+    if let Ok(n)=s.parse::<f64>(){return millis(n)}
+    if !s.is_ascii()||s.len()<19{return None}
+    let part=|a,b|s.get(a..b)?.parse::<i64>().ok();
+    let (year,month,day,h,m,sec)=(part(0,4)?,part(5,7)?,part(8,10)?,part(11,13)?,part(14,16)?,part(17,19)?);
+    if !(1970..=9999).contains(&year)||!(1..=12).contains(&month)||!(1..=31).contains(&day)||
+        !(0..24).contains(&h)||!(0..60).contains(&m)||!(0..=60).contains(&sec){return None}
+    let leap=|y:i64|y/4-y/100+y/400;
+    let days=(year-1970)*365+leap(year-1)-leap(1969)+
+        [0,31,59,90,120,151,181,212,243,273,304,334][month as usize-1]+day-1+
+        if month>2{leap(year)-leap(year-1)}else{0};
+    let mut tail=&s[19..];
+    let mut fraction=0;
+    if let Some(t)=tail.strip_prefix('.'){
+        let count=t.bytes().take_while(u8::is_ascii_digit).count();
+        for (digit,scale) in t.bytes().take(count).zip([100,10,1]){fraction+=i64::from(digit-b'0')*scale}
+        tail=&t[count..];
+    }
+    let offset=match tail{
+        ""|"Z"|"z"=>0,
+        _ if tail.starts_with(['+','-'])=>{
+            let zone=tail[1..].replace(':',"");
+            if zone.len()!=4{return None}
+            let (a,b)=(zone[..2].parse::<i64>().ok()?,zone[2..].parse::<i64>().ok()?);
+            (a*60+b)*if tail.starts_with('-'){-1}else{1}
+        }
+        _=>return None,
+    };
+    (((days*86400+(h*60+m-offset)*60+sec)*1000)+fraction).try_into().ok()
+}
+fn last_activity(v:&Value)->Option<u64>{
+    let latest=["update_time","updated_at","updatedAt"].iter().filter_map(|k|when(&v[*k])).max();
+    let messages=v["chat_messages"].as_array().into_iter().flatten().chain(
+        v["mapping"].as_object().into_iter().flat_map(|m|m.values()).map(|n|&n["message"]));
+    latest.or_else(||messages.filter_map(|m|when(&m["create_time"]).or_else(||when(&m["created_at"]))).max())
+        .or_else(||when(&v["create_time"])).or_else(||when(&v["created_at"]))
+}
 fn project(raw:&str)->String{
     let name=raw.trim_end_matches(['\\','/']).rsplit(['\\','/']).next().unwrap_or("");
     if name.is_empty()||name.starts_with('.')||std::env::var("USERNAME").is_ok_and(|v|name.eq_ignore_ascii_case(&v)){return String::new()}
     title(name)
 }
-fn codex_index(home:&Path)->HashMap<String,String>{
-    let mut names=HashMap::new();
+
+#[derive(Default)]
+struct Thread{
+    name:String,project:String,archived:bool,child:bool,modified:u64
+}
+type Threads=HashMap<String,Thread>;
+
+fn codex_index(home:&Path)->Threads{
+    let mut names=Threads::new();
     let index=home.join("session_index.jsonl");
-    if version(&index).is_err(){return names}
-    if let Ok(f)=fs::File::open(index){
-        for line in BufReader::new(f.take(32*1024*1024)).lines().map_while(Result::ok){
-            if let Ok(v)=serde_json::from_str::<Value>(&line)&&let Some(id)=v["id"].as_str(){
+    if version(&index).is_ok()&&let Ok(f)=fs::File::open(index){
+        for line in BufReader::new(f).split(b'\n').map_while(Result::ok){
+            if let Ok(v)=serde_json::from_slice::<Value>(&line)&&let Some(id)=v["id"].as_str(){
                 let name=value(&v,"thread_name");
-                if !name.is_empty(){names.insert(id.to_owned(),name);}
+                if !name.is_empty(){names.entry(id.to_owned()).or_default().name=name}
             }
+        }
+    }
+    // A desktop rollout may have been compressed since SQLite last saw
+    // it. Match on thread id and use the real path found on disk.
+    let mut dbs=fs::read_dir(home).into_iter().flatten().flatten().filter_map(|e|{
+        let name=e.file_name().into_string().ok()?;
+        let n=name.strip_prefix("state_")?.strip_suffix(".sqlite")?.parse::<u32>().ok()?;
+        Some((n,e.path()))
+    }).collect::<Vec<_>>();
+    dbs.sort();
+    for (_,db) in dbs{
+        for sql in [
+            c"SELECT id,source,thread_source,archived,cwd,title,name,COALESCE(recency_at_ms,updated_at_ms,updated_at*1000) FROM threads",
+            c"SELECT id,source,thread_source,archived,cwd,title,name,updated_at FROM threads",
+            c"SELECT id,source,'',archived,cwd,title,'',updated_at FROM threads",
+        ]{
+            if materials::sqlite_rows(&db,sql,|[id,source,kind,archived,cwd,heading,name,modified]|{
+                if id.is_empty()||id.len()>128{return}
+                let row=names.entry(id.to_owned()).or_default();
+                row.child=kind.eq_ignore_ascii_case("subagent")||source.to_ascii_lowercase().contains("subagent");
+                if row.child{return}
+                let explicit=title(name);
+                if !explicit.is_empty(){row.name=explicit}
+                if row.name.is_empty(){row.name=title(heading)}
+                row.project=project(cwd);
+                row.archived=archived=="1";
+                row.modified=modified.parse::<f64>().ok().and_then(millis).unwrap_or(0);
+            }){break}
         }
     }
     names
@@ -65,78 +143,222 @@ fn first_text(v:&Value,kind:&str)->String{
     v.as_array().into_iter().flatten().filter(|p|p["type"]==kind)
         .map(|p|value(p,"text")).find(|s|!s.is_empty()).unwrap_or_default()
 }
-fn local_entry(path:PathBuf,client:&str,archived:bool,names:&HashMap<String,String>)->Option<Entry>{
-    let (version,modified)=version(&path).ok()?;
-    let mut f=fs::File::open(&path).ok()?;
-    let length=f.metadata().ok()?.len();
-    if length==0{return None}
+fn compressed(path:&Path)->bool{
+    path.extension().is_some_and(|e|e.eq_ignore_ascii_case("zst"))
+}
+fn transcript(path:&Path)->bool{
+    let name=path.file_name().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
+    name.ends_with(".jsonl")||name.ends_with(".jsonl.zst")
+}
+fn rollout_id(path:&Path)->Option<String>{
+    let name=path.file_name()?.to_str()?.to_ascii_lowercase();
+    let stem=name.strip_suffix(".zst").unwrap_or(&name).strip_suffix(".jsonl")?;
+    let id=stem.get(stem.len().checked_sub(36)?..)?;
+    (id.bytes().enumerate().all(|(i,b)|if [8,13,18,23].contains(&i){b==b'-'}else{b.is_ascii_hexdigit()})).then(||id.to_owned())
+}
+
+// StreamingDecoder is a single-frame decoder. A rollout can contain
+// consecutive Zstandard frames, including a line spanning two frames.
+type Frame=ruzstd::decoding::StreamingDecoder<BufReader<fs::File>,ruzstd::decoding::FrameDecoder>;
+struct Zstd{frame:Option<Frame>}
+impl Zstd{
+    fn frame(mut r:BufReader<fs::File>)->std::io::Result<Option<Frame>>{
+        use std::io::{Error,ErrorKind};
+        loop{
+            if r.fill_buf()?.is_empty(){return Ok(None)}
+            let mut magic=[0u8;4];r.read_exact(&mut magic)?;
+            if (0x184d2a50..=0x184d2a5f).contains(&u32::from_le_bytes(magic)){
+                r.read_exact(&mut magic)?;
+                r.seek(SeekFrom::Current(u32::from_le_bytes(magic) as i64))?;continue
+            }
+            r.seek_relative(-4)?;
+            return ruzstd::decoding::StreamingDecoder::new(r).map(Some)
+                .map_err(|_|Error::new(ErrorKind::InvalidData,"invalid Zstandard frame"))
+        }
+    }
+}
+impl Read for Zstd{
+    fn read(&mut self,b:&mut [u8])->std::io::Result<usize>{
+        if b.is_empty(){return Ok(0)}
+        while let Some(frame)=self.frame.as_mut(){
+            let n=frame.read(b)?;
+            if n>0{return Ok(n)}
+            let base=self.frame.take().unwrap().into_inner();
+            self.frame=Self::frame(base)?;
+        }
+        Ok(0)
+    }
+}
+fn open_session(path:&Path)->Res<Box<dyn Read>>{
+    let file=fs::File::open(path).map_err(|_|CHANGED)?;
+    if !compressed(path){return Ok(Box::new(file))}
+    let frame=Zstd::frame(BufReader::new(file)).map_err(|_|"Codex 的压缩会话无法读取。")?;
+    Ok(Box::new(Zstd{frame}))
+}
+fn local_entry(path:PathBuf,client:&str,archived:bool,names:&Threads)->Res<Option<Entry>>{
+    let (version,modified)=version(&path)?;
+    let length=path.metadata().map_err(|_|CHANGED)?.len();
+    if length==0{return Ok(None)}
     let mut origin=client.to_string();
     let mut heading=String::new();let mut project_name=String::new();
     let mut first=String::new();
-    // Bounded metadata scan. Do not decode tool transcripts, binaries or
-    // the complete multi-gigabyte session history just to show this picker.
-    let mut bytes=Vec::new();
-    (&mut f).take(320*1024).read_to_end(&mut bytes).ok()?;
-    if length>bytes.len() as u64 && client!="Codex"{
-        f.seek(SeekFrom::Start(length.saturating_sub(64*1024).max(bytes.len() as u64))).ok()?;
-        bytes.push(b'\n');
-        f.take(64*1024).read_to_end(&mut bytes).ok()?;
+    let mut identity=rollout_id(&path);
+    let mut activity=None;
+    if client=="Codex"&&let Some(row)=identity.as_ref().and_then(|id|names.get(id)){
+        if row.child{return Ok(None)}
+        if row.modified>0{activity=Some(row.modified)}
+        if !row.name.is_empty(){
+            return Ok(Some(Entry{path,version,origin,title:row.name.clone(),project:row.project.clone(),
+                modified:if row.modified==0{modified}else{row.modified},archived:archived||row.archived,part:None,identity}))
+        }
     }
+    let mut bytes=Vec::new();
+    open_session(&path)?.take(320*1024).read_to_end(&mut bytes).map_err(|_|CHANGED)?;
+    if !compressed(&path)&&length>bytes.len() as u64{
+        let mut f=fs::File::open(&path).map_err(|_|CHANGED)?;
+        f.seek(SeekFrom::Start(length.saturating_sub(64*1024).max(bytes.len() as u64))).map_err(|_|CHANGED)?;
+        bytes.push(b'\n');f.take(64*1024).read_to_end(&mut bytes).map_err(|_|CHANGED)?;
+    }
+    let mut side=false;let mut has_user=false;
     for line in bytes.split(|b|*b==b'\n'){
-        if line.is_empty(){continue}
+        let line=line.strip_prefix(b"\xef\xbb\xbf").unwrap_or(line);
         let Ok(v)=serde_json::from_slice::<Value>(line)else{continue};
-        if v["isSidechain"]==true||v["isMeta"]==true{continue}
+        if v["isSidechain"]==true{side=true;continue}
+        if v["isMeta"]==true{continue}
         let typ=v["type"].as_str().unwrap_or("");
+        if matches!(typ,"user"|"assistant"|"event_msg"|"response_item"){
+            activity=activity.max(when(&v["timestamp"]));
+        }
         if project_name.is_empty(){project_name=project(v["cwd"].as_str().unwrap_or(""))}
         match typ{
             "session_meta"=>{
                 let meta=&v["payload"];
-                if meta["source"].get("subagent").is_some(){return None}
+                if meta["source"].get("subagent").is_some()||meta["source"]=="subagent"{return Ok(None)}
                 origin="Codex".into();
-                if let Some(id)=meta["id"].as_str()&&let Some(name)=names.get(id){heading=name.clone()}
+                if let Some(id)=meta["id"].as_str(){
+                    identity=Some(id.to_owned());
+                    if let Some(row)=names.get(id){
+                        if row.child{return Ok(None)}
+                        heading=row.name.clone()
+                    }
+                }
                 project_name=project(meta["cwd"].as_str().unwrap_or(""));
             }
             "response_item" if first.is_empty()&&v["payload"]["role"]=="user"=>{
-                origin="Codex".into();first=first_text(&v["payload"]["content"],"input_text");
+                origin="Codex".into();first=first_text(&v["payload"]["content"],"input_text");has_user=true;
             }
             "event_msg" if first.is_empty()&&v["payload"]["type"]=="user_message"=>{
-                origin="Codex".into();first=value(&v["payload"],"message")
+                origin="Codex".into();first=value(&v["payload"],"message");has_user=true;
             }
             "user" if first.is_empty()&&v["message"]["role"]=="user"=>{
-                origin="Claude Code".into();first=first_text(&v["message"]["content"],"text")
+                origin="Claude Code".into();first=first_text(&v["message"]["content"],"text");has_user=true;
+                // A fork can begin with a verbatim copy of its parent's
+                // turns. The first message's sessionId is not its identity.
+                if identity.is_none()&&let Some(id)=v["sessionId"].as_str(){identity=Some(id.to_owned())}
             }
             "custom-title"=>{let t=value(&v,"customTitle");if !t.is_empty(){heading=t}}
             "ai-title" if heading.is_empty()=>heading=value(&v,"aiTitle"),
+            "summary" if heading.is_empty()=>heading=value(&v,"summary"),
             _=>()
         }
-        if client=="Codex"&&!heading.is_empty()&&!project_name.is_empty(){break}
     }
+    if side&&!has_user{return Ok(None)}
     if heading.is_empty(){heading=first}
     if heading.is_empty(){heading="未命名会话".into()}
-    Some(Entry{path,version,origin,title:heading,project:project_name,modified,archived,part:None})
+    Ok(Some(Entry{path,version,origin,title:heading,project:project_name,modified:activity.unwrap_or(modified),archived,part:None,identity}))
 }
-fn local()->Vec<Entry>{
-    let mut rows=vec![];
-    for (client,origin) in [("codex","Codex"),("claude","Claude Code")]{
-        let Some(root)=materials::home(client)else{continue};
-        let names=if client=="codex"{codex_index(&root)}else{HashMap::new()};
-        let dirs:&[&str]=if client=="codex"{&["sessions","archived_sessions"]}else{&["projects"]};
-        for prefix in dirs{
-            let mut stack=vec![(root.join(prefix),0)];
-            while let Some((parent,depth))=stack.pop(){
-                if workspace::check_link(&parent).is_err(){continue}
-                let Ok(files)=fs::read_dir(&parent)else{continue};
-                for item in files.flatten(){
-                    let p=item.path();
-                    if workspace::check_link(&p).is_err(){continue}
-                    if p.is_dir()&&depth<if client=="codex"{6}else{1}{stack.push((p,depth+1))}
-                    else if p.is_file()&&p.extension().is_some_and(|e|e.eq_ignore_ascii_case("jsonl"))
-                        &&let Some(entry)=local_entry(p,origin,*prefix=="archived_sessions",&names){rows.push(entry)}
+
+fn roots(client:&str)->Vec<PathBuf>{
+    let mut out=Vec::new();
+    if let Some(p)=materials::home(client){out.push(p)}
+    if let Some(home)=std::env::var_os("USERPROFILE").or_else(||std::env::var_os("HOME")){
+        let p=PathBuf::from(home).join(if client=="codex"{".codex"}else{".claude"});
+        if !out.iter().any(|x|x.as_os_str().eq_ignore_ascii_case(p.as_os_str())){out.push(p)}
+    }
+    out
+}
+
+fn scan_directory(root:&Path,client:&str,archived:bool,names:&Threads,rows:&mut Vec<Entry>,skipped:&mut usize){
+    if !root.exists()||!root.is_absolute()||root.ancestors().any(|p|workspace::check_link(p).is_err()){return}
+    let mut stack=vec![root.to_owned()];
+    while let Some(parent)=stack.pop(){
+        let Ok(files)=fs::read_dir(&parent)else{*skipped+=1;continue};
+        for item in files.flatten(){
+            let p=item.path();
+            let label=item.file_name().to_string_lossy().to_ascii_lowercase();
+            if workspace::check_link(&p).is_err(){*skipped+=1;continue}
+            if p.is_dir(){
+                if !matches!(label.as_str(),"subagents"|"node_modules"|".git"|"tool-results"|"memory"|"file-history"){
+                    stack.push(p)
+                }
+            }else if transcript(&p)&&!label.starts_with("agent-"){
+                match local_entry(p,client,archived,names){
+                    Ok(Some(e))=>rows.push(e),Ok(None)=>{},Err(_)=>*skipped+=1
                 }
             }
         }
     }
+}
+fn local(skipped:&mut usize)->Vec<Entry>{
+    let mut rows=vec![];
+    for root in roots("codex"){
+        let names=codex_index(&root);
+        for d in ["sessions","archived_sessions"]{
+            scan_directory(&root.join(d),"Codex",d=="archived_sessions",&names,&mut rows,skipped);
+        }
+    }
+    for root in roots("claude"){
+        scan_directory(&root.join("projects"),"Claude Code",false,&Threads::new(),&mut rows,skipped)
+    }
     rows
+}
+fn visible_transcript(path:&Path,mut emit:impl FnMut(bool,&str)->Res<()>)->Res<usize>{
+    let mut reader=BufReader::with_capacity(128*1024,open_session(path)?);
+    let mut buf=Vec::new();
+    let mut last=String::new();
+    let mut count=0;
+    let mut put=|human:bool,s:&str|->Res<()>{
+        let text=s.trim();
+        if text.is_empty()||human&&(text.starts_with("# AGENTS.md")||text.starts_with("<environment_context>")||
+            text.starts_with("<permissions instructions>")||text.starts_with("<system-reminder>")){return Ok(())}
+        let tag=format!("{human}{}",evidence::digest(text.as_bytes()));
+        if tag!=last{emit(human,text)?;last=tag;count+=1}
+        Ok(())
+    };
+    loop{
+        buf.clear();
+        let read=reader.by_ref().take(32*1024*1024).read_until(b'\n',&mut buf).map_err(|_|"所选本机对话解压失败，请重新选择。")?;
+        if read==0{break}
+        if !buf.ends_with(b"\n")&&read==32*1024*1024{
+            reader.skip_until(b'\n').map_err(|_|CHANGED)?;continue
+        }
+        let Ok(v)=serde_json::from_slice::<Value>(buf.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&buf))else{continue};
+        let m=&v["payload"];
+        match v["type"].as_str(){
+            Some("session_meta") if m["source"].get("subagent").is_some()=>return Err(CHANGED.into()),
+            Some("event_msg") if m["type"]=="user_message"=>put(true,m["message"].as_str().unwrap_or(""))?,
+            Some("event_msg") if m["type"]=="agent_message"&&m["phase"]!="commentary"=>put(false,m["message"].as_str().unwrap_or(""))?,
+            Some("response_item") if m["type"]=="message"&&m["phase"]!="commentary"=>{
+                let user=match m["role"].as_str(){Some("user")=>true,Some("assistant")=>false,_=>continue};
+                for part in m["content"].as_array().into_iter().flatten(){
+                    if matches!(part["type"].as_str(),Some("input_text"|"output_text")){
+                        put(user,part["text"].as_str().unwrap_or(""))?
+                    }
+                }
+            }
+            Some("user"|"assistant") if v["isSidechain"]!=true&&v["isMeta"]!=true=>{
+                let human=v["type"]=="user";
+                let content=&v["message"]["content"];
+                if let Some(text)=content.as_str(){put(human,text)?}
+                for part in content.as_array().into_iter().flatten().filter(|x|x["type"]=="text"){
+                    put(human,part["text"].as_str().unwrap_or(""))?
+                }
+            }
+            _=>()
+        }
+    }
+    if count==0{return Err("所选会话没有可见文字，请重新核对。".into())}
+    Ok(count)
 }
 
 // Accept an array, numbered arrays or one conversation object. Process one
@@ -177,7 +399,7 @@ fn objects(input:impl Read,mut consume:impl FnMut(usize,&Value)->Res<()>)->Res<(
     Ok(())
 }
 fn read_export(path:&Path,visit:impl FnMut(usize,&Value)->Res<()>)->Res<()>{
-    if !evidence::allowed_path(path){return Err(EXPORT.into())}
+    if !evidence::chat_file(path){return Err(EXPORT.into())}
     if path.extension().is_some_and(|s|s.eq_ignore_ascii_case("json")||s.eq_ignore_ascii_case("jsonl")){
         if path.metadata().map_err(|_|EXPORT)?.len()>MAX_FILE{return Err("请分卷选择不超过 2 GiB 的对话 JSON。".into())}
         return objects(fs::File::open(path).map_err(|_|EXPORT)?,visit)
@@ -245,41 +467,73 @@ fn messages(v:&Value,mut accept:impl FnMut(bool,&str)){
 }
 
 fn exported(p:&Path)->Res<Vec<Entry>>{
-    if !evidence::allowed_path(p){return Err(EXPORT.into())}
-    let (version,modified)=version(p)?;
+    if !evidence::chat_file(p){return Err(EXPORT.into())}
+    let (version,_)=version(p)?;
     let mut entries=vec![];
     read_export(p,|i,v|{
         let mut name=value(v,"title");
         if name.is_empty(){name=value(v,"name")}
         if name.is_empty(){messages(v,|user,s|if name.is_empty()&&user{name=title(s)})}
         if name.is_empty(){name=format!("未命名对话 {}",i+1)}
-        let date=v["update_time"].as_f64().or_else(||v["create_time"].as_f64())
-            .filter(|n|*n>0.).map(|n|if n<1e11{(n*1000.)as u64}else{n as u64}).unwrap_or(modified);
+        let date=last_activity(v).unwrap_or(0);
         entries.push(Entry{path:p.to_owned(),origin:if v["mapping"].is_object(){"ChatGPT"}else{"Claude"}.into(),
             title:name,modified:date,version:version.clone(),project:value(v,"project_name"),
-            archived:v["is_archived"]==true,part:Some(i)});
+            archived:v["is_archived"]==true,part:Some(i),identity:v["conversation_id"].as_str().or_else(||v["id"].as_str()).map(str::to_owned)});
         Ok(())
     })?;
     Ok(entries)
 }
 
 pub fn list(args:&Value)->Res<Value>{
-    let mut found=Vec::new();
-    if args["local"]==true{found.extend(local());}
+    let mut skipped=0;
+    let mut found=if args["local"]==true{local(&mut skipped)}else{vec![]};
+    let mut errors=vec![];
     if let Some(paths)=args["exports"].as_array(){
-        if paths.len()>160{return Err("请分批选择对话导出。".into())}
-        for file in paths{found.extend(exported(Path::new(file.as_str().ok_or(EXPORT)?))?)}
+        if paths.len()>4096{return Err("一次最多选择 4096 个文件。".into())}
+        for file in paths{
+            let path=Path::new(file.as_str().ok_or(EXPORT)?);
+            let result=if transcript(path){
+                if !compressed(path)&&let Ok(entries)=exported(path){Ok(entries)}
+                else{local_entry(path.to_owned(),"本机对话",false,&Threads::new()).map(|x|x.into_iter().collect())}
+            }else{exported(path)};
+            match result{
+                Ok(rows)=>found.extend(rows),
+                Err(error)=>{skipped+=1;if !errors.contains(&error){errors.push(error)}}
+            }
+        }
     }
-    found.sort_by(|a,b|b.modified.cmp(&a.modified).then(a.title.cmp(&b.title)));
+    if found.is_empty()&&!errors.is_empty(){return Err(errors.join(" "))}
+    if args["desktop"]==true&&let Err(e)=desktop::extend(&mut found){
+        errors.push(format!("ChatGPT 目录暂时无法读取，请重新同步。{e}"))
+    }
+    found.sort_by(|a,b|b.modified.cmp(&a.modified).then_with(||compressed(&a.path).cmp(&compressed(&b.path))).then(a.title.cmp(&b.title)));
     let mut items=vec![];
     let mut ids=BTreeSet::new();
+    let mut identities=BTreeSet::new();
     let mut index=cache().lock().map_err(|_|CHANGED)?;
     for entry in found{
         let id=entry.id();
         if !ids.insert(id.clone()){continue}
+        // Claude Code can move/fork a conversation between projects and keep
+        // the same UUID. Preserve the separate transcripts in that case.
+        if entry.origin!="Claude Code"&&let Some(key)=&entry.identity&& !key.is_empty()&&
+            !identities.insert((entry.origin.clone(),key.clone())){continue}
         items.push(entry.summary());index.insert(id,entry);
     }
-    Ok(json!({"items":items}))
+    Ok(json!({"items":items,"skipped":skipped,"errors":errors}))
+}
+
+pub fn counts()->Res<Value>{
+    let result=list(&json!({"local":true,"desktop":true}))?;
+    let mut totals=BTreeMap::new();
+    for c in result["items"].as_array().into_iter().flatten(){
+        let k=c["source"].as_str().unwrap_or("other");
+        let v=totals.entry(k).or_insert(json!({"total":0,"archived":0,"compressed":0,"untitled":0}));
+        for (key,include) in [("total",true),("archived",c["archived"]==true),("compressed",c["compressed"]==true),("untitled",c["title"]=="未命名会话")]{
+            if include{v[key]=json!(v[key].as_u64().unwrap_or(0)+1)}
+        }
+    }
+    Ok(json!({"sources":totals,"skipped":result["skipped"]}))
 }
 
 // A local JSONL file is already one conversation. Multi-conversation
@@ -291,13 +545,17 @@ impl Drop for Selected{
     fn drop(&mut self){for p in &self.0{let _=fs::remove_file(p);}}
 }
 impl Selected{
-    fn single(&mut self,id:&str,v:&Value)->Res<PathBuf>{
+    fn temporary(&mut self,id:&str)->Res<(PathBuf,fs::File)>{
         let base=std::env::temp_dir();
         if !base.is_absolute()||base.ancestors().any(|p|workspace::check_link(p).is_err()){return Err("无法核实临时目录。".into())}
         let t=std::time::SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
         let p=base.join(format!("LabTwin-chat-{}-{t}-{}.md",std::process::id(),&id[..12]));
-        let mut file=fs::File::create_new(&p).map_err(|_|"无法暂存所选对话。")?;
+        let file=fs::File::create_new(&p).map_err(|_|"无法暂存所选对话。")?;
         self.0.push(p.clone());
+        Ok((p,file))
+    }
+    fn single(&mut self,id:&str,v:&Value)->Res<PathBuf>{
+        let (p,mut file)=self.temporary(id)?;
         let mut result=Ok(());
         let mut count=0;
         messages(v,|user,text|{
@@ -314,12 +572,16 @@ impl Selected{
         let mut archives:BTreeMap<PathBuf,BTreeMap<usize,(String,Entry)>>=BTreeMap::new();
         let mut unique=BTreeSet::new();
         let mut checks=HashMap::new();
+        let mut convert=vec![];
         {
             let records=cache().lock().map_err(|_|CHANGED)?;
             for key in keys{
                 let key=key.as_str().ok_or(CHANGED)?;
                 if !unique.insert(key){continue}
                 let entry=records.get(key).ok_or(CHANGED)?;
+                if entry.origin=="ChatGPT 桌面"{
+                    convert.push((format!("s{}",&key[..16]),entry.clone()));continue
+                }
                 if !checks.contains_key(&entry.path){checks.insert(entry.path.clone(),version(&entry.path)?.0);}
                 if checks.get(&entry.path)!=Some(&entry.version){return Err(CHANGED.into())}
                 // The picker token is versioned for consent. A growing local
@@ -330,10 +592,27 @@ impl Selected{
                 let id=format!("s{}",&stable[..16]);
                 if let Some(part)=entry.part{
                     archives.entry(entry.path.clone()).or_default().insert(part,(id,entry.clone()));
+                }else if compressed(&entry.path)||entry.origin=="本机对话"{
+                    convert.push((id,entry.clone()));
                 }else{
                     sources.insert(id.clone(),entry.source(id,entry.path.clone()));
                 }
             }
+        }
+        for (id,entry) in convert{
+            let (path,file)=self.temporary(&id)?;
+            let mut out=std::io::BufWriter::new(file);
+            if entry.origin=="ChatGPT 桌面"{
+                desktop::copy_selected(&entry,&mut out)?;
+            }else{
+                visible_transcript(&entry.path,|user,text|{
+                    let role=if user{"本人"}else{"助手"};
+                    writeln!(&mut out,"## {role}\n{text}\n").map_err(|_|"无法保存所选会话。".into())
+                })?;
+                if version(&entry.path)?.0!=entry.version{return Err(CHANGED.into())}
+            }
+            out.flush().map_err(|_|"无法保存所选会话。")?;
+            sources.insert(id.clone(),entry.source(id,path));
         }
         for (path,mut parts) in archives{
             read_export(&path,|i,v|{
@@ -352,5 +631,17 @@ impl Entry{
     fn source(&self,id:String,path:PathBuf)->Source{
         Source{id,origin:self.origin.clone(),title:self.title.clone(),kind:"chat".into(),path,
             hash:self.version.clone(),characters:0,note:format!("已选对话 · {}",self.title)}
+    }
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]fn mixed_client_dates_use_the_same_clock(){
+        let utc=when(&json!("2026-12-21T03:00:01.123Z")).unwrap();
+        assert_eq!(when(&json!("2026-12-21T11:00:01.123456+08:00")),Some(utc));
+        assert_eq!(when(&json!(1797822001.123)),Some(utc));
+        assert_eq!(when(&json!(1797822001123_u64)),Some(utc));
+        assert_eq!(last_activity(&json!({"create_time":1,"mapping":{"a":{"message":{"create_time":12}}}})),Some(12000));
     }
 }

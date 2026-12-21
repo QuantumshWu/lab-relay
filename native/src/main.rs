@@ -63,6 +63,7 @@ fn run(op:&str,a:&Value)->Result<Value,String>{
       "knowledgeOpen"|"knowledgeClear"|"knowledgePublished"|"knowledgeFolder"|"knowledgePin"=>knowledge::handle(op,a),
       "studyPick"=>evidence::pick(a),
       "chatCatalog"=>conversations::list(a),
+      "desktopCatalog"|"desktopRead"|"desktopPoll"|"desktopCancel"|"desktopForget"=>conversations::desktop::handle(op,a),
       "assistant"=>Ok(workspace::assistant(id)?.unwrap_or(Value::Null)),
       "saveAssistant"=>{
           let kind=a["kind"].as_str().unwrap_or("");
@@ -162,7 +163,7 @@ fn boot()->Result<(),String>{
           break;
         }
         if smoke && !matches!(req["op"].as_str(),Some("manual"|"create"|"list"|"skills"|"publish"|"rollback"|"skill"|"backup"|"restore"|"access")){continue}
-        if matches!(req["op"].as_str(),Some("chatCatalog"|"refreshBotName")){
+        if matches!(req["op"].as_str(),Some("chatCatalog"|"refreshBotName"|"desktopPoll"|"desktopRead")){
           // ZIP indexing can take time. Keep window messages responsive.
           let dest=proxy.clone();
           std::thread::spawn(move||{let _=dest.send_event(Signal::Reply(reply(&req)));});
@@ -340,6 +341,12 @@ fn main(){
                     "stats":data["stats"],"visibleChapters":data["topics"].as_array().map_or(0,Vec::len)}));return
             }
             Ok(_)=>std::process::exit(3),
+            Err(e)=>{eprintln!("{}",output::clean(&e));std::process::exit(2)}
+        }
+    }
+    if env::args().nth(1).as_deref()==Some("--conversation-counts"){
+        match conversations::counts(){
+            Ok(v)=>{println!("{v}");return},
             Err(e)=>{eprintln!("{}",output::clean(&e));std::process::exit(2)}
         }
     }

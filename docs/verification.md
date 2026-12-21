@@ -64,7 +64,7 @@ quick.py 测试默认部署、应用表单、扫码回调、后台模型通道�
 
 完整套件使用 `npm run verify -- --ui --window --codex-local --claude-local --journey --desktop --parallel`。设置 `LABRELAY_CLAUDE_TEST` 为本机 Claude Code 可执行文件。除基础环境外需要 Pillow、ReportLab 和 openpyxl 生成合成测试材料。正式程序不依赖 Windows Python。
 
-- 用 python -B tests/study.py codex --all 和 python -B tests/study.py claude 在隔离桌面通过真实客户端与模拟模型检查来源清单、对话范围、草稿保存、项目选择和发布。
+- 用 python -B tests/study.py codex --all 和 python -B tests/study.py claude 在隔离桌面通过真实客户端与模拟模型检查来源清单、桌面同步与选取范围、压缩记录、草稿保存、项目选择和发布。运行 LabTwin.exe --conversation-counts 只打印各来源数量，不显示标题或正文。
 - `tests/study_docs.py` 在隔离容器阅读 163 页 PDF、无文字 PDF、Office 文件和 IPYNB。`tests/test_delivery.py` 覆盖同卡更新、竞态、附件失败、越界路径、用户隔离及补图。`tests/quick.py upgrade` 检查模板更新和个人状态保留。
 - 另行选择 `python -B tests/study_live.py --synthetic-topics` 和 `python -B tests/quick.py live-codex` 可使用已登录的 Codex 处理合成资料并消耗模型额度。后者在断网网关内生成图和采样数据，拦截飞书收发。两者都不代替真实飞书私聊验收。
 

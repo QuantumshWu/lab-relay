@@ -213,6 +213,10 @@ h1.step-title{margin:0;font-size:inherit}
 .chat-picker .chat-list .check .words{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
 .chat-picker .chat-list .note-long{padding-left:1.85em;font-size:.88em;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .chat-picker .note-long:empty,.import-dialog .review-list>[hidden]{display:none}
+.chat-picker .vbox[hidden]{display:none}
+.dialog:has(.chat-picker) .dialog-actions button[hidden]{display:none}
+.chat-picker .chat-list:empty{display:none}
+.chat-picker .controls>.note-long{flex:1 1 auto}
 .audience-editor>[hidden]{display:none}
 .audience-editor .member-name{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .audience-editor .member-role{flex:0 0 auto}

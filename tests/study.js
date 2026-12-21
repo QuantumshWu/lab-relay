@@ -6,7 +6,7 @@
     await click("选择记忆与技能")
     await until("ready",()=>find("蒸馏全部"))
     if(!includeChats)await until("copied-knowledge",()=>find("移入的主题")&&find("另一台电脑的成果"))
-    const opt="包含本机 Codex / Claude Code 对话"
+    const opt="包含对话"
     if(find(opt).getAttribute("aria-checked")!=="false")throw Error("unexpected-history")
     if(includeChats){
       await click(opt)
@@ -21,11 +21,20 @@
       await click("探测器标定")
       await click("取消",".chat-picker + * button, dialog:last-of-type button")
       await until("preserved",()=>find("改选 · 1 条"))
-      await click("选 ChatGPT 导出包")
+      await click("改选 · 1 条")
+      await click("压缩后的对话")
+      await click("添加导出包")
       await until("chat-file",()=>find("相位漂移复测"))
       await click("相位漂移复测")
-      await click("确认选择 · 1")
-      await until("chat-set",()=>find("导出对话 · 1 条"))
+      await click("同步 ChatGPT")
+      await until("desktop",()=>document.querySelector(".chat-picker")?.innerText.includes("已同步 97 条"),18000)
+      await fill("搜索对话","归档的桌面")
+      if(!find("归档的桌面对话"))throw Error("archived-desktop")
+      await fill("搜索对话","实验笔记")
+      await click("桌面端实验笔记")
+      await trace("desktopchat")
+      await click("确认选择 · 4")
+      await until("chat-set",()=>find("改选 · 4 条"),18000)
     }
     await trace("studyinput")
     await click("蒸馏全部")

@@ -33,7 +33,16 @@ $rustFlags+="--remap-path-prefix=$repo=/labtwin"
 $env:CARGO_ENCODED_RUSTFLAGS=$rustFlags -join [char]31
 $params=@($Action,'--manifest-path',(Join-Path $repo 'native\Cargo.toml'),'--target',$target,'--release','-j','4')
 $params+='--locked'
-if(Test-Path (Join-Path $rust 'bin\cargo.exe')){$params+='--offline'}
+if(Test-Path (Join-Path $rust 'bin\cargo.exe')){
+  # New readers are part of the EXE. Fetch the pinned crates once on a
+  # maintainer's first build, then keep using the offline cache.
+  if(!(Test-Path "$env:CARGO_HOME\registry\cache\*\ruzstd-0.9.1.crate") -or
+     !(Test-Path "$env:CARGO_HOME\registry\cache\*\twox-hash-2.1.5.crate")){
+    cargo fetch --locked --manifest-path (Join-Path $repo 'native\Cargo.toml') --target $target
+    if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
+  }
+  $params+='--offline'
+}
 if($Filter){$params+=$Filter}
 cargo @params
 if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}

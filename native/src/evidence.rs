@@ -43,10 +43,21 @@ fn read_once(p:&Path)->Res<(fs::File,Vec<u8>)>{
     Ok((f,bytes))
 }
 
+// A user-selected export has a different contract from a research attachment.
+// ZIPs can contain gigabytes of images. The reader streams only chat records.
+pub(crate) fn chat_file(p:&Path)->bool{
+    let name=p.file_name().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
+    let raw=p.to_string_lossy();
+    p.is_absolute()&&!raw.starts_with(r"\\")&&!raw.chars().skip(2).any(|c|c==':'||c.is_control())&&
+        !p.components().any(|c|matches!(c,std::path::Component::ParentDir))&&
+        !matches!(name.as_str(),"auth.json"|"credentials.json"|"secrets.json")&&
+        (matches!(ext(p).as_str(),"zip"|"json"|"jsonl")||name.ends_with(".jsonl.zst"))&&
+        p.ancestors().all(|a|workspace::check_link(a).is_ok())&&p.is_file()
+}
 pub fn pick(a:&Value)->Res<Value>{
     // Fixed, foreground Windows file dialog launched only by a local button.
     let command=if a["export"]==true{
-        r#"$d=New-Object System.Windows.Forms.OpenFileDialog; $d.Multiselect=$true; $d.Filter='ChatGPT / Claude|*.zip;*.json;*.jsonl'; if($d.ShowDialog() -eq 'OK'){[Console]::Write((ConvertTo-Json -Compress -InputObject @($d.FileNames)))}"#
+        r#"$d=New-Object System.Windows.Forms.OpenFileDialog; $d.Multiselect=$true; $d.Filter='ChatGPT / Codex / Claude|*.zip;*.json;*.jsonl;*.jsonl.zst'; if($d.ShowDialog() -eq 'OK'){[Console]::Write((ConvertTo-Json -Compress -InputObject @($d.FileNames)))}"#
     }else if a["folder"]==true{
         r#"$d=New-Object System.Windows.Forms.FolderBrowserDialog; $d.ShowNewFolderButton=$false; if($d.ShowDialog() -eq 'OK'){[Console]::Write((ConvertTo-Json -Compress -InputObject @($d.SelectedPath)))}"#
     }else{
@@ -58,6 +69,10 @@ pub fn pick(a:&Value)->Res<Value>{
     if !res.status.success(){return Err("文件选择失败。".into())}
     if res.stdout.is_empty(){return Ok(json!([]))}
     let paths:Vec<PathBuf>=serde_json::from_slice(&res.stdout).map_err(|_|"未能取得选中的资料。")?;
+    if a["export"]==true{
+        if paths.iter().any(|p|!chat_file(p)){return Err("请选择普通本地 ZIP、JSON、JSONL 或 JSONL.ZST 对话文件。".into())}
+        return Ok(json!(paths))
+    }
     if paths.iter().any(|p|!allowed_path(p)||(!p.is_dir()&&!supported(p))){return Err("请只选择受支持的普通本机文件或项目文件夹。".into())}
     Ok(json!(paths))
 }

@@ -199,18 +199,18 @@ export class Review {
     const guide=area("","整理要求","告诉助手你最希望保留的经验、项目或约定。",3800)
     guide.rows=2
     const paths=new Set<string>()
-    let local=emptyChats(),imports=emptyChats()
+    let chats=emptyChats()
     const files=wrap("vbox")
-    const localChats=checkBox("包含本机 Codex / Claude Code 对话",on=>{
-      if(!on){local=emptyChats();refreshButton();return}
+    const localChats=checkBox("包含对话",on=>{
+      if(!on){chats=emptyChats();void api("desktopCancel",{forget:true}).catch(()=>{});refreshButton();return}
       setChecked(localChats,false)
-      void selectChats(true)
+      void selectChats()
     })
-    const changeChats=action("改选",()=>selectChats(true),"quiet")
-    async function selectChats(onMachine:boolean){
+    const changeChats=action("改选",()=>selectChats(),"quiet")
+    async function selectChats(){
       try{
-        const result=await chooseChats(onMachine?local:imports,onMachine)
-        if(result){if(onMachine)local=result;else imports=result}
+        const result=await chooseChats(chats)
+        if(result)chats=result
       }catch(e){status.textContent=e instanceof Error?e.message:String(e)}
       finally{refreshButton()}
     }
@@ -231,11 +231,9 @@ export class Review {
       refreshButton()
     }
     function refreshButton(){
-      const history=local.selected.size+imports.selected.size
-      setChecked(localChats,!!local.selected.size)
-      changeChats.hidden=!local.selected.size
-      changeChats.textContent="改选 · "+local.selected.size+" 条"
-      exported.textContent=imports.selected.size?"导出对话 · "+imports.selected.size+" 条":"选 ChatGPT 导出包"
+      const history=chats.selected.size
+      setChecked(localChats,!!history)
+      changeChats.textContent=history?"改选 · "+history+" 条":"ChatGPT / Codex / Claude Code"
       const known=saved.framework===5&&!!saved.revision
       allStart.disabled=!ready||!(memory||skill||history||paths.size||query.value.trim()||known)
       allStart.textContent=query.value.trim()?"蒸馏所选范围":known?(saved.finished?"更新蒸馏":"继续蒸馏"):"蒸馏全部"
@@ -251,15 +249,13 @@ export class Review {
         const term=query.value.trim()
         this.task={scope:term||paths.size?"custom":"all",query:term,
           instructions:guide.value.trim(),paths:[...paths],
-          conversationIds:[...new Set([...local.selected,...imports.selected])],revision:saved.revision}
+          conversationIds:[...chats.selected],revision:saved.revision}
         dialog.close("study")
       }catch(error){refreshButton();status.textContent=String(error)}
     }
     const allStart=action("蒸馏全部",begin,"primary")
     allStart.disabled=true
     query.oninput=refreshButton
-    const exported=action("选 ChatGPT 导出包",()=>selectChats(false),"quiet")
-    exported.title="可选择 ChatGPT 或 Claude 的对话 ZIP、JSON。不会自动读取云端。"
     const browse=action("添加文件",()=>pick(false))
     extra.append(summaryLabel("自选范围与补充资料（可选）"),wrap("section-body",query,guide,
       row(browse,action("授权项目目录",()=>pick(true)),space()),
@@ -294,7 +290,7 @@ export class Review {
         if(prev){this.drafts.set(x.key,prev);this.chosen.set(x.key,prev)}
         else{this.drafts.delete(x.key);this.chosen.delete(x.key)}
       }
-      this.originalFiles.clear();paths.clear();local=emptyChats();imports=emptyChats();apply(data);changed()
+      this.originalFiles.clear();paths.clear();chats=emptyChats();apply(data);changed()
     })
     reset.hidden=true
     const sections:Record<string,string>={OVERVIEW:"研究地图",SOUL:"研究与交流习惯",MEMORY:"研究记忆",SKILL:"操作方法",
@@ -462,7 +458,7 @@ export class Review {
       render()
     }
     void api<Save>("knowledgeOpen",{library:true,preview:true}).then(apply).catch(e=>{status.textContent=String(e)})
-    ai.append(deployed,results,row(found,space(),allStart),sourceNote,row(localChats,changeChats,space(),exported),privacy,files,status,extra,row(history,space(),folder,reset))
+    ai.append(deployed,results,row(found,space(),allStart),sourceNote,row(localChats,space(),changeChats),privacy,files,status,extra,row(history,space(),folder,reset))
     page.append(ai)
     return wrap("review-list",row(tabs.root),page)
   }
