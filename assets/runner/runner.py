@@ -1,5 +1,6 @@
 """Entry point for one root job. The only protocol is a single JSON stdin/stdout frame."""
 import base64
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -20,6 +21,28 @@ SOURCE_LIMIT=12*1024*1024
 
 
 SHARED=Path("/.labtwin-python")
+PRIVATE=Path("/root/.labtwin-legacy")
+
+
+def repair_launchers(venv):
+    for script in (venv/"bin").iterdir():
+        if script.is_symlink() or not script.is_file():continue
+        with script.open("rb") as stream:head=stream.readline(4096)
+        if head.startswith(b"#!/workspace/.labtwin-spaces/") and b"/work/.venv/bin/" in head:
+            content=script.read_bytes()
+            script.write_bytes(b"#!"+os.fsencode(venv)+b"/bin/"+content.split(b"/work/.venv/bin/",1)[1])
+
+
+def keep_private_venv(legacy):
+    # r7 created venv trees with a private umask. Never copy these into
+    # the public site-packages tree or relax permissions on existing files.
+    if PRIVATE.exists() or legacy.is_symlink() or not (legacy/"pyvenv.cfg").is_file():return
+    if not (legacy/"bin/python").is_file():return
+    with tempfile.TemporaryDirectory(dir=HOME) as tmp:
+        copy=Path(tmp)/"venv"
+        shutil.copytree(legacy,copy,symlinks=True)
+        copy.rename(PRIVATE)
+    repair_launchers(PRIVATE)
 
 
 def initialize(owner):
@@ -29,29 +52,17 @@ def initialize(owner):
     (HOME/"tmp").mkdir(exist_ok=True)
     legacy=WORK/".venv"
     venv=SHARED if owner else legacy
+    if owner:keep_private_venv(legacy)
     if not (venv/"bin/python").is_file() or not (venv/"pyvenv.cfg").is_file():
         venv.parent.mkdir(parents=True,exist_ok=True)
-        # An r7 venv used absolute script headers containing the old virtual
-        # workspace prefix. Preserve its installed packages and rewrite only
-        # the prefix in script launchers. Never copy a user's entire home.
-        if owner and not legacy.is_symlink() and (legacy/"pyvenv.cfg").is_file():
-            for directory in ("bin","lib","include","share"):
-                path=legacy/directory
-                if path.is_dir() and not path.is_symlink():
-                    shutil.copytree(path,venv/directory,symlinks=True,dirs_exist_ok=True)
         subprocess.run(["/usr/local/bin/python3","-IB","-m","venv",str(venv)],
             timeout=90,check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
             env={"HOME":str(HOME),"PATH":"/usr/local/bin:/usr/bin:/bin","PIP_NO_INDEX":"1"})
-    for script in (venv/"bin").iterdir():
-        if script.is_symlink() or not script.is_file():continue
-        with script.open("rb") as stream:head=stream.readline(4096)
-        if head.startswith(b"#!/workspace/.labtwin-spaces/") and b"/work/.venv/bin/" in head:
-            content=script.read_bytes()
-            script.write_bytes(b"#!"+os.fsencode(venv)+b"/bin/"+content.split(b"/work/.venv/bin/",1)[1])
+    repair_launchers(venv)
     for site in venv.glob("lib/python*/site-packages"):
         # The user's pip packages should take precedence over the bundled ones.
         pth=site/"labtwin-science.pth"
-        paths=[] if owner else [str(SHARED/"lib"/site.parent.name/"site-packages")]
+        paths=[str((PRIVATE if owner else SHARED)/"lib"/site.parent.name/"site-packages")]
         paths.append("/opt/labtwin/science")
         pth.write_text("\n".join(paths)+"\n")
     if owner and not legacy.exists() and not legacy.is_symlink():legacy.symlink_to(venv)
@@ -68,7 +79,7 @@ def execute(task,venv,ticket):
     username="root" if os.geteuid()==0 else "member"
     env={"HOME":str(HOME),"USER":username,"LOGNAME":username,"SHELL":"/bin/bash",
          "LANG":"C.UTF-8","LC_ALL":"C.UTF-8","TERM":"dumb","DEBIAN_FRONTEND":"noninteractive",
-         "PATH":f"{venv}/bin:{HOME}/.local/bin:{SHARED}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/opt/hermes/.venv/bin",
+         "PATH":f"{venv}/bin:{HOME}/.local/bin:{PRIVATE if username=='root' else SHARED}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/opt/hermes/.venv/bin",
          "LABTWIN_WORKSPACE":str(WORK),"LABTWIN_REQUEST":str(ticket),
          "LABTWIN_HERMES_ADMIN":"1" if SERVICE.is_mount() else "0",
          "VIRTUAL_ENV":str(venv),"PYTHONUNBUFFERED":"1","PYTHONDONTWRITEBYTECODE":"1",
@@ -181,7 +192,9 @@ def run(task):
         if os.getresuid()!=(uid,uid,uid) or os.getgroups():raise PermissionError
         os.umask(0o077)
         HOME=WORK/".home"
-        venv=initialize(False)
+        with (WORK/".setup.lock").open("a") as gate:
+            fcntl.flock(gate.fileno(),fcntl.LOCK_EX)
+            venv=initialize(False)
         result=execute(task,venv,Path("/dev/null"))
         result["hermes"]={"can_apply":False}
         return result
