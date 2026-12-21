@@ -212,8 +212,8 @@ fn open_portal(url:&str)->bool{
         # Exercise the real file exchange without opening an external chat.
         bridge=src/"conversations/desktop.rs"
         code=bridge.read_text(encoding="utf8")
-        assert code.count("crate::open(url).is_ok()")==1
-        bridge.write_text(code.replace("crate::open(url).is_ok()", 'url.starts_with("codex://new?path=")'),encoding="utf8")
+        assert code.count("crate::open(&url).is_ok()")==1
+        bridge.write_text(code.replace('crate::open(&url).is_ok()', 'url.starts_with("codex://new?path=")').replace('crate::open(&url)', 'Ok(json!({"opened":url.starts_with("codex://new?path=")}))'),encoding="utf8")
         # In the study fixture only, stop at the real deployment commit. No
         # Docker/Bot binding in this test; check the prepared materials on disk.
         quick=src/"jobs/quick.rs"

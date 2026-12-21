@@ -30,23 +30,17 @@ const tools={
       a.cursor?[row("wanted","桌面端实验笔记")]:Array.from({length:95},(_,i)=>row("extra"+i,"普通对话 "+i))
     return {content:[{type:"text",text:JSON.stringify({threads,nextCursor:!a.projectId&&!a.archived&&!a.cursor?"next":null})}]}
   },
-  mcp__codex_app__read_thread:async a=>{
-    assert(existsSync(join(dir,"choice.json")));assert.equal(a.threadId,"wanted");assert.equal(a.includeOutputs,false)
-    reads++
-    const messages=a.cursor?[{type:"userMessage",content:[{type:"text",text:"DESKTOP_QUESTION"}]}]:
-      [{type:"commandExecution",command:"NO_COMMAND"},{type:"reasoning",text:"NO_REASONING"},{type:"agentMessage",text:"DESKTOP_ANSWER"}]
-    return {structuredContent:{thread:row("wanted","桌面端实验笔记"),page:{order:"newest_first",hasMore:!a.cursor,nextCursor:a.cursor?null:"p2"},turns:[{id:String(reads),items:messages}]}}
-  },
-  exec_command:async({workdir})=>{
+  mcp__codex_app__read_thread:async()=>{reads++;throw Error("Body request at selection time")},
+  exec_command:async({workdir,cmd})=>{
     assert.equal(resolve(workdir),dir)
-    const choice=join(dir,"choice.json")
-    return {exit_code:0,output:existsSync(choice)?readFileSync(choice,"utf8"):""}
+    assert.equal(cmd,"Test-Path -LiteralPath 'cancel'")
+    return {exit_code:0,output:"False"}
   },
   apply_patch:async patch=>{
     const [begin,cmd,data,done]=patch.split("\n")
     const f=cmd.slice("*** Add File: ".length)
     assert.equal(begin,"*** Begin Patch");assert.equal(done,"*** End Patch")
-    assert(f.startsWith(dir.replaceAll("\\","/")+"/")&&/\/(?:catalog|done|response-\d+|progress)\.json$/.test(f))
+    assert(f.startsWith(dir.replaceAll("\\","/")+"/")&&/\/(?:catalog|progress)\.json$/.test(f))
     assert(!data.includes("UNSELECTED_SUMMARY"))
     writeFileSync(f+".tmp",data.slice(1));renameSync(f+".tmp",f)
     return {}
@@ -55,5 +49,5 @@ const tools={
 const sync=Function(bridge+"\nreturn syncChatGPT")()
 const result=await sync(tools,embedded)
 assert.equal(result.count,97)
-assert.equal(result.selected,1);assert.equal(pages,5);assert.equal(reads,2)
-console.log("PASS: desktop history pagination and projects, title-only index, confirmed thread only, both transcript pages",createHash("sha256").update(bridge).digest("hex").slice(0,10))
+assert.equal(pages,5);assert.equal(reads,0)
+console.log("PASS: desktop history pagination and projects, title-only index, no content requests or waiting for a selection",createHash("sha256").update(bridge).digest("hex").slice(0,10))

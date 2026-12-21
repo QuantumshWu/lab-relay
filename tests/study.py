@@ -140,10 +140,13 @@ enabled=false
             assert not any(n in prompt for n in ("past.jsonl","claude-history.jsonl","synthetic-chat.zip","不选的聊天","归档中的接线图","探测器标定","UNSELECTED_QUESTION"))
             if not all_scope:
                 clips=list(root.rglob("LabTwin-chat-*.md"))
-                assert len(clips)==3
+                assert len(clips)==2
                 excerpt="\n".join(p.read_text(encoding="utf8") for p in clips)
                 assert "COMPRESSED_ANSWER" in excerpt and "NO_COMMAND" not in excerpt
-                assert excerpt.index("DESKTOP_QUESTION")<excerpt.index("DESKTOP_ANSWER") and "NO_REASONING" not in excerpt
+                assert "DESKTOP_QUESTION" not in excerpt and "DESKTOP_ANSWER" not in excerpt
+                assert all(v in prompt for v in ("threadId","wanted","桌面端实验笔记","read_thread"))
+                assert not any(v in prompt for v in ("归档的桌面对话","普通对话 0","UNSELECTED_SUMMARY","DesktopChats"))
+                assert not list(root.rglob("choice.json"))
                 assert "SELECTED_QUESTION" in excerpt and "PUBLIC_ANSWER" in excerpt
                 assert not any(text in excerpt for text in ("UNSELECTED_QUESTION","WRONG_BRANCH","NEVER_SEND_ATTACHMENTS"))
             assert "detail.md" in prompt
@@ -181,6 +184,15 @@ enabled=false
                 assert "长文末尾已到达" in str(state["topics"]) and "更新后先校准偏置" in str(state["topics"])
                 print("PASS: interrupted manuscript, resumed chapter, changed-file only and unchanged skip")
             assert bool(state["chats"])!=all_scope and state["framework"]==5
+            if not all_scope:
+                assert not list((root/"LOCALAPPDATA/LabTwin/DesktopChats").rglob("response-*.json"))
+                assert not list(root.rglob("choice.json"))
+                tasks=list((root/"Knowledge/Requests").glob("study-*.md"))
+                assert len(tasks)==1
+                task=tasks[0].read_text("utf8")
+                assert "wanted" in task and "桌面端实验笔记" in task and "read_thread" in task
+                assert not any(x in task for x in ("普通对话 0","归档的桌面对话","RAW_CHAT_SHOULD_NOT_ENTER"))
+                print("PASS: selection returned locally, agent received selected ChatGPT ID and title only at distillation")
             assert "INSTALLATION_SHOULD_NOT_ENTER" not in str(state)
             assert len(list((root/"Knowledge"/bot/"Published/v1").rglob("*.md")))==2
             assert not (root/"Knowledge"/bot/"Drafts").exists()

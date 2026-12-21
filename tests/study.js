@@ -33,8 +33,12 @@
       await fill("搜索对话","实验笔记")
       await click("桌面端实验笔记")
       await trace("desktopchat")
+      const start=performance.now()
       await click("确认选择 · 4")
-      await until("chat-set",()=>find("改选 · 4 条"),18000)
+      await until("chat-set",()=>find("改选 · 4 条"),1200)
+      if(performance.now()-start>1300)throw Error("selection-waited")
+      if(document.body.innerText.includes("正在读取已选对话"))throw Error("preload")
+      await trace("pickerclosed")
     }
     await trace("studyinput")
     await click("蒸馏全部")
@@ -56,6 +60,7 @@
       if(find("继续整理"))throw Error("incomplete")
       return find("查看并选择成果")
     },160000)
+    if(includeChats)await click("交给桌面 Codex")
     await click("查看并选择成果")
     if(long){
       await until("incremental",()=>find("更新蒸馏"))

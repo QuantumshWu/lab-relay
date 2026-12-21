@@ -52,6 +52,7 @@ fn dialog_label(name:&str)->&'static str{
 struct State {
     incoming:std::collections::VecDeque<String>, steering:bool, ui:Value, reply:Option<Value>, counter:u64, cancel:bool, running:bool,
     preview:session::Preview,
+    desktop_pending:Vec<Value>,
     handoff:bool, knowledge_version:Option<u64>, completed:Option<bool>, acts:BTreeSet<String>, calls:u32, has_answer:bool, acting:bool
 }
 impl State {
@@ -126,7 +127,7 @@ impl Job{
             "active":true,"status":"starting","started":stamp(),"updated":stamp(),"rev":1,"steps":[],"events":[],
             "notice":"正在启动本机助手，等待第一次工具调用。","pending":null,"report":"","summary":""});
         let knowledge_version=cfg["version"].as_u64();
-        Arc::new(Job{cfg,study:Mutex::new(None),state:Mutex::new(State{ui,preview:Default::default(),handoff:false,knowledge_version,incoming:Default::default(),steering:false,reply:None,counter:0,cancel:false,running:true,
+        Arc::new(Job{cfg,study:Mutex::new(None),state:Mutex::new(State{ui,preview:Default::default(),desktop_pending:vec![],handoff:false,knowledge_version,incoming:Default::default(),steering:false,reply:None,counter:0,cancel:false,running:true,
             completed:None,acts:BTreeSet::new(),calls:0,has_answer:false,acting:false}),wake:Condvar::new(),disconnected:std::sync::atomic::AtomicBool::new(false),scope_signal:std::sync::atomic::AtomicU8::new(0),audience_tenant:Mutex::new(None),tool:Mutex::new(())})
     }
     fn lock(&self)->MutexGuard<'_,State>{self.state.lock().unwrap_or_else(|e|e.into_inner())}
@@ -682,10 +683,19 @@ pub fn handle(op:&str,a:&Value)->Res<Value>{
         "agentLast"=>checkpoint(),
         "agentStart"=>start(task_config(a)?),
         "agentPreview"=>Ok(json!({"text":prompt(&task_config(a)?)?})),
-        "agentDirectory"|"agentScopes"|"agentPoll"|"agentReply"|"agentSteer"|"agentCancel"=>{
+        "agentDesktop"|"agentDirectory"|"agentScopes"|"agentPoll"|"agentReply"|"agentSteer"|"agentCancel"=>{
             let job=jobs().clone().ok_or("本次窗口没有运行中的助手。")?;
             if job.lock().ui["run"]!=a["run"]{return Err("任务已经变化。".into())}
             match op{
+                "agentDesktop"=>{
+                    let s=job.lock();
+                    if s.running||s.cancel||job.cfg["task"]!="distill"||s.desktop_pending.is_empty(){
+                        return Err("本轮没有待整理的 ChatGPT 对话。".into())
+                    }
+                    let refs=s.desktop_pending.clone();
+                    drop(s);
+                    crate::conversations::desktop::handoff(&refs,&job.cfg)
+                }
                 "agentDirectory"=>{
                     let check=||->Res<()>{
                         let s=job.lock();s.ready()?;

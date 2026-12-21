@@ -4,7 +4,7 @@ import {checkBox,ComboBox,Dialog,ruledList,setChecked} from "./zlc/fluent/index.
 
 export type Conversation={id:string;title:string;source:string;project:string;modified:number;archived:boolean;desktop?:boolean;compressed?:boolean}
 type Catalog={items:Conversation[];skipped?:number;errors?:string[]}
-type Progress={state:string;prompt?:string;opened?:boolean;count?:number;received?:number;total?:number;partial?:number}
+type Progress={state:string;prompt?:string;opened?:boolean;count?:number;partial?:number}
 export type Chats={selected:Set<string>;files:string[]}
 export function emptyChats():Chats{return {selected:new Set(),files:[]}}
 
@@ -18,7 +18,7 @@ function normalized(text:string){return text.normalize("NFKC").trim().toLowerCas
 const origin=(c:Conversation)=>c.desktop?"ChatGPT":c.source
 
 // The picker is shared by local transcripts, desktop ChatGPT and user-chosen
-// exports. Only an explicit confirmation requests any ChatGPT message bodies.
+// exports. Confirming is a synchronous local selection, never a data transfer.
 export async function chooseChats(previous:Chats):Promise<Chats|undefined>{
   const d=new Dialog("选择对话")
   d.content.classList.add("import-dialog","chat-picker")
@@ -43,15 +43,14 @@ export async function chooseChats(previous:Chats):Promise<Chats|undefined>{
   const add=action("添加导出包",()=>addFiles(),"quiet","ChatGPT、Claude 导出的 ZIP 或 JSON，也可选本地 JSONL 和 JSONL.ZST")
   const desktop=action("同步 ChatGPT",()=>syncDesktop())
   const forget=action("清除本机目录",async()=>{
-    if(!await ask("清除 ChatGPT 标题目录","只清除此 Windows 账户中 LabTwin 缓存的 ChatGPT 目录和已选副本。原对话与机器人资料不变。","清除"))return
+    if(!await ask("清除 ChatGPT 标题目录","只清除此 Windows 账户中 LabTwin 缓存的 ChatGPT 标题目录。原对话与机器人资料不变。","清除"))return
     await api("desktopForget");await load()
   },"quiet","仅清除 LabTwin 的 ChatGPT 标题缓存")
   forget.hidden=true
   const waiting=wrap("vbox")
   waiting.hidden=true
-  const confirm=action("确认选择",()=>save(),"primary")
   d.addAction("取消","cancel")
-  d.actions.append(confirm)
+  const confirm=d.addAction("确认选择","save","primary")
   d.content.append(row(search,wrap("field-control",filter.root)),row(counts,space(),desktop,add),waiting,
     row(status,space(),bulk,clear,reload),list,notice)
   d.actions.prepend(forget,space())
@@ -127,7 +126,7 @@ export async function chooseChats(previous:Chats):Promise<Chats|undefined>{
       source=prefer;search.value=""
       const warning=[old>selected.size?"部分已选会话发生变化，请重新选择。":"",
         r.skipped?r.skipped+" 份文件未能读取。":"",...(r.errors??[])].join("")
-      notice.textContent=warning||([...entries.values()].some(c=>c.desktop)?"只读取确认勾选的桌面对话。":"桌面端的 ChatGPT 和 Codex 分开保存。点「同步 ChatGPT」获取对话目录。")
+      notice.textContent=warning||([...entries.values()].some(c=>c.desktop)?"确认仅保存勾选。开始蒸馏时才把所选对话交给助手。":"桌面端的 ChatGPT 和 Codex 分开保存。点「同步 ChatGPT」获取对话目录。")
       filters()
     }catch(e){notice.textContent=e instanceof Error?e.message:String(e)}
     finally{if(d.root.isConnected){setBusy(false);render();search.focus()}}
@@ -136,32 +135,30 @@ export async function chooseChats(previous:Chats):Promise<Chats|undefined>{
     const more=await api<string[]>("studyPick",{export:true})
     if(more.length)await load("",more)
   }
-  async function exchange(op:string,ids:string[]=[]){
+  async function syncTitles(){
     const current=++operation
     setBusy(true);waiting.hidden=false;notice.textContent=""
-    const reading=op==="desktopRead"
-    const hint=note(reading?"正在读取已选 ChatGPT 对话…":"正在打开桌面端…")
+    const hint=note("正在打开桌面端…")
     const stop=action("停止同步",async()=>{
       operation++
       await api("desktopCancel")
       setBusy(false);notice.textContent="已停止同步。"
     },"quiet")
     waiting.replaceChildren(hint,row(stop))
-    let state=await api<Progress>(op,{ids})
+    let state=await api<Progress>("desktopCatalog")
     if(state.prompt&&d.root.isConnected){
       const text=state.prompt
       const copy=action("复制同步请求",async()=>{
         try{await navigator.clipboard.writeText(text);hint.textContent="在桌面应用的 Codex 新对话里粘贴并发送，完成后回到这里。"}
         catch{const field=document.createElement("textarea");field.readOnly=true;field.value=text;waiting.append(field);field.select()}
       },"quiet")
-      hint.textContent=state.opened?"请在弹出的 Codex 对话里按一次发送，然后回到这里。"+(reading?"只读取已勾选内容。":"先同步标题，等你勾选。"):
+      hint.textContent=state.opened?"请在弹出的 Codex 对话里按一次发送，然后回到这里。只同步标题。":
         "请复制同步请求，在 ChatGPT 桌面应用的 Codex 对话里粘贴发送。"
       waiting.replaceChildren(hint,row(copy,space(),stop))
     }
     while(current===operation&&d.root.isConnected){
-      if(state.state==="ready"||state.state==="listed")return state
-      if(state.state==="reading")hint.textContent="正在读取已选对话　"+(state.received??0)+" / "+(state.total??ids.length)
-      else if(state.count)hint.textContent="已读取 "+state.count+" 个 ChatGPT 标题，正在继续加载…"
+      if(state.state==="listed")return state
+      if(state.count)hint.textContent="已读取 "+state.count+" 个 ChatGPT 标题，正在继续加载…"
       await new Promise(resolve=>setTimeout(resolve,850))
       if(current!==operation||!d.root.isConnected)return
       state=await api<Progress>("desktopPoll")
@@ -169,22 +166,10 @@ export async function chooseChats(previous:Chats):Promise<Chats|undefined>{
   }
   async function syncDesktop(){
     try{
-      const result=await exchange("desktopCatalog")
+      const result=await syncTitles()
       if(!result||!d.root.isConnected)return
       await load("ChatGPT")
-      notice.textContent=result.partial?"部分项目或归档无法读取。可重试同步或添加导出包。":"已同步 "+result.count+" 条桌面对话标题。确认选择后才读取正文。"
-    }catch(e){notice.textContent=e instanceof Error?e.message:String(e);setBusy(false)}
-  }
-  async function save(){
-    if(busy)return
-    const ids=[...selected].filter(k=>entries.get(k)?.desktop)
-    try{
-      if(ids.length){
-        const result=await exchange("desktopRead",ids)
-        if(!result||!d.root.isConnected)return
-        if(result.partial&&!await ask("部分对话被截断",result.partial+" 条对话在桌面端返回的文字不完整。需要完整记录可改用官方导出包。","使用可见部分")){setBusy(false);return}
-      }else{await api("desktopCancel",{forget:true})}
-      d.close("save")
+      notice.textContent=result.partial?"部分项目或归档无法读取。可重试同步或添加导出包。":"已同步 "+result.count+" 条桌面对话标题。确认只保存勾选。"
     }catch(e){notice.textContent=e instanceof Error?e.message:String(e);setBusy(false)}
   }
   search.oninput=render
@@ -193,7 +178,7 @@ export async function chooseChats(previous:Chats):Promise<Chats|undefined>{
   void load()
   if(await answer!=="save"){
     operation++
-    await api("desktopCancel").catch(()=>{})
+    if(!waiting.hidden)void api("desktopCancel").catch(()=>{})
     return
   }
   return {selected,files:[...files]}

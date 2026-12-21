@@ -1029,7 +1029,7 @@ dependencies = [
 
 [[package]]
 name = "lab-relay"
-version = "1.6.2"
+version = "1.6.3"
 dependencies = [
  "base64",
  "ruzstd",

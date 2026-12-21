@@ -63,7 +63,7 @@ fn run(op:&str,a:&Value)->Result<Value,String>{
       "knowledgeOpen"|"knowledgeClear"|"knowledgePublished"|"knowledgeFolder"|"knowledgePin"=>knowledge::handle(op,a),
       "studyPick"=>evidence::pick(a),
       "chatCatalog"=>conversations::list(a),
-      "desktopCatalog"|"desktopRead"|"desktopPoll"|"desktopCancel"|"desktopForget"=>conversations::desktop::handle(op,a),
+      "desktopCatalog"|"desktopPoll"|"desktopCancel"|"desktopForget"=>conversations::desktop::handle(op),
       "assistant"=>Ok(workspace::assistant(id)?.unwrap_or(Value::Null)),
       "saveAssistant"=>{
           let kind=a["kind"].as_str().unwrap_or("");
@@ -163,7 +163,7 @@ fn boot()->Result<(),String>{
           break;
         }
         if smoke && !matches!(req["op"].as_str(),Some("manual"|"create"|"list"|"skills"|"publish"|"rollback"|"skill"|"backup"|"restore"|"access")){continue}
-        if matches!(req["op"].as_str(),Some("chatCatalog"|"refreshBotName"|"desktopPoll"|"desktopRead")){
+        if matches!(req["op"].as_str(),Some("chatCatalog"|"refreshBotName"|"desktopPoll")){
           // ZIP indexing can take time. Keep window messages responsive.
           let dest=proxy.clone();
           std::thread::spawn(move||{let _=dest.send_event(Signal::Reply(reply(&req)));});

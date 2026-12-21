@@ -202,7 +202,7 @@ export class Review {
     let chats=emptyChats()
     const files=wrap("vbox")
     const localChats=checkBox("包含对话",on=>{
-      if(!on){chats=emptyChats();void api("desktopCancel",{forget:true}).catch(()=>{});refreshButton();return}
+      if(!on){chats=emptyChats();refreshButton();return}
       setChecked(localChats,false)
       void selectChats()
     })
@@ -239,7 +239,7 @@ export class Review {
       allStart.textContent=query.value.trim()?"蒸馏所选范围":known?(saved.finished?"更新蒸馏":"继续蒸馏"):"蒸馏全部"
       privacy.hidden=!history
     }
-    const privacy=note("只提供勾选的对话。所选问答可能发送至配置助手使用的模型。")
+    const privacy=note("开始蒸馏时才提交勾选清单。助手读取的内容可能发送到所选模型。")
     const begin=async()=>{
       if(allStart.disabled)return
       allStart.disabled=true

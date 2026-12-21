@@ -579,8 +579,15 @@ impl Selected{
                 let key=key.as_str().ok_or(CHANGED)?;
                 if !unique.insert(key){continue}
                 let entry=records.get(key).ok_or(CHANGED)?;
-                if entry.origin=="ChatGPT 桌面"{
-                    convert.push((format!("s{}",&key[..16]),entry.clone()));continue
+                if entry.origin==desktop::NAME{
+                    // A desktop thread is a reference, not a local transcript.
+                    // The study agent resolves it with its own authorized tools.
+                    let thread=entry.identity.as_ref().ok_or(CHANGED)?;
+                    let id=format!("s{}",&evidence::digest(format!("chatgpt\n{thread}").as_bytes())[..16]);
+                    let mut source=entry.source(id.clone(),PathBuf::new());
+                    source.note=thread.clone();
+                    sources.insert(id,source);
+                    continue
                 }
                 if !checks.contains_key(&entry.path){checks.insert(entry.path.clone(),version(&entry.path)?.0);}
                 if checks.get(&entry.path)!=Some(&entry.version){return Err(CHANGED.into())}
@@ -602,15 +609,11 @@ impl Selected{
         for (id,entry) in convert{
             let (path,file)=self.temporary(&id)?;
             let mut out=std::io::BufWriter::new(file);
-            if entry.origin=="ChatGPT 桌面"{
-                desktop::copy_selected(&entry,&mut out)?;
-            }else{
-                visible_transcript(&entry.path,|user,text|{
-                    let role=if user{"本人"}else{"助手"};
-                    writeln!(&mut out,"## {role}\n{text}\n").map_err(|_|"无法保存所选会话。".into())
-                })?;
-                if version(&entry.path)?.0!=entry.version{return Err(CHANGED.into())}
-            }
+            visible_transcript(&entry.path,|user,text|{
+                let role=if user{"本人"}else{"助手"};
+                writeln!(&mut out,"## {role}\n{text}\n").map_err(|_|"无法保存所选会话。".into())
+            })?;
+            if version(&entry.path)?.0!=entry.version{return Err(CHANGED.into())}
             out.flush().map_err(|_|"无法保存所选会话。")?;
             sources.insert(id.clone(),entry.source(id,path));
         }

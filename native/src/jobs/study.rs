@@ -18,6 +18,7 @@ fn hints(library:&Library)->Vec<(String,String)>{
     let mut rows=Vec::new();
     let mut files=BTreeMap::new();
     for x in library.sources.values(){
+        if x.path.as_os_str().is_empty(){continue}
         let path=x.path.to_string_lossy().replace('\\',"/").to_lowercase();
         let leaf=path.rsplit('/').next().unwrap_or_default().to_string();
         let title=crate::output::clean(&safe(&x.title,42));
@@ -411,7 +412,10 @@ impl Changes{
             if added{change.added+=1}
             if modified{change.modified+=1}
             let pending=resume&&old["pending"].as_bool().unwrap_or(old["status"]!="已引用");
-            let needed=added||modified||new_request||pending;
+            // Unresolved ChatGPT references must remain eligible for an
+            // explicit retry, even if other sources finished successfully.
+            let needed=added||modified||new_request||pending||
+                (s.origin==crate::conversations::desktop::NAME&&old["status"]!="已引用");
             if needed{change.work.insert(s.id.clone());}
             let status=if !added&&old["status"]=="已引用"{"已引用"}else{"已列出"};
             data["sources"][&s.id]=json!({"title":s.title,"hash":s.hash,"origin":s.origin,
@@ -499,6 +503,10 @@ pub(super) fn run(job:&Session)->Res<()>{
     let note=if fresh{format!("已列出 {} 份个人资料，交给本机助手直接查阅。",library.sources.len())}
         else{format!("{}。本轮需查阅 {} 份。",changes.description(),changes.work.len())};
     job.lock().push("step",&note);
+    let desktop=library.sources.values().filter(|s|changes.work.contains(&s.id)).filter_map(|s|s.desktop_ref()).collect::<Vec<_>>();
+    if !desktop.is_empty(){
+        job.lock().push("step",&format!("已将 {} 条 ChatGPT 对话的标题与编号列入清单，正文由助手按需查阅。",desktop.len()));
+    }
     if changes.work.is_empty()&&!fresh&&!resume{
         study.collect(true)?;
         let summary=if changes.missing>0{format!("{}。已保留原稿并标记缺失来源，请核对后再选。",changes.description())}
@@ -522,6 +530,13 @@ pub(super) fn run(job:&Session)->Res<()>{
     let parsed=study.flush(true);
     let mut st=job.lock();
     let cancelled=st.cancel;
+    if !cancelled{
+        let remaining=desktop.into_iter().filter(|v|study.data["sources"][field(v,"source")]["status"]!="已引用").collect::<Vec<_>>();
+        if !remaining.is_empty(){
+            st.ui["desktopPending"]=json!(remaining.len());
+            st.desktop_pending=remaining;
+        }
+    }
     let ok=parsed.is_ok()&&result.is_ok()&&!cancelled&&usable(&study.data)&&
         (before!=study.stamp||resume&&changes.work.is_empty()&&field(&study.data,"unfinished").is_empty());
     st.completed=Some(ok);
@@ -555,6 +570,7 @@ pub(super) fn run(job:&Session)->Res<()>{
     if ok&&cfg["id"]==knowledge::LOCAL{
         knowledge::export_local(&study.data)?;
     }
+    if !ok&&!job.lock().desktop_pending.is_empty(){return Err("所选 ChatGPT 对话没有生成可用章节。可直接交给桌面 Codex 整理。".into())}
     if !ok{return Err("助手没有交回可用的新专题。已保留草稿，详情可查看助手答复。".into())}
     Ok(())
 }
