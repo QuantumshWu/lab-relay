@@ -80,6 +80,7 @@ def local_task(args,target,field):
 
 
 def delegate(args,**kwargs):
+    parent=None
     try:
         ctx=current()
         agent=args.get("agent")
@@ -93,12 +94,16 @@ def delegate(args,**kwargs):
         messages=[{"role":"system","content":CHILD},{"role":"user","content":task}]
         runs=[]; staged=[]; start=time.monotonic()
         parent=delivery.find(ctx)
+        deadline=start+1100
+        parent.stage_owner=name
         for i in range(9):
-            if time.monotonic()-start>1100 or not delivery.find(ctx) or parent.cancelled:break
-            delivery.stage(ctx,f"{name} 正在{'核对计算结果' if runs else '设计计算方法'} · 第 {i+1} 轮")
+            if time.monotonic()>=deadline or delivery.find(ctx) is not parent or parent.cancelled:break
+            delivery.stage(ctx,f"正在等待 {name} 返回下一步 · 第 {i+1} 次请求")
+            revision=parent.revision
             response=post("chat/completions",{"model":"labrelay-local","messages":messages,
-                "tools":[SHELL],"tool_choice":"auto","stream":False,"labtwin_research":True,"labtwin_coder":agent},875,parent.token)
-            if parent.cancelled:break
+                "tools":[SHELL],"tool_choice":"auto","stream":False,"labtwin_research":True,"labtwin_coder":agent,
+                "labtwin_deadline":deadline},min(875, max(1, deadline-time.monotonic()+5)),parent.token)
+            if parent.cancelled or delivery.find(ctx) is not parent:break
             if response.get("labtwin_error"):
                 return encode({"agent":agent,"error":response["labtwin_error"],"exit_codes":runs,"staged":staged})
             msg=response["choices"][0]["message"]
@@ -115,16 +120,24 @@ def delegate(args,**kwargs):
             if len(calls)!=1 or calls[0]["function"]["name"]!="lab_shell":raise ValueError("Tool scope")
             call=calls[0]; cmd=json.loads(call["function"]["arguments"])["command"]
             if not isinstance(cmd,str) or not 0<len(cmd.encode())<=256*1024:raise ValueError("Empty program")
-            if not office.authorized(ctx) or not delivery.find(ctx):break
-            delivery.stage(ctx,f"{name} 正在独立工作区执行计算 · 第 {len(runs)+1} 次")
-            result=json.loads(run({"command":cmd,"task":ticket,"timeout":300},ctx=ctx))
+            if not office.authorized(ctx) or delivery.find(ctx) is not parent or parent.cancelled:break
+            remaining=int(deadline-time.monotonic())
+            if remaining<=0:break
+            if revision!=parent.revision:
+                # The provider applies steering in flight. Never run a tool
+                # produced under older conditions after a late correction.
+                messages.append({"role":"developer","content":"Review the latest user correction before executing. The previous proposed command was not run."})
+                continue
+            result=json.loads(run({"command":cmd,"task":ticket,"timeout":min(300,remaining)},ctx=ctx))
             runs.append(result.get("status"))
             staged.extend(result.get("delivery",{}).get("staged",[]))
             messages.append(msg)
             messages.append({"role":"tool","tool_call_id":call["id"],"content":encode(result)[:16000]})
-        return encode({"agent":agent,"error":"独立任务已达到轮次或时间上限。","exit_codes":runs,"staged":staged})
+        return encode({"task_id":ticket,"agent":agent,"error":"独立任务已停止或达到轮次或时间上限。请先检查任务目录和已生成文件，不要重复执行。","exit_codes":runs,"staged":staged})
     except Exception:
         return encode({"error":"无法完成编程委托，请检查模型连接和本轮工作容器。不要重复有副作用的命令。"})
+    finally:
+        if parent:parent.stage_owner=""
 
 def report_stem(src):
     """Use a bounded plain title rather than exposing a path or TeX commands."""

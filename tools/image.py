@@ -7,9 +7,9 @@ from pathlib import Path, PurePosixPath
 import hashlib,io,gzip,json,tarfile,zipfile
 ROOT=Path(__file__).resolve().parents[1]
 OUT=ROOT/'assets/image'
-LAYER_SHA='a5fc9d94c278810f17e7614490911c6af5d57af1f9254c3573f97750216d8bc8'
+LAYER_SHA='23e8e44924d59ee30b3d5fcbce4d3875cb811f55fe458a4d166835f22572bf5d'
 HERMES='d4d5a7ccb8970eb225a094b96e310c3ab72f7ce271d79e9c54e91b5e7bf2bd7b'
-TAG="ghcr.io/quantumshwu/labrelay-hermes-feishu:1.0.4-2.0.1-r12"
+TAG="ghcr.io/quantumshwu/labrelay-hermes-feishu:1.0.4-2.0.1-r13"
 BASE="ghcr.io/quantumshwu/labrelay-hermes-feishu@sha256:11129de2183355e87b26ead928b76a3b9f2c399f7f23f5fff9e03d37d21ef57c"
 COMMIT="4ddf7c2c7ed6d4664e7c17b24f17c20e94225116"
 # Each wheel is platform-independent. The base image already contains

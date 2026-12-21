@@ -59,7 +59,10 @@ class WorkspaceAPI(unittest.IsolatedAsyncioTestCase):
         t=delivery.begin(event)
         try:
             report={"notes.pdf":b"%PDF-test", "notes.tex":b"hello"}
-            self.assertEqual(delivery.attach_bytes(ALICE,report)["staged"],list(report))
+            self.assertEqual(delivery.attach_bytes(ALICE,report)["staged"],["notes.pdf"])
+            self.assertEqual(len(t.items),1)
+            t.question="请提供报告和 LaTeX 源码"
+            self.assertEqual(delivery.attach_bytes(ALICE,{"notes.tex":report["notes.tex"]})["staged"],["notes.tex"])
             self.assertIn("error",delivery.attach_bytes(dict(ALICE,user_id="ou_bob"),report))
             self.assertIn("error",delivery.attach_bytes(ALICE,{"../report.tex":b"bad"}))
             self.assertEqual(len(t.items),2)

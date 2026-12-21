@@ -62,7 +62,7 @@ async def sample():
     recorded=office.ROOMS.get("oc_group"+chat_suffix,[])
     assert len(recorded)==1 and recorded[0]["text"]==denied, len(recorded)
     assert not office.ROOMS.get("oc_p2p"+chat_suffix)
-    print("PASS: r12 bot-only CLI and official doc skill, silent group context")
+    print("PASS: r13 bot-only CLI and official doc skill, silent group context")
     assert all(e.source.chat_id.endswith(chat_suffix) and e.source.user_id==ok_id for e in events)
     assert events[0].text==quick and "R81" in events[1].text
     import importlib
@@ -233,6 +233,17 @@ async def reply():
             await adapter._handle_message_while_active(probe,key)
             assert probe._gateway_accepted and not active.done()
             assert outbound[-1]["reply_to"]==probe.message_id and "不会触发安装" in outbound[-1]["payload"]
+            foreground=importlib.import_module(delivery.__package__+".live")
+            ctx=dict(chat_id=original.source.chat_id,message_id=original.message_id,user_id=ok_id)
+            foreground.command_start(ctx,"cargo build")
+            foreground.command_end(ctx,{"status":101,"output":"error[E0433]: cannot find `windows` in `os` UNTRUSTED_PRIVATE_OUTPUT"})
+            for question in ("卡在哪里了，为什么花了这么长时间","问题在哪","问题在哪，你说话"):
+                followup=await inbound(question)
+                await asyncio.wait_for(adapter._handle_message_while_active(followup,key),2)
+                assert followup._gateway_accepted and turn.revision==0 and not active.done()
+                assert outbound[-1]["reply_to"]==followup.message_id
+                assert "Windows" in outbound[-1]["payload"] and "UNTRUSTED" not in outbound[-1]["payload"]
+            print("PASS: three status questions returned command evidence without revising or restarting the active task")
             update=await inbound("改成 88 kHz")
             await adapter._handle_message_while_active(update,key)
             assert update._gateway_accepted and turn.revision==1

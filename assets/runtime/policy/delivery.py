@@ -54,6 +54,12 @@ class Turn:
     card_id: str = ""
     shown: str = ""
     stage: str = ""
+    stage_at: float = field(default_factory=time.monotonic)
+    last_command: str = ""
+    last_failure: str = ""
+    commands: int = 0
+    command_at: float = 0.0
+    stage_owner: str = ""
     items: dict[str, Item] = field(default_factory=dict)
     errors: dict[str, str] = field(default_factory=dict)
     finishing: bool = False
@@ -110,7 +116,9 @@ def find(ctx):
 def stage(ctx,detail):
     with GUARD:
         turn=find(ctx)
-        if turn and not turn.finishing:turn.stage=detail
+        if turn and not turn.finishing:
+            turn.stage=detail
+            turn.stage_at=time.monotonic()
 
 
 def requested_files(text):
@@ -364,11 +372,11 @@ async def tick(adapter,turn,done,delay=10,interval=900):
                 if update.get("rev")==turn.revision:
                     body=live.preview(update.get("preview"))
                     if turn.revision and update.get("accepted",0)>=turn.revision:
-                        turn.note="正在按最新补充处理。"
+                        turn.note=""
             except Exception:pass
             if done.done() or turn.finishing:return
         if body:msg=body+"\n\n…"
-        elif live_enabled and elapsed>=12:msg+=f"（已用时 {int(elapsed//12)*12} 秒）"
+        elif live_enabled and elapsed>=12:msg=live.snapshot(turn,period=12)
         elif elapsed>=60:msg+=f"（已用时 {int(elapsed//60)} 分钟）"
         if turn.note:msg=turn.note+("\n\n"+msg if not turn.cancelled else "")
         if live_enabled and elapsed<delay and not body and not turn.note and not turn.stage:

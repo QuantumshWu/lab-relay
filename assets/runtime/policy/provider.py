@@ -110,6 +110,11 @@ def routed_completion(body,token):
                 request["messages"]=messages
             r.preview=""
             r.accepted=rev
+        deadline=body.get("labtwin_deadline") if body.get("labtwin_coder") else None
+        if deadline is not None:
+            if type(deadline) not in (int,float) or not 0<deadline-time.monotonic()<=1101:
+                raise CodingError("委派已到时。请先核对已有结果。")
+        ACTIVE.deadline=deadline
         ACTIVE.current=(r,rev)
         try:
             try:result=completion(request)
@@ -117,7 +122,9 @@ def routed_completion(body,token):
                 with ROUTE_LOCK:
                     if r.rev!=rev:continue
                 raise
-        finally:ACTIVE.current=None
+        finally:
+            ACTIVE.current=None
+            ACTIVE.deadline=None
         with ROUTE_LOCK:
             if r.rev!=rev:continue
             if not body.get("labtwin_coder") and result[1]=="stop":r.answered=True
@@ -151,6 +158,9 @@ class Bridge:
         frame = {**payload, "request_id": key}
         lane = payload["type"]
         active=getattr(ACTIVE,"current",None) if lane=="completion" else None
+        budget=getattr(ACTIVE,"deadline",None) if active else None
+        def bounded(seconds):
+            return seconds if budget is None else max(0,min(seconds,budget-time.monotonic()))
         if active and not payload.get("coder") and not payload.get("learn"):frame["live"]=True
         if lane=="job":
             waiting,width,timeout=self.job_waiting,4,payload["timeout"]+245
@@ -170,7 +180,8 @@ class Bridge:
                 raise Busy()
             waiting.append(key)
             try:
-                admitted = self.changed.wait_for(ready, timeout=self.queue_timeout)
+                admitted = self.changed.wait_for(ready, timeout=bounded(self.queue_timeout))
+                if budget is not None and time.monotonic()>=budget:raise TimeoutError("delegate expired")
                 if self.closed:
                     raise ConnectionError("owner disconnected")
                 if not admitted:
@@ -191,8 +202,9 @@ class Bridge:
                     r.request=(self,key)
                     if r.rev!=rev:self.interrupt(key)
             try:
-                response = answer.get(timeout=timeout)
+                response = answer.get(timeout=bounded(timeout))
             except queue.Empty:
+                if active:self.interrupt(key)
                 raise TimeoutError("owner response timed out") from None
             if response is None:
                 raise ConnectionError("owner disconnected")

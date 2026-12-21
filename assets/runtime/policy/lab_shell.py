@@ -63,6 +63,8 @@ def run(args, **kwargs):
                 lambda path:feishu_actions.work_file(path,ctx=ctx,task=task))
         return json.dumps(result, ensure_ascii=False)
     except Exception:
+        if staging and "turn" in locals() and turn and turn.command_at:
+            live.command_end(ctx,{"error":"no receipt"})
         return json.dumps({"error":"未收到独立容器的完整执行结果。请检查本机通道和工作卷，避免重复执行。"},ensure_ascii=False)
 
 
@@ -184,8 +186,11 @@ def register(ctx):
     research.register(ctx)
     if os.getenv("LABRELAY_GATEWAY") == "1":
         from .feishu_link import install
-        from . import learning
+        from . import learning,live
         ctx.register_hook("pre_llm_call",learning.presentation)
+        ctx.register_hook("pre_api_request",live.model_start)
+        ctx.register_hook("pre_auxiliary_call",live.aux_start)
+        ctx.register_hook("post_auxiliary_call",live.aux_end)
         install()
     ctx.register_hook("post_gateway_admission", async_admitted)
     ctx.register_tool(name="lab_feishu",toolset="lab_shell",

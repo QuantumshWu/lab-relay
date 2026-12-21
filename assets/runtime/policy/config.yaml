@@ -4,7 +4,12 @@ model:
   default: labrelay-local
   base_url: http://127.0.0.1:18761/v1
   api_mode: chat_completions
-  context_length: 65536
+  context_length: 131072
+# The delegate has its own 1100 s budget. Allow its last bounded shell
+# request (including host cleanup) to return before Hermes releases the turn.
+timeouts:
+  tools:
+    sequential_call: 1500
 context_file_max_chars: 262144
 tools:
   tool_search:
