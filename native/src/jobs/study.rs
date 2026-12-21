@@ -506,6 +506,18 @@ pub(super) fn run(job:&Session)->Res<()>{
     let desktop=library.sources.values().filter(|s|changes.work.contains(&s.id)).filter_map(|s|s.desktop_ref()).collect::<Vec<_>>();
     if !desktop.is_empty(){
         job.lock().push("step",&format!("已将 {} 条 ChatGPT 对话的标题与编号列入清单，正文由助手按需查阅。",desktop.len()));
+        // The default standalone CLI does not inherit the desktop's history
+        // tools. A desktop-only update belongs directly in that client.
+        if desktop.len()==changes.work.len()&&cfg["kind"]=="codex"&&field(cfg,"custom").is_empty()
+            &&cfg["unattended"]!=true&&field(&study.data,"unfinished").is_empty(){
+            job.lock().ready()?;
+            crate::conversations::desktop::handoff(&desktop,cfg)?;
+            let mut s=job.lock();
+            s.completed=Some(false);
+            s.ui["desktopSent"]=json!(true);
+            s.ui["summary"]=json!(format!("本轮只需整理 {} 条 ChatGPT 对话。请在桌面 Codex 里发送预填请求，完成后点「查看本机成果」。",desktop.len()));
+            return Ok(())
+        }
     }
     if changes.work.is_empty()&&!fresh&&!resume{
         study.collect(true)?;
@@ -530,6 +542,7 @@ pub(super) fn run(job:&Session)->Res<()>{
     let parsed=study.flush(true);
     let mut st=job.lock();
     let cancelled=st.cancel;
+    let substantive=desktop.is_empty()||topic_hashes(&study.data)!=study.data["before"];
     if !cancelled{
         let remaining=desktop.into_iter().filter(|v|study.data["sources"][field(v,"source")]["status"]!="已引用").collect::<Vec<_>>();
         if !remaining.is_empty(){
@@ -537,7 +550,7 @@ pub(super) fn run(job:&Session)->Res<()>{
             st.desktop_pending=remaining;
         }
     }
-    let ok=parsed.is_ok()&&result.is_ok()&&!cancelled&&usable(&study.data)&&
+    let ok=parsed.is_ok()&&result.is_ok()&&!cancelled&&usable(&study.data)&&substantive&&
         (before!=study.stamp||resume&&changes.work.is_empty()&&field(&study.data,"unfinished").is_empty());
     st.completed=Some(ok);
     let updated=study.data["topics"].as_array().into_iter().flatten().filter(|x|

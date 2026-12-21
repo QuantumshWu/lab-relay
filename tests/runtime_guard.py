@@ -117,7 +117,7 @@ class GuardTest(unittest.TestCase):
         compose = yaml.safe_load((RUNTIME / "compose.yaml").read_text(encoding="utf-8"))
         self.assertEqual(set(compose["services"]), {"hermes","work"})
         service = compose["services"]["hermes"]
-        self.assertEqual(service["image"], "ghcr.io/quantumshwu/labrelay-hermes-feishu:1.0.4-2.0.1-r11")
+        self.assertEqual(service["image"], "ghcr.io/quantumshwu/labrelay-hermes-feishu:1.0.4-2.0.1-r12")
         self.assertEqual(service["pull_policy"], "never")
         recipe = (RUNTIME.parent/"image"/"Dockerfile").read_text()
         self.assertRegex(recipe, r"^FROM ghcr\.io/quantumshwu/labrelay-hermes-feishu@sha256:[0-9a-f]{64}")

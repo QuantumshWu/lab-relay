@@ -15,7 +15,7 @@ type Question={organization?:Invitation;organizationName?:string;access?:Access;
 type ScopeCheck={total:number;granted?:number;state:string;message:string;missing?:string[];pending?:string[]}
 type Preview={epoch:number;from:number;next:number;append:string;tail:string}
 type Snapshot={desktopPending?:number;profileDraft?:Partial<Draft>;materialsApplied?:boolean;creating?:boolean;created?:boolean;study?:{cited:number;total:number;chapters:number;questions:number;chats?:number;uncited?:number};scopeCheck?:ScopeCheck;quick?:boolean;draft?:string;mode?:string;modeWarning?:string;preview?:Preview;environment?:HostState;lastText?:string;run:string;rev:number;kind:string;task:string;id:string;active:boolean;status:string;
- activity?:string;steps:{title:string;state:string;detail?:string}[];events:{seq?:number;time:number;text:string;kind:string}[];
+ activity?:string;desktopSent?:boolean;steps:{title:string;state:string;detail?:string}[];events:{seq?:number;time:number;text:string;kind:string}[];
  started:number;updated:number;notice:string;report:string;warning?:string;pending?:Question;percent?:number;currentAction?:string}
 
 
@@ -664,7 +664,7 @@ export class AgentPanel{
         this.message("LabTwin",j.notice||"本轮蒸馏已结束。")
         if(j.report&&j.report!==j.notice&&j.report!==j.lastText)this.message(assistant,j.report)
         this.reply.value=this.beforeStudy;this.beforeStudy=""
-        this.content.append(row(action(j.status==="completed"?"查看并选择成果":"继续整理",()=>this.selectMemory()),action("打开成果",()=>api("knowledgeFolder",{library:true}))))
+        this.content.append(row(action(j.desktopSent?"查看本机成果":j.status==="completed"?"查看并选择成果":"继续整理",()=>this.selectMemory()),action("打开成果",()=>api("knowledgeFolder",{library:true}))))
         if(j.desktopPending){
           const launch=action("交给桌面 Codex",async()=>{
             await api("agentDesktop",{run:j.run})

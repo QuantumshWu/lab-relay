@@ -164,11 +164,14 @@ fn configured_model(cmd:&mut Command,settings:&Value){
     }
 }
 
-fn provider(kind:&str,custom:&str,settings:&Value,role:&str)->Res<Command>{
+#[path="live_model.rs"] mod live_model;
+fn provider(kind:&str,custom:&str,settings:&Value,role:&str,live:bool)->Res<Command>{
     let mut cmd=cli::selected(kind,custom)?;
     if kind=="codex"{
-        cmd.args(["exec","--ephemeral","--skip-git-repo-check","--ignore-user-config",
-            "--sandbox","read-only","--json","--output-schema"]).arg(prepare()?);
+        if live{cmd.args(["app-server","--stdio"]);}else{
+            cmd.args(["exec","--ephemeral","--skip-git-repo-check","--ignore-user-config",
+                "--sandbox","read-only","--json","--output-schema"]).arg(prepare()?);
+        }
         for feature in ["shell_tool","view_image","image_generation","plugins","apps","hooks","memories","multi_agent","multi_agent_v2"]{
             cmd.args(["--disable",feature]);
         }
@@ -183,7 +186,7 @@ fn provider(kind:&str,custom:&str,settings:&Value,role:&str)->Res<Command>{
             && !url.contains(['@','?','#','\r','\n','"','\\']){
             cmd.args(["-c","model_provider=\"labrelay\"","-c"]).arg(format!(
                 "model_providers.labrelay={{name=\"Local Codex\",base_url={},wire_api=\"responses\",env_key=\"CODEX_API_KEY\"}}",json!(url)));
-            if let Ok(m)=env::var("OPENAI_MODEL") && !m.is_empty() && settings["model"].as_str().unwrap_or("").is_empty(){cmd.arg("--model").arg(m);}
+            if let Ok(m)=env::var("OPENAI_MODEL") && !m.is_empty() && settings["model"].as_str().unwrap_or("").is_empty(){cmd.arg("-c").arg(format!("model={}",json!(m)));}
         } else {
             configured_model(&mut cmd,settings);
             // Use the CLI's own account and default OpenAI origin. On machines
@@ -193,9 +196,10 @@ fn provider(kind:&str,custom:&str,settings:&Value,role:&str)->Res<Command>{
                 r#"model_providers.labrelay-openai={name="OpenAI",requires_openai_auth=true,wire_api="responses",supports_websockets=false}"#]);
         }
         crate::preferences::command(&mut cmd,kind,settings,false);
-        cmd.arg("-");
+        if !live{cmd.arg("-");}
     }else if kind=="claude"{
-        cmd.args(["-p","--output-format","json","--no-session-persistence","--restricted",
+        if live{cmd.args(["--include-partial-messages","--verbose"]);}
+        cmd.args(["-p","--output-format",if live{"stream-json"}else{"json"},"--no-session-persistence","--restricted",
             "--strict-mcp-config","--tools","","--disable-slash-commands","--system-prompt",role]);
         crate::preferences::command(&mut cmd,kind,settings,false);
     }else{return Err("请选择本机助手。".into())}
@@ -259,7 +263,7 @@ fn content(text:&str,request:&Value)->Res<Value>{
     }
     Ok(json!({"action":action,"value":value}))
 }
-fn complete(kind:&str,custom:&str,settings:&Value,request:&Value,closed:&AtomicBool)->Res<Value>{
+fn complete(kind:&str,custom:&str,settings:&Value,request:&Value,closed:&AtomicBool,preview:&dyn Fn(&str))->Res<Value>{
     let messages=request["messages"].as_array().filter(|m|!m.is_empty()).ok_or(INVALID)?;
     let shell=request["shell"]==true;
     if !messages.iter().all(|m|m["content"].is_string()&&matches!(m["role"].as_str(),Some("system"|"developer"|"assistant"|"user"|"tool"))){
@@ -279,7 +283,13 @@ fn complete(kind:&str,custom:&str,settings:&Value,request:&Value,closed:&AtomicB
     // Keep ordinary chat bounded. Generating complete XeLaTeX and running a
     // delegated coding turn can legitimately exceed the old 240 s deadline.
     let seconds=if request["long_turn"]==true{760}else{240};
-    let (ok,out,err)=capture_until(provider(kind,custom,settings,role)?,input.into_bytes(),seconds,kind=="codex",closed)?;
+    let live=request["live"]==true&&request["learn"]!=true&&request["coder"].is_null();
+    let cmd=provider(kind,custom,settings,role,live)?;
+    if live{
+        let raw=live_model::generate(cmd,kind=="codex",&input,settings,closed,seconds,preview)?;
+        return content(&raw,request)
+    }
+    let (ok,out,err)=capture_until(cmd,input.into_bytes(),seconds,kind=="codex",closed)?;
     if !ok{return Err(cli::failure(&format!("{} {}",String::from_utf8_lossy(&err),String::from_utf8_lossy(&out))))}
     if kind=="claude"{
         let v:Value=serde_json::from_slice(&out).map_err(|_|INVALID)?;
@@ -299,7 +309,7 @@ fn complete(kind:&str,custom:&str,settings:&Value,request:&Value,closed:&AtomicB
 }
 pub fn check(kind:&str,custom:&str)->Res<Value>{
     ready(kind,custom)?;
-    let r=complete(kind,custom,&Value::Null,&json!({"messages":[{"role":"user","content":"Reply only with the exact text LABRELAY_MODEL_OK in the value of the answer."}],"shell":false}),&AtomicBool::new(false))?;
+    let r=complete(kind,custom,&Value::Null,&json!({"messages":[{"role":"user","content":"Reply only with the exact text LABRELAY_MODEL_OK in the value of the answer."}],"shell":false,"live":true}),&AtomicBool::new(false),&|_|{})?;
     if r["action"]!="answer"||r["value"].as_str().unwrap_or("").trim()!="LABRELAY_MODEL_OK"{return Err(INVALID.into())}
     Ok(json!({"ready":true,"provider":kind}))
 }
@@ -353,7 +363,7 @@ fn read_frame(input:&mut impl BufRead)->Res<Option<Value>>{
     if line.len()>LIMIT||!line.ends_with(b"\n"){return Err(INVALID.into())}
     serde_json::from_slice(&line).map(Some).map_err(|_|INVALID.into())
 }
-fn handle_frame(id:&str,request:&Value,closed:&AtomicBool)->Res<Value>{
+fn handle_frame(id:&str,request:&Value,closed:&AtomicBool,preview:&dyn Fn(&str))->Res<Value>{
     if request["type"]=="job"{return docker::run_job(id,request)}
     if request["type"]=="compile"{
         let source=request["source"].as_str()
@@ -369,7 +379,7 @@ fn handle_frame(id:&str,request:&Value,closed:&AtomicBool)->Res<Value>{
     if let Some(agent)=chosen{
         // Dispatch only the selected tool's isolated transcript. Use that
         // CLI's own model preferences, never another vendor's model ID.
-        if agent!=kind{return complete(&agent,"",&Value::Null,&turn,closed)}
+        if agent!=kind{return complete(&agent,"",&Value::Null,&turn,closed,preview)}
     }else{
         if request["delegate"]==true{
             let alt=if kind=="codex"{"claude"}else{"codex"};
@@ -380,14 +390,14 @@ fn handle_frame(id:&str,request:&Value,closed:&AtomicBool)->Res<Value>{
             for k in ["host","instrument"]{turn[k]=json!(open&&request[k]==true)}
         }
     }
-    complete(&kind,&custom,&settings,&turn,closed)
+    complete(&kind,&custom,&settings,&turn,closed,preview)
 }
 
 // Independent queues for model turns, compilation and Docker calculations.
 // The queue lock protects receipt only. No lock is held while a CLI runs.
 // The scoped workers die with this connection, before a new one can attach.
 fn multiplex(input:&mut impl BufRead,upstream:impl Write+Send,width:usize,
-    handle:impl Fn(&Value,&AtomicBool)->Res<Value>+Sync)->Res<()>{
+    handle:impl Fn(&Value,&AtomicBool,&dyn Fn(&str))->Res<Value>+Sync)->Res<()>{
     let (tx,rx)=mpsc::sync_channel::<Value>(width);
     let queue=Mutex::new(rx);
     let (compile_tx,compile_rx)=mpsc::sync_channel::<Value>(1);
@@ -396,16 +406,27 @@ fn multiplex(input:&mut impl BufRead,upstream:impl Write+Send,width:usize,
     let job_queue=Mutex::new(job_rx);
     let output=Mutex::new(Some(upstream));
     let closed=AtomicBool::new(false);
+    let stops=Mutex::new(std::collections::HashMap::<String,std::sync::Arc<AtomicBool>>::new());
     thread::scope(|scope|{
         for slot in 0..width+5{
             let worker_queue=if slot==width{&compile_queue}else if slot>width{&job_queue}else{&queue};
-            let (closed,output,handle)=(&closed,&output,&handle);
+            let (closed,output,handle,stops)=(&closed,&output,&handle,&stops);
             scope.spawn(move||loop{
                 let next=worker_queue.lock().unwrap().recv();
                 let Ok(request)=next else{break};
                 if closed.load(Ordering::Acquire){break}
-                let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||handle(&request,closed)))
+                let key=request["request_id"].as_str().unwrap_or("");
+                let flag=stops.lock().unwrap().get(key).cloned();
+                let preview=|s:&str|{
+                    if request["live"]!=true||closed.load(Ordering::Acquire){return}
+                    let frame=json!({"request_id":key,"event":"preview","text":s});
+                    if let Some(w)=output.lock().unwrap().as_mut(){
+                        let _=writeln!(w,"{frame}").and_then(|_|w.flush());
+                    }
+                };
+                let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||handle(&request,flag.as_deref().unwrap_or(closed),&preview)))
                     .unwrap_or_else(|_|Err(INVALID.into()));
+                if flag.is_some(){stops.lock().unwrap().remove(key);}
                 let mut reply=match result{
                     Ok(v)=>v,
                     Err(e) if request["type"]=="job"=>json!({"error":e}),
@@ -428,8 +449,15 @@ fn multiplex(input:&mut impl BufRead,upstream:impl Write+Send,width:usize,
             while let Some(request)=read_frame(input)?{
                 let valid=request["request_id"].as_str().is_some_and(|k|
                     k.len()==32&&k.bytes().all(|c|c.is_ascii_hexdigit()));
+                if valid&&request["type"]=="cancel"{
+                    if let Some(flag)=stops.lock().unwrap().get(request["request_id"].as_str().unwrap()){flag.store(true,Ordering::Release)}
+                    continue
+                }
                 if !valid||!matches!(request["type"].as_str(),Some("completion"|"compile"|"job")){
                     return Err(INVALID.into())
+                }
+                if request["type"]=="completion"{
+                    stops.lock().unwrap().insert(request["request_id"].as_str().unwrap().into(),std::sync::Arc::new(AtomicBool::new(false)));
                 }
                 let sender=if request["type"]=="compile"{&compile_tx}else if request["type"]=="job"{&job_tx}else{&tx};
                 sender.send(request).map_err(|_|INVALID)?;
@@ -438,6 +466,7 @@ fn multiplex(input:&mut impl BufRead,upstream:impl Write+Send,width:usize,
             Ok(())
         })();
         closed.store(true,Ordering::Release);
+        for flag in stops.lock().unwrap().values(){flag.store(true,Ordering::Release)}
         drop(tx);
         drop(compile_tx);
         drop(job_tx);
@@ -454,7 +483,7 @@ fn serve(id:&str,child:&mut Child)->Res<()>{
     writeln!(upstream,"{config}").and_then(|_|upstream.flush()).map_err(|_|INVALID)?;
     if read_frame(&mut input)?.ok_or(INVALID)?["type"]!="started"{return Err(INVALID.into())}
     mark(id,true)?;
-    multiplex(&mut input,upstream,width,|req,closed|handle_frame(id,req,closed))
+    multiplex(&mut input,upstream,width,|req,closed,preview|handle_frame(id,req,closed,preview))
 }
 fn mark(id:&str,on:bool)->Res<()>{
     let p=workspace::broker_path(id,"model.ready")?;
@@ -637,7 +666,7 @@ model="private""#;
         }).unzip();
         let deadline=Duration::from_secs(3);
         let owner=thread::spawn(move||{
-            multiplex(&mut BufReader::new(Input(read)),Output(written),4,move|v,_|{
+            multiplex(&mut BufReader::new(Input(read)),Output(written),4,move|v,_,_|{
                 let n=v["n"].as_u64().unwrap() as usize;
                 started.send(n).unwrap();
                 wait[n].lock().unwrap().recv_timeout(deadline).unwrap();

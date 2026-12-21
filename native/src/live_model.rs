@@ -1,0 +1,147 @@
+//! Model transport used only for visible Hermes responses. A tool request,
+//! delegation, private working note or JSON envelope is never a display delta.
+use super::*;
+
+fn answer_prefix(raw:&str)->Option<String>{
+    let raw=raw.trim_start();
+    if !raw.starts_with('{')||!raw.contains("\"answer\""){return None}
+    let v=serde_json::from_str::<Value>(raw).or_else(|_|serde_json::from_str(&format!("{raw}\"}}"))).ok()?;
+    if v["action"]!="answer"{return None}
+    let s=v["value"].as_str()?.trim();
+    if s.is_empty()||s.starts_with(['{','['])||s.contains("<think")||s.contains("MEDIA:")||
+        workspace::looks_private(s){return None}
+    Some(s.chars().take(6000).collect())
+}
+
+fn send(w:&mut impl Write,v:Value)->Res<()>{
+    writeln!(w,"{v}").and_then(|_|w.flush()).map_err(|_|INVALID.into())
+}
+
+pub(super) fn generate(mut cmd:Command,codex:bool,input:&str,settings:&Value,
+        closed:&AtomicBool,seconds:u64,preview:&dyn Fn(&str))->Res<String>{
+    let cwd=work()?;
+    let mut child=cmd.current_dir(&cwd).stdin(Stdio::piped()).stdout(Stdio::piped())
+        .stderr(Stdio::piped()).spawn().map_err(|_|"无法启动本机模型客户端。")?;
+    let owner=match crate::jobs::contain(&child){
+        Ok(h)=>h,Err(e)=>{let _=child.kill();let _=child.wait();return Err(e)}
+    };
+    let err=stream(child.stderr.take().ok_or(INVALID)?);
+    let mut writer=child.stdin.take().ok_or(INVALID)?;
+    let output=child.stdout.take().ok_or(INVALID)?;
+    let (tx,rx)=mpsc::sync_channel(96);
+    thread::spawn(move||{
+        let mut reader=BufReader::new(output);
+        while let Ok(Some(msg))=read_frame(&mut reader){
+            if tx.send(msg).is_err(){break}
+        }
+    });
+    let start=Instant::now();
+    let result=(||->Res<String>{
+        let mut stdin=if codex{
+            send(&mut writer,json!({"id":1,"method":"initialize","params":{
+                "clientInfo":{"name":"labrelay","title":"LabTwin","version":env!("CARGO_PKG_VERSION")},
+                "capabilities":{"experimentalApi":true,"requestAttestation":false}}}))?;
+            Some(writer)
+        }else{
+            writer.write_all(input.as_bytes()).map_err(|_|INVALID)?;
+            drop(writer);None
+        };
+        let mut partial=String::new();
+        let mut completed=None;
+        let mut last=None::<Instant>;
+        let mut primary=String::new();
+        while !closed.load(Ordering::Acquire)&&start.elapsed().as_secs()<seconds{
+            let msg=match rx.recv_timeout(Duration::from_millis(100)){
+                Ok(v)=>v,Err(mpsc::RecvTimeoutError::Timeout)=>continue,
+                Err(_)=>break,
+            };
+            let chunk:Option<&str>=if let Some(w)=stdin.as_mut(){
+                if msg.get("error").is_some(){return Err(cli::failure(&msg["error"].to_string()))}
+                if msg.get("id").is_some()&&msg.get("method").is_some(){
+                    // No local tools, approvals, permissions or external inputs.
+                    send(w,json!({"id":msg["id"],"error":{"code":-32601,"message":"No tools available"}}))?;
+                    continue
+                }
+                match msg["id"].as_u64(){
+                    Some(1)=>{
+                        send(w,json!({"method":"initialized","params":{}}))?;
+                        let mut params=json!({"cwd":cwd,"ephemeral":true,"approvalPolicy":"never",
+                            "sandbox":"read-only","environments":[],"dynamicTools":[],"isolatedDynamicTools":true,
+                            "baseInstructions":"Provide a single structured model response for Hermes.",
+                            "developerInstructions":"Do not perform external actions. Only return the requested JSON.",
+                            "config":{"project_doc_max_bytes":0,"web_search":"disabled"}});
+                        let mut prefs=settings.clone();
+                        if prefs.is_object(){prefs["access"]=Value::Null}
+                        crate::preferences::codex(&mut params,&prefs);
+                        send(w,json!({"id":2,"method":"thread/start","params":params}))?;
+                        continue
+                    }
+                    Some(2)=>{
+                        primary=msg["result"]["thread"]["id"].as_str().ok_or(INVALID)?.to_owned();
+                        let schema:Value=serde_json::from_str(SHAPE).map_err(|_|INVALID)?;
+                        send(w,json!({"id":3,"method":"turn/start","params":{"threadId":primary,
+                            "input":[{"type":"text","text":input,"text_elements":[]}],"outputSchema":schema}}))?;
+                        continue
+                    }
+                    _=>()
+                }
+                let p=&msg["params"];
+                if p["threadId"].as_str().is_some_and(|id|id!=primary){continue}
+                match msg["method"].as_str(){
+                    Some("item/started") if p["item"]["type"]=="agentMessage"=>{partial.clear();None}
+                    Some("item/agentMessage/delta")=>p["delta"].as_str(),
+                    Some("item/completed") if p["item"]["type"]=="agentMessage"=>{
+                        if p["item"]["phase"]!="commentary"{
+                            completed=p["item"]["text"].as_str().map(str::to_owned);
+                        }
+                        None
+                    }
+                    Some("turn/completed")=>{
+                        if p["turn"]["status"]!="completed"{return Err(cli::failure(&p["turn"]["error"].to_string()))}
+                        return completed.ok_or_else(||INVALID.to_owned())
+                    }
+                    _=>None
+                }
+            }else{
+                match msg["type"].as_str(){
+                    Some("stream_event") if msg["parent_tool_use_id"].is_null()&&
+                        msg["event"]["delta"]["type"]=="text_delta"=>msg["event"]["delta"]["text"].as_str(),
+                    Some("result")=>{
+                        if msg["is_error"]==true{return Err(cli::failure(&msg.to_string()))}
+                        return msg["result"].as_str().map(str::to_owned).ok_or_else(||INVALID.to_owned())
+                    }
+                    _=>None
+                }
+            };
+            if let Some(delta)=chunk{
+                if partial.len()+delta.len()>LIMIT{return Err(INVALID.into())}
+                partial.push_str(delta);
+                if last.is_none_or(|s|s.elapsed()>=Duration::from_millis(240))&&let Some(text)=answer_prefix(&partial){
+                    preview(&text);last=Some(Instant::now())
+                }
+            }
+        }
+        Err(if closed.load(Ordering::Acquire){"本轮生成已停止。"}else if start.elapsed().as_secs()>=seconds{
+            "本机模型等待超时。"
+        }else{INVALID}.into())
+    })();
+    let _=child.kill();let _=child.wait();drop(owner);
+    if result.as_ref().err().is_some_and(|s|s==INVALID)&&err.is_finished(){
+        let diagnostic=err.join().unwrap_or_default();
+        if !diagnostic.is_empty(){return Err(cli::failure(&String::from_utf8_lossy(&diagnostic)))}
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]fn only_public_answer_text_is_previewed(){
+        assert_eq!(answer_prefix(r#"{"action":"answer","value":"中文\n第一段"#).as_deref(),Some("中文\n第一段"));
+        assert_eq!(answer_prefix(r#"{"action":"answer","value":"第一\"项"}"#).as_deref(),Some("第一\"项"));
+        for arg in [r#"{"action":"shell","value":"echo test"#,r#"{"action":"host","value":"abc"#,
+            r#"{"action":"report","value":"Tex"#,r#"{"value":"unknown"#,r#"{"action":"answer","value":"<think>"#]{
+            assert!(answer_prefix(arg).is_none());
+        }
+    }
+}

@@ -188,7 +188,8 @@ enabled=false
                 assert not list((root/"LOCALAPPDATA/LabTwin/DesktopChats").rglob("response-*.json"))
                 assert not list(root.rglob("choice.json"))
                 tasks=list((root/"Knowledge/Requests").glob("study-*.md"))
-                assert len(tasks)==1
+                assert len(tasks)==(1 if claude else 2)
+                if not claude:assert server.turn==1, "A desktop-only update should not start a second CLI session."
                 task=tasks[0].read_text("utf8")
                 assert "wanted" in task and "桌面端实验笔记" in task and "read_thread" in task
                 assert not any(x in task for x in ("普通对话 0","归档的桌面对话","RAW_CHAT_SHOULD_NOT_ENTER"))

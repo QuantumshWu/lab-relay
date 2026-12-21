@@ -62,6 +62,16 @@
     },160000)
     if(includeChats)await click("交给桌面 Codex")
     await click("查看并选择成果")
+    if(includeChats&&"PILOT_ASSISTANT"==="Codex"){
+      await until("initial-notebook",()=>find("更新蒸馏"))
+      await click("包含对话")
+      await fill("搜索对话","桌面端实验笔记")
+      await click("桌面端实验笔记")
+      await click("确认选择 · 1")
+      await click("更新蒸馏")
+      await until("desktop-only",()=>find("查看本机成果"),12000)
+      await click("查看本机成果")
+    }
     if(long){
       await until("incremental",()=>find("更新蒸馏"))
       await click("更新蒸馏")

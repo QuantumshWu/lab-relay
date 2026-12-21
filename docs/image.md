@@ -8,13 +8,13 @@
 
 ## 检查与离线使用
 
-运行 `LabTwin.exe --image-info` 可查看镜像、模板标记、下载量和离线归档摘要。本机已有匹配镜像时直接复用。在无法访问 GHCR 的电脑上，把同版离线包解压到私人目录，确保 `labtwin-linux-amd64-r11.tar` 在 EXE 旁。程序导入前会校验整个文件。飞书以及需要联网的模型仍需联网。镜像同名但内容不同，或离线包损坏时，程序会停止并提示原因。
+运行 `LabTwin.exe --image-info` 可查看镜像、模板标记、下载量和离线归档摘要。本机已有匹配镜像时直接复用。在无法访问 GHCR 的电脑上，把同版离线包解压到私人目录，确保 `labtwin-linux-amd64-r12.tar` 在 EXE 旁。程序导入前会校验整个文件。飞书以及需要联网的模型仍需联网。镜像同名但内容不同，或离线包损坏时，程序会停止并提示原因。
 
 ## 维护者更新
 
 1. 更新 [构建脚本](../tools/image.py)、依赖锁、[Dockerfile](../assets/image/Dockerfile)、Compose 与客户端中的版本和内容标记。仅处理公共依赖，切勿导出成员容器。
 2. 在主分支手动运行 [镜像发布](../.github/workflows/publish-runtime.yml)。它在独立工作区构建并测试，核对清单与每层摘要，再推送原始清单。每次镜像变更使用新标签。
-3. 记下成功任务输出的清单摘要。用干净的 Docker 配置匿名拉取该摘要并验证。使用支持 OCI 导出的 Docker Desktop 保存镜像，运行 `python -B tools/lock_release.py <导出文件> --digest <sha256:摘要> --output <外部目录>/labtwin-linux-amd64-r11.tar --write-pin`，生成固定的 [发行清单](../assets/image/channel.json) 与离线归档。制备归档需 Python 3.11 以上。
+3. 记下成功任务输出的清单摘要。用干净的 Docker 配置匿名拉取该摘要并验证。使用支持 OCI 导出的 Docker Desktop 保存镜像，运行 `python -B tools/lock_release.py <导出文件> --digest <sha256:摘要> --output <外部目录>/labtwin-linux-amd64-r12.tar --write-pin`，生成固定的 [发行清单](../assets/image/channel.json) 与离线归档。制备归档需 Python 3.11 以上。
 4. 运行 `npm run verify`。在 Windows Docker Desktop 上用 `python -B tests/single_image.py dist/public/LabTwin.exe` 核验独立 EXE、镜像复用和中文排版，再运行 `pwsh -File tools/package.ps1`。需要离线包时追加 `-Offline -Archive <离线归档路径>`。只分发经过验证的发行文件，不打包成员数据。
 
-r11 基于锁定的 r7 基础层，增加实验室绘图样式、字体和独立的个人偏好。默认交付 PDF，按需附可编辑源码。[查看构建记录](https://github.com/QuantumshWu/lab-relay/actions/runs/50767890355)
+r12 保留 ZLC 绘图样式、Helvetica Light 和 XeLaTeX。新增同卡实时输出、运行时答疑和任务补充。[查看构建记录](https://github.com/QuantumshWu/lab-relay/actions/runs/50796427353)

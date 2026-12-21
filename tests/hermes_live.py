@@ -62,7 +62,7 @@ async def sample():
     recorded=office.ROOMS.get("oc_group"+chat_suffix,[])
     assert len(recorded)==1 and recorded[0]["text"]==denied, len(recorded)
     assert not office.ROOMS.get("oc_p2p"+chat_suffix)
-    print("PASS: r11 bot-only CLI and official doc skill, silent group context")
+    print("PASS: r12 bot-only CLI and official doc skill, silent group context")
     assert all(e.source.chat_id.endswith(chat_suffix) and e.source.user_id==ok_id for e in events)
     assert events[0].text==quick and "R81" in events[1].text
     import importlib
@@ -213,5 +213,61 @@ async def reply():
         assert "5" in final["elements"][0]["content"]
         assert not delivery.TURNS
         print("PASS: Rabi plot PNG inside original progress card + CSV, real SDK payloads and ledger")
+        if not live:
+            globals()["chat_suffix"]=uuid.uuid4().hex[:9]
+            async def inbound(text):
+                await adapter._handle_message_event_data(event("p2p",text=text))
+                return admitted[-1]
+            original=await inbound("LABTWIN_STREAM_CASE 用 100 kHz 做计算")
+            await adapter._run_processing_hook("on_processing_start",original)
+            key=adapter._event_session_key(original)
+            turn=delivery.find(dict(chat_id=original.source.chat_id,message_id=original.message_id,user_id=ok_id))
+            assert turn and turn.session==key
+            await delivery.status(adapter,turn,"正在核对输入…")
+            active=asyncio.create_task(runner._handle_message(original))
+            for _ in range(160):
+                if "第一轮计算" in turn.shown or active.done():break
+                await asyncio.sleep(.1)
+            assert not active.done() and "第一轮计算" in turn.shown,("expected draft before completion",turn.shown,active.done())
+            probe=await inbound("不是，你要装quitp了？")
+            await adapter._handle_message_while_active(probe,key)
+            assert probe._gateway_accepted and not active.done()
+            assert outbound[-1]["reply_to"]==probe.message_id and "不会触发安装" in outbound[-1]["payload"]
+            update=await inbound("改成 88 kHz")
+            await adapter._handle_message_while_active(update,key)
+            assert update._gateway_accepted and turn.revision==1
+            answer=await asyncio.wait_for(active,35)
+            assert "88 kHz" in answer and "100 kHz" not in answer,answer[:140]
+            await adapter._send_final_text(original,key,answer,{},False,0,lambda x:None)
+            await adapter._run_processing_hook("on_processing_complete",original,module.ProcessingOutcome.SUCCESS)
+            await asyncio.sleep(.3)
+            assert "88 kHz" in str(snapshots[-1])
+            print("PASS: live partial card, mid-turn question replied before completion, accepted correction and revised final on the same card")
+            globals()["chat_suffix"]=uuid.uuid4().hex[:9]
+            job=await inbound("LABTWIN_STREAM_CASE 再测一次 100 kHz")
+            await adapter._run_processing_hook("on_processing_start",job)
+            key=adapter._event_session_key(job)
+            turn=delivery.find(dict(chat_id=job.source.chat_id,message_id=job.message_id,user_id=ok_id))
+            await delivery.status(adapter,turn,"正在准备…")
+            active=asyncio.create_task(runner._handle_message(job))
+            for _ in range(160):
+                if "第一轮计算" in turn.shown or active.done():break
+                await asyncio.sleep(.1)
+            assert not active.done() and "第一轮计算" in turn.shown
+            foreground=importlib.import_module(delivery.__package__+".live")
+            stop=await inbound("停止当前任务")
+            from dataclasses import replace
+            wrong=replace(stop,source=replace(stop.source,user_id="ou_denied"))
+            assert not await foreground.follow(adapter,wrong,key)
+            assert not await foreground.follow(adapter,stop,key+"-another-chat")
+            assert not turn.cancelled
+            await adapter._handle_message_while_active(stop,key)
+            assert stop._gateway_accepted and turn.cancelled
+            output=await asyncio.wait_for(active,12)
+            await adapter._send_final_text(job,key,output,{},False,0,lambda x:None)
+            await adapter._run_processing_hook("on_processing_complete",job,module.ProcessingOutcome.SUCCESS)
+            await asyncio.sleep(.3)
+            assert "已停止" in str(snapshots[-1]) and "100 kHz" not in str(snapshots[-1])
+            print("PASS: same-sender cancellation while streaming, unrelated principals and sessions cannot steer")
 asyncio.run(reply())
 print("PASS: 2 replies used their original session and message; no real network send")
