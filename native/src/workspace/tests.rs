@@ -25,12 +25,13 @@ impl Drop for TestHome {
 
 #[test]
 fn audience_urls_are_derived_from_the_bound_application_only(){
-    assert_eq!(portal_url("cli_test01","feishu",true).unwrap(),"https://www.feishu.cn/admin/appCenter/manage/cli_test01");
-    assert_eq!(portal_url("cli_test01","feishu",false).unwrap(),"https://open.feishu.cn/app/cli_test01/auth");
-    assert_eq!(portal_url("cli_a","lark",false).unwrap(),"https://open.larksuite.com/app/cli_a/auth");
-    assert!(portal_url("cli_test01","other.example",false).is_err());
+    assert_eq!(portal_url("cli_test01","feishu","audienceAdmin").unwrap(),"https://www.feishu.cn/admin/appCenter/manage/cli_test01");
+    assert_eq!(portal_url("cli_test01","feishu","appOwner").unwrap(),"https://open.feishu.cn/app/cli_test01/baseinfo");
+    assert_eq!(portal_url("cli_test01","feishu","audienceAuth").unwrap(),"https://open.feishu.cn/app/cli_test01/auth");
+    assert_eq!(portal_url("cli_a","lark","audienceAuth").unwrap(),"https://open.larksuite.com/app/cli_a/auth");
+    assert!(portal_url("cli_test01","other.example","appOwner").is_err());
     for bad in ["cli_", "cli_test/path","cli_test?url=evil","cli_user#fragment","test.example","cli_x&b","cli_y%20"]{
-        assert!(portal_url(bad,"feishu",true).is_err());
+        assert!(portal_url(bad,"feishu","audienceAdmin").is_err());
     }
 }
 #[test]

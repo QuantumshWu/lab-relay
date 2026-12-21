@@ -187,7 +187,7 @@ fn open_portal(url:&str)->bool{
     text = path.read_text(encoding="utf8")
     # Fix the otherwise random ID and seed the same synthetic notes as before.
     testid="pilot-"+tmp.name[-12:] if pilot else "journey-film"
-    seed={"name":"林同学的实验助手","scope":"演示","domain":"演示","id":testid,
+    seed={"name":"林同学的实验助手","id":testid,
           "notes":"Sample R81 measured 37 ohm." if pilot else ""}
     text=text[:text.index("fn draft()->Value")]+"fn draft()->Value{json!("+json.dumps(seed,ensure_ascii=False)+")}\n"+text[text.index("fn run(op:"):]
     needle = ".with_ipc_handler(move|msg|{"

@@ -6,6 +6,34 @@ use serde_json::Map;
 
 const LIMIT:usize=12*1024*1024;
 
+/// Only sealed, redacted lines advance the byte cursor. The last line is
+/// always replaced so a credential spanning two deltas is checked as a whole.
+#[derive(Default)]
+pub(super) struct Preview{
+    epoch:u64, lines:String, tail:String, closed:bool,
+}
+impl Preview{
+    fn clear(&mut self){
+        self.epoch+=1;self.lines.clear();self.tail.clear();self.closed=false;
+    }
+    fn append(&mut self,text:&str){
+        if self.closed{self.clear()}
+        for part in text.split_inclusive('\n'){
+            if let Some(line)=part.strip_suffix('\n'){
+                self.tail.push_str(line);
+                self.lines.push_str(&crate::output::public_line(&self.tail));
+                self.lines.push('\n');self.tail.clear();
+            }else{self.tail.push_str(part)}
+        }
+    }
+    pub(super) fn since(&self,request:&Value)->Value{
+        let offset=request["offset"].as_u64().unwrap_or(0) as usize;
+        let from=if request["epoch"]==self.epoch&&self.lines.is_char_boundary(offset){offset}else{0};
+        json!({"epoch":self.epoch,"from":from,"next":self.lines.len(),"append":&self.lines[from..],
+            "tail":crate::output::public_line(&self.tail)})
+    }
+}
+
 enum Frame { Message(Value), End, Bad }
 struct Wire{
     input:ChildStdin,
@@ -181,6 +209,24 @@ fn claude_request(job:&Session,v:&Value)->Value{
 }
 
 impl Job{
+    fn client_mode(&self,hint:&str,actual:&str)->Res<()>{
+        let mut state=self.lock();
+        state.ui["mode"]=json!(hint);
+        state.push("cli",hint);
+        let requested=field(&self.cfg["settings"],"access");
+        if self.cfg["task"]=="distill"&&!matches!(requested.as_str(),""|"inherit")&&requested!=actual{
+            if matches!(actual,"full"|"bypassPermissions")||requested=="readonly"&&actual=="workspace"{
+                return Err("客户端实际权限高于所选范围，已停止本轮。请核对配置助手权限。".into())
+            }
+            let warning=if actual.is_empty(){"客户端未报告实际权限，请核对客户端设置。"}
+                else if actual=="readonly"{"客户端实际为只读，窗口会代为保存已完成的章节。"}
+                else{"客户端实际权限与选择不同，请核对本机助手设置。"};
+            state.ui["modeWarning"]=json!(warning);
+            state.push("cli",warning);
+        }
+        state.ui["notice"]=json!(hint);
+        Ok(())
+    }
     fn log(&self,kind:&str,text:&str){
         let mut s=self.lock();
         if !s.running||s.cancel{return}
@@ -272,6 +318,12 @@ struct Progress{
 impl Progress{
     fn new()->Self{Self{commands:Default::default(),changes:Default::default(),last:String::new(),draft:String::new(),seen_text:false}}
     fn delta(&mut self,job:&Job,chunk:&str){
+        if job.cfg["task"]=="distill"{
+            super::study::delta(job,chunk);
+            let mut st=job.lock();
+            st.preview.append(chunk);st.touch();
+            return
+        }
         if self.draft.len() < 24000{
             self.draft.extend(chunk.chars().take(6000));
             job.delta(&self.draft);
@@ -281,8 +333,16 @@ impl Progress{
         self.draft.clear();
         if text.trim().is_empty(){return}
         if job.cfg["task"]=="distill"{
-            super::study::answer(job,text);
-            if text.lines().any(|s|s.starts_with("# ")&&s.contains(['|','｜']))&&text.contains("## "){
+            let manuscript=super::study::answer(job,text);
+            {
+                let mut s=job.lock();
+                if manuscript{
+                    if s.preview.lines.is_empty()&&s.preview.tail.is_empty(){s.preview.append(text)}
+                    s.preview.closed=true;
+                }else{s.preview.clear()}
+                s.touch();
+            }
+            if manuscript{
                 self.last="已收到项目草稿，正在整理可供选择的章节。".to_owned();
                 self.seen_text=true;job.message(&self.last);return
             }
@@ -439,8 +499,8 @@ fn protocol(job:&Session,child:&mut Child,work:&std::path::Path,initial:&str)->R
     else{io.send(&claude_input(initial))?;active=true}
     current_stage(job,if codex{"已启动本机 Codex，正在读取当前配置。"}else{"已启动本机 Claude Code，等待会话就绪。"});
     loop{
-        if job.cfg["task"]=="distill"&&last_study.elapsed()>Duration::from_secs(2){
-            super::study::tick(job);last_study=Instant::now();
+        if job.cfg["task"]=="distill"&&last_study.elapsed()>Duration::from_millis(1200){
+            super::study::tick(job)?;last_study=Instant::now();
         }
         let (cancel,completed,waiting)={let s=job.lock();(s.cancel,s.completed.is_some(),!s.ui["pending"].is_null()||s.acting)};
         if cancel{
@@ -493,9 +553,14 @@ fn protocol(job:&Session,child:&mut Child,work:&std::path::Path,initial:&str)->R
                     initialized=true;
                     let client=label(&field(&msg,"model"),100);
                     let mode=label(&field(&msg,"permissionMode"),68);
-                    let hint=format!("Claude Code · {client} · 权限模式 {mode}");
-                    job.lock().ui["mode"]=json!(hint);
-                    job.log("cli",&hint);
+                    let display=if mode.is_empty(){"未报告"}else{&mode};
+                    job.client_mode(&format!("Claude Code · {client} · 权限模式 {display}"),&mode)?;
+                }
+                Some("stream_event") if job.cfg["task"]=="distill"&&msg["parent_tool_use_id"].is_null()=>{
+                    let event=&msg["event"];
+                    if event["type"]=="content_block_delta"&&event["delta"]["type"]=="text_delta"{
+                        progress.delta(job,event["delta"]["text"].as_str().unwrap_or(""));
+                    }
                 }
                 Some("assistant"|"user")=>{initialized=true;progress.claude_message(job,&msg)}
                 Some("result")=>{
@@ -573,17 +638,17 @@ fn protocol(job:&Session,child:&mut Child,work:&std::path::Path,initial:&str)->R
                     if thread_id.is_empty(){return Err("Codex 未返回有效会话。".into())}
                     let mode=label(&field(&response["sandbox"],"type"),72);
                     let approval=label(response["approvalPolicy"].as_str().unwrap_or("custom"),72);
-                    let access=match mode.as_str(){
-                        "readOnly"|"read-only"=>"仅查看本机资料",
-                        "workspaceWrite"|"workspace-write"=>"本机工作区可写",
-                        "dangerFullAccess"|"danger-full-access"=>"本机完全访问",
-                        _=>mode.as_str()
+                    let (actual,access)=match mode.as_str(){
+                        "readOnly"|"read-only"=>("readonly","只读"),
+                        "workspaceWrite"|"workspace-write"=>("workspace","工作区可写"),
+                        "dangerFullAccess"|"danger-full-access"=>("full","完全访问"),
+                        ""=>("","未报告"),
+                        _=>("other",mode.as_str())
                     };
                     let hint=format!("Codex · {} · 本机权限 {access} · 审批 {approval}",label(&field(response,"model"),90));
-                    job.lock().ui["mode"]=json!(hint);
-                    job.log("cli",&hint);
-                    let prompt=if job.cfg["task"]=="distill"&&matches!(mode.as_str(),"readOnly"|"read-only"){
-                        format!("{initial}\n本轮客户端只读。请直接用本机工具查阅清单中的原件，在最终答复中完整输出上述 Markdown。窗口负责保存，不要尝试写入或申请提权。")
+                    job.client_mode(&hint,actual)?;
+                    let prompt=if job.cfg["task"]=="distill"&&actual=="readonly"{
+                        format!("{initial}\n本轮客户端只读。直接查阅清单中的原件，按约定在答复中依次输出本轮新增或修订的完整章节，不加外层代码围栏。窗口边接收边保存。")
                     }else{initial.to_owned()};
                     io.send(&json!({"id":3,"method":"turn/start","params":{"threadId":thread_id,"input":text_input(&prompt)}}))?;
                 }

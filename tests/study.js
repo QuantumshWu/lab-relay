@@ -5,6 +5,7 @@
     await click("保存")
     await click("选择记忆与技能")
     await until("ready",()=>find("蒸馏全部"))
+    if(!includeChats)await until("copied-knowledge",()=>find("移入的主题")&&find("另一台电脑的成果"))
     const opt="包含本机 Codex / Claude Code 对话"
     if(find(opt).getAttribute("aria-checked")!=="false")throw Error("unexpected-history")
     if(includeChats){
@@ -28,13 +29,37 @@
     }
     await trace("studyinput")
     await click("蒸馏全部")
+    const long=!includeChats&&"PILOT_ASSISTANT"==="Codex"
+    if(long){
+      const conversation=document.querySelector(".conversation")
+      await until("stream",()=>conversation.innerText.includes("长文末尾已到达")&&conversation.innerText.includes("已保存 1 章"),35000)
+      await click("详情")
+      await until("details",()=>document.querySelector(".detail-dialog")?.innerText.includes("长文末尾已到达"))
+      await trace("longpreview")
+      await click("关闭","dialog button")
+      await click("暂停并保存")
+      await click("继续整理")
+      await until("resume-button",()=>find("继续蒸馏"))
+      await trace("pausedstudy")
+      await click("继续蒸馏")
+    }
     await until("finished",()=>{
       if(find("继续整理"))throw Error("incomplete")
       return find("查看并选择成果")
     },160000)
     await click("查看并选择成果")
+    if(long){
+      await until("incremental",()=>find("更新蒸馏"))
+      await click("更新蒸馏")
+      await until("changed",()=>find("查看并选择成果")&&document.querySelector(".conversation")?.innerText.includes("修订 1 章"),26000)
+      await click("查看并选择成果")
+      await click("更新蒸馏")
+      await until("nochange",()=>document.querySelector(".conversation")?.innerText.includes("本轮资料没有变化"))
+      await click("查看并选择成果")
+    }
     await until("project",()=>find("光学台架"))
-    await click("展开 1 个专题")
+    const project=find("光学台架").closest(".list-row")
+    project.querySelector('button[aria-expanded]').click()
     await trace("studyresult")
     await click("双镜标定")
     await click("确认选择 · 2")

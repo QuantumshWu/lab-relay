@@ -18,7 +18,7 @@ class Review:
         self.out=out
         assert not self.out.exists() and not out.is_relative_to(ROOT/'dist')
     def seed(self,home,bot):
-        draft=home/"Knowledge"/bot/"Drafts"
+        draft=home/"Knowledge"/"library"/"Drafts"
         draft.mkdir(parents=True,exist_ok=False)
         data=dict(finished=True,topics=self.topics,checks=self.checks,sources={},done={},revision=1,scope="all",query="",guide="")
         (draft/"progress.json").write_text(json.dumps(data,ensure_ascii=False),encoding="utf8")

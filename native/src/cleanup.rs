@@ -101,7 +101,10 @@ fn local_robots()->Res<Value>{
         let entry=item.map_err(|_|IO)?;
         let Some(id)=entry.file_name().to_str().map(str::to_owned)else{continue};
         let Ok(dir)=workspace::path_for(&id)else{continue};
-        if let Ok((row,_))=identity(&dir,&id){rows.push(row)}
+        if let Ok((mut row,_))=identity(&dir,&id){
+            row["bound"]=json!(workspace::audience_portal(&id,"appOwner").is_ok());
+            rows.push(row)
+        }
     }
     rows.sort_by_key(|r|r["name"].as_str().unwrap_or("").to_owned());
     Ok(Value::Array(rows))

@@ -425,7 +425,7 @@ pub fn spawn(kind:&str,custom:&str,work:&Path,bridge:Option<&str>,settings:&serd
             cmd.args(["-c","skills.include_instructions=false","app-server","--stdio"]);
         }else{
             cmd.args(["-p","--input-format","stream-json","--output-format","stream-json","--verbose",
-                      "--no-session-persistence","--permission-prompt-tool","stdio","--disable-slash-commands"]);
+                      "--no-session-persistence","--permission-prompt-tool","stdio","--include-partial-messages","--disable-slash-commands"]);
         }
     }else if settings["planning"]==true{
         cmd.current_dir(work).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());

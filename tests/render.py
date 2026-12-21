@@ -19,7 +19,7 @@ with sync_playwright() as playwright:
       requests.push({op,args})
       const values={draft:{id:"demo",name:"实验室助手",scope:"测试",domain:"实验",notes:""},models:[{model:"gpt-test",efforts:["low","high"],speeds:["priority"]},{model:"gpt-alt",efforts:["low"],speeds:[]}],assistant:window.bot??null,materials:window.entries[0]?.materials??[],discoverMaterials:{items:[{key:"second",hash:"b",title:"测量记忆",body:"室温记录",summary:"标样",source:"Claude Code",kind:"memory",category:"项目知识"},{key:"test",hash:"a",title:"膜厚校准",body:"原始记录",summary:"校准参数",source:"Codex",kind:"skill",category:"实验与工艺"}]},agentPreview:{text:'已选任务，先检查现状，使用 docker compose config --quiet'},agentSteer:{},environment:{next:'manual',wsl:false,engine:false,compose:false,installed:false,detail:"请保存工作并重启 Windows。",rebootRequired:true,wslVersion:[3,0,5]},manual:{text:"试用说明"},list:window.entries,issues:[],skills:[],probe:{installed:false,compose:false,engine:false,detail:'未检测到 Docker Desktop。'},channel:{},agentLast:null,
         agentDiscover:[{kind:"codex",version:"0.178.0-alpha.5",available:true,path:"C:\\Program Files\\OpenAI\\Codex\\codex.exe"},{kind:"claude",available:false,detail:"未找到本机 CLI。"}]}
-      if(op==="localRobots")values.localRobots=[{id:"qa-bot",name:"测试机器人",version:1,hasBackups:false}]
+      if(op==="localRobots")values.localRobots=[{id:"qa-bot",name:"测试机器人",version:1,hasBackups:false,bound:true}]
       if(op==="audienceGet")values.audienceGet=window.savedAccess??{base:["ou_owner"],owner:"ou_owner",users:[],groups:[],tenant:"",revision:"qa"}
       if(op==="audienceDirectory"){
         const users=[{id:"ou_owner",name:"王五"},{id:"ou_first001",name:"张三",alias:"Alice Zhang"},{id:"ou_other002",name:"张三"}]
@@ -31,7 +31,7 @@ with sync_playwright() as playwright:
         if(window.rememberAccess)window.savedAccess={base:["ou_owner"],owner:"ou_owner",...args}
         values.audienceSave={saved:true}
       }
-      if(op==="draft")values.draft={...values.draft,id:newId,studyId:args.previous===oldId?oldId:newId}
+      if(op==="draft")values.draft={...values.draft,id:newId}
       if(op==="agentDiscover")values.agentDiscover[1]={kind:"claude",path:"C:/fake/Claude-Data/claude_pzs8sxrjxfjjc/claude-code/2.1.352/12345678/claude.exe",available:true,version:"2.1.352"}
       if(op==="knowledgeOpen")values.knowledgeOpen={revision:4,done:{},query:"",feedback:"已保留关键计算条件。",finished:true,questions:[{}],log:[{time:12345678,kind:"question",text:"如何选择近似？"}],topics:[{key:"testsummary",hash:"1",title:"主方程求解",section:"SKILL",domain:"数值模拟",kind:"skill",body:"核对边界条件",summary:"核对边界条件",source:"AI 蒸馏"}]}
       if(op==="knowledgeOpen")values.knowledgeOpen.log.push(
@@ -44,7 +44,12 @@ with sync_playwright() as playwright:
       if(op==="knowledgeOpen"&&window.many){
         values.knowledgeOpen.topics=Array.from({length:60},(_,n)=>({key:"k"+n,hash:"h"+n,source:"AI 蒸馏",kind:"memory",title:"任务 "+n,domain:"方向 "+Math.floor(n/10),section:"MEMORY",body:"核对观测口径",summary:"示例"}))
       }
-      if(op==="knowledgeOpen"&&args.studyId!==oldId&&args.id!==oldId)values.knowledgeOpen.topics=[]
+      if(op==="knowledgeOpen"&&window.revisionDemo){
+        const local=values.knowledgeOpen.topics
+        local[0]={...local[0],hash:"changed",body:"新版校准数据"}
+        local.push({...local[0],key:"new-topic",title:"新实验",hash:"new",domain:"新项目"})
+      }
+      if(op==="knowledgeOpen"&&!args.library)values.knowledgeOpen.topics=[]
       if(op==="saveAssistant")window.bot=args
       if(op==="saveMaterials")window.entries[0].materials=args.materials
       if(op==="claudeStatus")values.claudeStatus={ready:false}
@@ -98,13 +103,19 @@ with sync_playwright() as playwright:
         btn("部署").click()
         page.get_by_text("已完成模拟部署。",exact=True).wait_for()
         page.wait_for_function("!document.querySelector('#surface').inert")
-        assert page.evaluate("""count=>starts===1&&job.new===true&&job.id===newId&&job.studyId===oldId
+        assert page.evaluate("""count=>starts===1&&job.new===true&&job.id===newId&&!job.studyId
             &&entries.length===1&&entries[0].id===newId&&entries[0].materials.length===count
             &&disk[oldId].notes==="untouched"&&!requests.some(r=>r.op==="create")""",count)
     btn("选择记忆与技能").wait_for()
     snap("home")
     def select_contact(lookup):
         page.locator("button.manage-local").click()
+        if not lookup:
+            btn("管理员 · 范围与启停 测试机器人").wait_for()
+            snap("app-portals")
+            for label in ("机构全部应用 ↗","我的飞书应用 ↗","管理员 · 范围与启停 测试机器人","Owner · 应用设置 测试机器人"):
+                btn(label).click()
+            assert page.evaluate("""JSON.stringify(requests.filter(x=>x.op==="link").slice(-4).map(x=>[x.args.target,x.args.id||""]))===JSON.stringify([["adminApps",""],["feishu",""],["audienceAdmin","qa-bot"],["appOwner","qa-bot"]])""")
         btn("管理成员 测试机器人").click()
         people=page.locator(".audience-editor")
         people.get_by_text("王五",exact=True).wait_for()
@@ -185,7 +196,8 @@ with sync_playwright() as playwright:
     save_access()
     print("PASS: 4 roles, all -> blocked -> reopen -> restore all, reset elevated roles, sandbox round trip")
     click("部署机器人")
-    assert "研究方向" in page.get_by_label("对话", exact=True).input_value()
+    template=page.get_by_label("对话", exact=True).input_value()
+    assert "机器人名称" in template and "研究方向" not in template
     click("检查与维护")
     assert "飞书连接" in page.get_by_label("对话", exact=True).input_value()
     page.get_by_label("对话",exact=True).fill("")
@@ -247,6 +259,16 @@ with sync_playwright() as playwright:
     click("确认选择 · 60")
     deploy_selection(60)
     assert page.evaluate("entries[0].materials.every(m=>m.source==='AI 蒸馏')")
+    page.evaluate("window.revisionDemo=true")
+    btn("选择记忆与技能").click()
+    btn("选用新版 · 1").wait_for()
+    page.get_by_text("已选 60 / 61 项").wait_for()
+    snap("deployed-and-local")
+    click("新项目")
+    btn("确认选择 · 61").wait_for()
+    click("选用新版 · 1")
+    click("确认选择 · 61")
+    assert page.evaluate("entries[0].materials.length===60&&entries[0].materials[0].hash!=='changed'")
     # New isolated in-memory instance for the original raw-material journey.
     page.reload()
     btn("选择记忆与技能").wait_for()

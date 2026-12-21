@@ -1,7 +1,7 @@
 import {api,type Instance,type Result,type Probe} from "./api.js"
 import {action,area,ask,choose,col,el,field,group,info,input,line,link,list,note,row,say,show,space,status,task,two,words,wrap} from "./view.js"
 import {course} from "./wizard.js"
-import {Dialog} from "./zlc/fluent/index.js"
+import {Dialog,Segmented} from "./zlc/fluent/index.js"
 
 export const dockerActions:Record<string,string>={pull:"准备镜像",setup:"检查连接",feishu:"绑定飞书",check:"启动前自检",start:"启动服务",stop:"停止服务",logs:"诊断日志",status:"刷新状态"}
 export const envLabel=(e:Probe)=>e.installed&&e.engine&&e.compose
@@ -39,7 +39,7 @@ export function access(host:HTMLElement,p:Instance,ctrl:Ops,dirty:(v:boolean)=>v
   const right=col(group("人员准入",[status(p.appReady?"已填入凭据":"凭据待核对",p.appReady?"running":"warning")],
       note("名单成员可以私聊或群内 @，也能在同一工作容器运行任意命令和读写共享文件。请仅添加可信成员。"),
       allow,row(action("怎样取得 ID",()=>show("取得本应用的 Open ID","在飞书 API 调试台选定这个应用，找带 user_id_type 或 member_id_type 的接口。选 open_id，点击“复制 open_id”，在组织架构里选择本人或获准同学。若没有入口，见使用指南的飞书实测。\n\n也可以让对方私聊本机器人发送一次约定短语，在该应用的事件记录中核对发件人 sender_id.open_id。不要复制其他应用的值或把原始记录发到群里。")),space(),save),
-      !p.configReadable?info("本机配置文件无法安全解析，请先核查实例配置。",true):note("本机标记、专业方向及回答范围不授予访问权限。")),
+      !p.configReadable?info("本机配置文件无法安全解析，请先核查实例配置。",true):note("本机标记仅用于识别机器人。")),
     group("接入验收",[dockBtn("check",ctrl)],
       info("飞书长连接就绪后，请在机器人私聊里验证回复。无需发到群里。"),
       row(action("验证私聊",()=>acceptance(p)),action("转到运行维护",()=>ctrl.go("run"))),note("群聊另行测试。群内回复对全群可见，请仅在获准共享资料的群里使用。")))
@@ -62,7 +62,7 @@ export function recordPrivateReceipt(id:string,confirmed:boolean){
   else receipts.delete(id)
 }
 function messageToCopy(value:string,label:string){
-  const text=el("code","formula",value)
+  const text=words(value)
   const hint=note("")
   hint.setAttribute("role","status")
   hint.hidden=true
@@ -80,17 +80,35 @@ function messageToCopy(value:string,label:string){
     }
     hint.hidden=false
   })
-  return wrap("vbox",row(text,copy),hint)
+  return wrap("vbox",text,row(copy,hint))
 }
+const examples=[
+  ["plot","计算绘图",
+    "请用 Python 计算理想二能级系统的共振拉比振荡。初态为基态，Ω/(2π) = 100 kHz，忽略耗散。画出 0–20 μs 的激发态概率，标出第一个峰，并把图和 CSV 数据发给我。",
+    "应收到曲线图和 CSV，第一峰在 5 μs，周期为 10 μs。"],
+  ["pdf","中文 PDF",
+    "请用实验室的 LaTeX 模板生成一页中文 PDF，解释高斯光束的束腰与瑞利长度。给出公式、示意图，并计算波长 780 nm、束腰半径 10 μm 时的瑞利长度。请直接发 PDF 附件。",
+    "打开 PDF，核对中文、公式和示意图。空气中的瑞利长度约为 0.40 mm。"],
+  ["ask","专业问答",
+    "从你已掌握的研究资料中选一个具体项目，讲一次容易出错的判断。你会先查什么，怎样验证？请注明依据和适用条件。如果还没有相关资料，就用测量中的随机误差和系统误差举例，并说明这是通用示例。",
+    "核对项目背景、判断依据和验证方法。没有导入资料时应明确说明。"],
+  ["doc","飞书文档",
+    "请新建一份飞书云文档《实验记录示例》，用虚构数据演示如何记录实验条件、测量结果和待复核事项。请标明是示例，写完回读检查，把能打开的文档链接发给我。",
+    "会新建真实文档，机构内凭链接可读。打开链接，核对三项内容。"]
+] as const
 export function privateTest(feishuName?:string){
-  const more=el("details","wizard-details")
-  more.append(el("summary","","也试试自然语言（可选）"),wrap("section-body",
-    note("这条消息会调用已选模型，耗时可能较长。"),
-    messageToCopy("请用 Python 计算 37 × 271，保存到 /workspace/result.txt，再读回结果。","复制问题")))
-  const instruction=feishuName?`请在飞书里私聊「${feishuName}」，发送下面的命令。`:
-    "请在飞书里私聊刚绑定的机器人，发送下面的命令。飞书应用名称可能与本机名称不同。"
-  return wrap("vbox",words(instruction),messageToCopy('!run python -c "print(37*271)"',"复制命令"),
-    note("在本次私聊中看到机器人回复 10027 后，再点「已核对回复」。无需发群消息。"),more)
+  const body=wrap("vbox")
+  const tabs=new Segmented(v=>showExample(String(v)),"试用机器人")
+  tabs.setChoices(examples.map(([id,title])=>[id,title] as const))
+  function showExample(key:string){
+    const [id,,prompt,expected]=examples.find(x=>x[0]===key)??examples[0]
+    tabs.setCurrent(id)
+    body.replaceChildren(messageToCopy(prompt,"复制问题"),note(expected))
+  }
+  showExample("plot")
+  const target=feishuName?"「"+feishuName+"」":"刚绑定的机器人"
+  return wrap("vbox",words("任选一个示例，复制后在飞书里私聊"+target+"。"),row(tabs.root),body,
+    note("收到并核对这次回复后，点「已核对回复」。"))
 }
 export async function acceptance(p:Instance,onChange?:()=>void){
   const d=new Dialog("验证飞书私聊 · "+p.name)

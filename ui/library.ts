@@ -39,7 +39,7 @@ export function library(host:HTMLElement,p:Instance,skills:Skill[],saved:Saved,d
   const publish=async(profile:boolean)=>{
     if(!profile&&!checked(reviewed))throw Error("请先勾选已审阅全文。")
     const change=profile?form.read():{notes:body.value}
-    if(!await ask("发布新版本","会更新所选实例的"+(profile?"身份和回答范围":"整版知识正文")+"。已运行的实例需要重建容器。","发布"))return
+    if(!await ask("发布新版本","会更新所选实例的"+(profile?"名称和标记":"整版知识正文")+"。已运行的实例需要重建容器。","发布"))return
     await task('正在提交新版本…',()=>api('publish',{id:p.id,version:p.version,...change}))
     await saved("新版本已保存。已有服务请在“运行维护”中重建。")
   }
@@ -82,7 +82,7 @@ export function library(host:HTMLElement,p:Instance,skills:Skill[],saved:Saved,d
   function draw(){
     mode.setCurrent(current)
     if(current==="skills")panel.replaceChildren(skillList())
-    else if(current==="profile")panel.replaceChildren(two(group("本机身份",[action("发布修改",()=>publish(true),"primary")],form.root),group("飞书显示",[],note("飞书名称和头像在开发者后台设置。本机标记仅用于列表识别。"),info("回答范围会作为上下文给模型。若资料面向不同人群，请分别建实例并设置名单。"))))
+    else if(current==="profile")panel.replaceChildren(two(group("本机身份",[action("发布修改",()=>publish(true),"primary")],form.root),group("飞书显示",[],note("飞书名称和头像在开发者后台设置。本机标记仅用于列表识别。"),info("若资料面向不同人群，请分别建实例并设置名单。"))))
     else panel.replaceChildren(two(group("知识正文",[loadMD(body,changed),action("追加模板",template)],body,reviewed,
       row(note("整版发布，最多 65,536 字符。"),space(),action("发布新版本",()=>publish(false),"primary"))),col(scope,revisions)))
   }

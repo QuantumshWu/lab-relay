@@ -181,7 +181,7 @@ pub(super) fn run(job:&Session)->Res<()>{
     let custom=field(&robot,"custom");
     let name=if kind=="claude"{"Claude Code"}else{"Codex"};
     let title=format!("连接机器人模型 · {name}");
-    let steps=json!(["检查本机环境",title,"绑定飞书","一次申请全部应用权限","选择使用成员","启动机器人","验证实际回复"]);
+    let steps=json!(["检查本机环境",title,"绑定飞书","一次申请全部应用权限","选择使用成员","启动机器人","试用机器人"]);
     job.dispatch("set_plan",json!({"steps":steps}))?;
     progress(job,1,"running","正在本机检查 Docker、运行镜像和实例。")?;
     let check=thread::spawn({
@@ -280,7 +280,7 @@ pub(super) fn run(job:&Session)->Res<()>{
         for _ in 0..7{thread::sleep(Duration::from_millis(200));job.lock().ready()?;}
     }
     progress(job,6,"done","飞书长连接、工作容器和本机模型通道均已就绪。")?;
-    progress(job,7,"running","请用飞书私聊验证实际收发。")?;
+    progress(job,7,"running","在飞书私聊试用一个示例，核对实际回复。")?;
     let answer=job.dispatch("confirm_delivery",json!({}))?;
     let verified=answer["approved"]==true;
     progress(job,7,if verified{"done"}else{"blocked"},if verified{

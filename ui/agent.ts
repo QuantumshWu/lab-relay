@@ -13,12 +13,13 @@ import {joinPanel,applicationPanel,type Invitation} from "./feishu.js"
 type Agent={kind:string;available:boolean;version:string;path:string;detail:string}
 type Question={organization?:Invitation;organizationName?:string;access?:Access;interview?:boolean;number?:number;limit?:number;preview?:string;nonce:number;type:string;question:string;options?:string[];action?:string;notes?:string;old?:string;title?:string;body?:string;url?:string;users?:string[];feishuName?:string}
 type ScopeCheck={total:number;granted?:number;state:string;message:string;missing?:string[];pending?:string[]}
-type Snapshot={profileDraft?:Partial<Draft>;materialsApplied?:boolean;creating?:boolean;created?:boolean;study?:{cited:number;total:number;chapters:number;questions:number};scopeCheck?:ScopeCheck;quick?:boolean;draft?:string;mode?:string;environment?:HostState;lastText?:string;run:string;rev:number;kind:string;task:string;id:string;active:boolean;status:string;
+type Preview={epoch:number;from:number;next:number;append:string;tail:string}
+type Snapshot={profileDraft?:Partial<Draft>;materialsApplied?:boolean;creating?:boolean;created?:boolean;study?:{cited:number;total:number;chapters:number;questions:number;chats?:number;uncited?:number};scopeCheck?:ScopeCheck;quick?:boolean;draft?:string;mode?:string;modeWarning?:string;preview?:Preview;environment?:HostState;lastText?:string;run:string;rev:number;kind:string;task:string;id:string;active:boolean;status:string;
  activity?:string;steps:{title:string;state:string;detail?:string}[];events:{seq?:number;time:number;text:string;kind:string}[];
  started:number;updated:number;notice:string;report:string;warning?:string;pending?:Question;percent?:number;currentAction?:string}
 
 
-type Draft={id:string;studyId?:string;name:string;scope:string;domain:string;notes:string}
+type Draft={id:string;name:string;notes:string}
 type Role="operator"|"robot"
 const agentName=(kind:string)=>kind==="claude"?"Claude Code":"Codex"
 const textButton=(s:string,fn:()=>unknown)=>action(s,fn)
@@ -84,6 +85,26 @@ export class AgentPanel{
   private bar=wrap("controls chat-bar")
   private thread=wrap("conversation")
   private history=wrap("vbox")
+  private manuscript=words("")
+  private detailText=words("")
+  private cursor={epoch:-1,offset:0}
+  private received=0
+  private preview(p?:Preview){
+    if(!p)return
+    if(p.epoch!==this.cursor.epoch||p.from!==this.cursor.offset){
+      if(p.from!==0){this.cursor={epoch:-1,offset:0};return}
+      this.received=0
+      this.manuscript.replaceChildren();this.detailText.replaceChildren()
+    }
+    for(const el of [this.manuscript,this.detailText]){
+      if(!el.childNodes.length)el.append(new Text(),new Text())
+      if(p.append)(el.firstChild as Text).appendData(p.append)
+      if(el.lastChild!.textContent!==p.tail)el.lastChild!.textContent=p.tail
+    }
+    this.received+=p.append.length
+    this.cursor={epoch:p.epoch,offset:p.next}
+    this.manuscript.hidden=!(p.next||p.tail)
+  }
   private live=wrap("agent-output vbox")
   private content=wrap("vbox")
   private reply=area("","对话","",3600)
@@ -97,12 +118,12 @@ export class AgentPanel{
       void this.selectMemory().catch(fail);return
     }
     const samples:Record<string,string>={
-      deploy:"请部署飞书机器人。\n机器人名称：\n研究方向：\n自动准备运行环境，沿用我选定的模型与资料。",
+      deploy:"请部署飞书机器人。\n机器人名称：\n自动准备运行环境，沿用我选定的模型与资料。",
       check:"请检查这个机器人的飞书连接、权限、公共镜像和模型。说明缺什么，并帮我处理。"
     }
     this.templates.setCurrent(key)
     this.reply.value=samples[key]!
-    this.reply.rows=key==="deploy"?4:2
+    this.reply.rows=key==="deploy"?3:2
     this.reply.focus()
     if(key==="deploy"){const pos=this.reply.value.indexOf("名称：")+3;this.reply.setSelectionRange(pos,pos)}
     this.enabled()
@@ -121,7 +142,6 @@ export class AgentPanel{
   private logs=action("详情",()=>this.details())
   private logPanel?:Dialog
   private lastEvent=0
-  private studyTarget=""
   private picker=new ComboBox(v=>void this.change(String(v??"")).catch(fail))
   constructor(private host:HTMLElement){
     this.templates.setChoices([["deploy","部署机器人"],["memory","更新记忆与技能"],["check","检查与维护"]])
@@ -133,7 +153,8 @@ export class AgentPanel{
     this.picker.root.setAttribute("aria-label","当前机器人")
     this.thread.setAttribute("role","log")
     this.live.setAttribute("aria-live","polite")
-    this.thread.append(this.history,this.live,this.content)
+    this.manuscript.hidden=true
+    this.thread.append(this.history,this.manuscript,this.live,this.content)
     this.host.append(this.bar,this.thread,this.composer)
     this.content.append(note("正在连接本机助手…"))
     this.host.inert=true
@@ -154,29 +175,25 @@ export class AgentPanel{
     try{
       if(draft){
         localStorage.setItem("labtwin.draft",draft.id)
-        localStorage.setItem("labtwin.study",draft.studyId??draft.id)
       }else if(localStorage.getItem("labtwin.draft")===this.draft.id){
         localStorage.removeItem("labtwin.draft")
-        localStorage.removeItem("labtwin.study")
       }
     }catch{}
   }
   private async freshDraft(){
-    let previous="",studyId=""
+    let previous=""
     try{
       previous=localStorage.getItem("labtwin.draft")??""
-      studyId=localStorage.getItem("labtwin.study")??""
     }catch{}
-    // Cached keys identify an unfinished notebook, never an available robot ID.
-    if(this.bots.some(p=>p.id===previous)){studyId=previous;previous=""}
-    const next=await api<Draft>("draft",{previous,studyId})
-    this.draft=this.draft?.id===next.id?{...this.draft,studyId:next.studyId}:next
+    // A temporary ID keeps an unsent selection separate from existing robots.
+    if(this.bots.some(p=>p.id===previous))previous=""
+    const next=await api<Draft>("draft",{previous})
+    this.draft=this.draft?.id===next.id?this.draft:next
     this.storeDraft(this.draft)
   }
   private formDraft(){
     const title=this.reply.value.match(/^\s*机器人名称[：:][ \t]*([^\r\n]+)$/m)?.[1]?.trim()
-    const domain=this.reply.value.match(/^\s*研究方向[：:][ \t]*([^\r\n]+)$/m)?.[1]?.trim()
-    return {...this.draft,...(title?{name:title}:{}),...(domain?{domain,scope:domain}:{})}
+    return {...this.draft,...(title?{name:title}:{})}
   }
   private async change(id:string){
     if(this.busy||this.active)return
@@ -185,7 +202,7 @@ export class AgentPanel{
     try{
       clearNotice()
       this.selected=id;this.reply.value="";this.turns=[];this.snap=undefined
-      this.history.replaceChildren();this.live.replaceChildren();this.content.replaceChildren()
+      this.history.replaceChildren();this.live.replaceChildren();this.content.replaceChildren();this.manuscript.hidden=true
       if(!id)await this.freshDraft()
       await this.refresh()
     }finally{this.busy=false;this.host.inert=false;this.enabled()}
@@ -252,7 +269,6 @@ export class AgentPanel{
         if(this.last?.id===id)this.last=undefined
         try{
           if(localStorage.getItem("labtwin.draft")===id)localStorage.removeItem("labtwin.draft")
-          if(localStorage.getItem("labtwin.study")===id)localStorage.removeItem("labtwin.study")
         }catch{}
         if(this.selected===id){
           this.selected="";this.snap=undefined;this.turns=[]
@@ -349,22 +365,14 @@ export class AgentPanel{
       apply.disabled=apply.hidden=!review.differsFrom(baseline)
       apply.textContent="确认选择 · "+review.size
     }
-    d.content.append(review.view(validate,this.operator.value(),d,this.selected||this.draft.id,this.selected||this.draft.studyId))
+    d.content.append(review.view(validate,this.operator.value(),d,p?.name??""))
     validate()
     const choice=await d.open()
     if(choice==="study"&&review.task){
       if(!this.available(this.operator)){await this.settings("operator");return}
       const study=review.task
       await this.work(async()=>{
-        this.studyTarget=p?.id??this.draft.id
-        const job=await api<Snapshot>("agentStart",{...this.operator.value(),...study,focus:[p?.domain||this.draft.domain,p?.scope||this.draft.scope,this.reply.value.split("\n").find(l=>/^研究方向[：:]/.test(l))].filter(Boolean).join(" · "),id:this.studyTarget,studyId:p?.id??this.draft.studyId,task:"distill",new:!p})
-        if(!p){
-          const prior=this.draft.id
-          this.draft.id=job.id;this.draft.studyId=job.id;this.storeDraft(this.draft)
-          if(prior!==job.id&&this.selections.has(prior)){
-            this.selections.set(job.id,this.selections.get(prior)!);this.selections.delete(prior)
-          }
-        }
+        const job=await api<Snapshot>("agentStart",{...this.operator.value(),...study,library:true,task:"distill"})
         this.message("你","蒸馏个人研究经验"+(study.query?" · "+study.query:"")+(study.conversationIds.length?" · 已选 "+study.conversationIds.length+" 条对话":"")+(study.instructions?"\n"+study.instructions:""))
         this.beforeStudy=this.reply.value;this.reply.value="";this.reply.rows=2;this.lastEvent=0
         this.apply(job)
@@ -397,11 +405,11 @@ export class AgentPanel{
       }finally{await this.refresh()}
     })
   }
-  private message(by:string,text:string){
+  private message(by:string,text:string,follow=true){
     if(!text.trim())return
     this.history.querySelector(".welcome")?.remove()
     this.history.append(wrap("vbox",note(by),words(text)))
-    this.thread.scrollTop=this.thread.scrollHeight
+    if(follow)this.thread.scrollTop=this.thread.scrollHeight
   }
   private async work(fn:()=>Promise<void>){
     if(this.busy)return
@@ -427,16 +435,16 @@ export class AgentPanel{
   }
   private async deploymentDraft(){
     const draft=this.formDraft()
-    if(draft.name&&draft.domain)return draft
+    if(draft.name)return draft
     const d=new Dialog("部署新机器人")
-    const name=input(draft.name,"机器人名称",80),domain=input(draft.domain,"研究方向",80)
-    d.content.append(labelled("机器人名称",name),labelled("研究方向",domain),note("已选 "+(this.review?.size??0)+" 项，开始部署时生效。"))
+    const name=input(draft.name,"机器人名称",80)
+    d.content.append(labelled("机器人名称",name),note("已选 "+(this.review?.size??0)+" 项，开始部署时生效。"))
     d.addAction("取消","no")
     const yes=d.addAction("开始部署","yes","primary")
-    const validate=()=>yes.disabled=!name.value.trim()||!domain.value.trim()
-    name.oninput=domain.oninput=validate;validate()
+    const validate=()=>yes.disabled=!name.value.trim()
+    name.oninput=validate;validate()
     if(await d.open()!=="yes")return
-    this.draft={...draft,name:name.value.trim(),domain:domain.value.trim(),scope:domain.value.trim()}
+    this.draft={...draft,name:name.value.trim()}
     return this.draft
   }
   private async start(quick:boolean,test=false){
@@ -464,7 +472,7 @@ export class AgentPanel{
       if(planning)this.draft=this.formDraft()
       if(request){this.turns.push("你："+request);this.reply.value=""}
       if(draft){this.draft=draft;this.reply.value=""}
-      this.message("你",request||(test?"测试配置助手连接":draft?"部署 "+draft.name+" · "+draft.domain+" · 已选 "+(pending?.size??0)+" 项":this.deploy.textContent||"部署"))
+      this.message("你",request||(test?"测试配置助手连接":draft?"部署 "+draft.name+" · 已选 "+(pending?.size??0)+" 项":this.deploy.textContent||"部署"))
       this.apply(j)
     })
     this.poll()
@@ -474,24 +482,25 @@ export class AgentPanel{
     window.setTimeout(async()=>{
       const j=this.snap!
       try{
-        const next=await api<Snapshot|null>("agentPoll",{run:j.run,rev:j.rev})
+        const next=await api<Snapshot|null>("agentPoll",{run:j.run,rev:j.rev,...this.cursor})
         if(next&&this.snap?.run===j.run)this.apply(next)
       }catch(e){fail(e)}
       this.poll()
     },330)
   }
-  private renderDetails(j:Snapshot){
+  private renderDetails(j:Snapshot,followBefore?:boolean){
     const d=this.logPanel
     if(!d)return
     const scroll=d.content
     const position=scroll.scrollTop
-    const follow=scroll.scrollHeight-scroll.scrollTop-scroll.clientHeight<55
-    const names:Record<string,string>={assistant:agentName(j.kind),answer:"你",question:"访谈",message:"助手",step:"进度",action:"工具",ok:"结果",wait:"等待",error:"未完成",finish:"本轮结束",native:"本机工具",plan:"计划",cli:"客户端",connected:"连接",delivery:"交接"}
+    const follow=followBefore??(scroll.scrollHeight-scroll.scrollTop-scroll.clientHeight<55)
+    const names:Record<string,string>={assistant:agentName(j.kind),answer:"你",question:"访谈",message:"助手",step:"进度",action:"工具",ok:"结果",wait:"等待",error:j.task==="distill"?"操作提示":"未完成",finish:"本轮结束",native:"本机工具",plan:"计划",cli:"客户端",connected:"连接",delivery:"交接"}
     const items:HTMLElement[]=[]
     if(j.mode)items.push(note(j.mode))
     if(j.task==="distill"){
       items.push(...studyLog(j.events,names,scroll))
       if(j.active&&j.activity)items.push(note(j.activity))
+      if(this.detailText.textContent)items.push(this.detailText)
     }else for(const x of j.events){
       if(!x.text.trim())continue
       const clock=new Date(x.time).toLocaleTimeString('zh-CN',{hour12:false})
@@ -547,7 +556,7 @@ export class AgentPanel{
   }
   private pending(q:Question,j:Snapshot){
     const grant=(v:boolean)=>this.send(q,{approved:v})
-    const title=q.type==="delivery"?"验证飞书私聊":q.type==="access"?"确认谁可以提问":q.type==="qr"?"请用飞书扫码":q.question
+    const title=q.type==="delivery"?"试试你的机器人":q.type==="access"?"确认谁可以提问":q.type==="qr"?"请用飞书扫码":q.question
     this.screen(title)
     const deny=action("拒绝",()=>grant(false))
     const foot=(...buttons:HTMLElement[])=>this.footer.replaceChildren(...(j.task==="distill"?[this.logs]:[]),this.stopButton,space(),...buttons)
@@ -588,8 +597,8 @@ export class AgentPanel{
       this.content.append(note("这是本机助手发出的授权请求。请核对操作范围后决定。"),words(q.preview??"","review native-preview"))
       foot(deny,action("仅允许本次",()=>grant(true),"primary"))
     }else if(q.type==="delivery"){
-      this.content.append(privateTest(q.feishuName),row(action("复制飞书权限清单",()=>this.copyScopes())))
-      foot(action("尚未验证",()=>grant(false)),action("已核对回复",()=>grant(true),"primary"))
+      this.content.append(privateTest(q.feishuName))
+      this.footer.replaceChildren(space(),action("尚未验证",()=>grant(false)),action("已核对回复",()=>grant(true),"primary"))
     }else if(q.type==="question"){
       this.reply.hidden=false;this.reply.disabled=false;this.reply.placeholder="直接回答，或从上面选择…"
       this.content.append(row(...(q.options??[]).filter(a=>!q.interview||a!=="跳过本题").map(answer=>action(answer,()=>{
@@ -635,8 +644,20 @@ export class AgentPanel{
   private apply(j:Snapshot){
     const before=this.snap
     if(before?.run===j.run&&(before.rev>j.rev||!before.active))return
+    const nearEnd=this.thread.scrollHeight-this.thread.scrollTop-this.thread.clientHeight<70
+    const log=this.logPanel?.content
+    const follow=log?log.scrollHeight-log.scrollTop-log.clientHeight<55:false
+    if(before?.run!==j.run){
+      this.cursor={epoch:-1,offset:0};this.received=0
+      this.manuscript.replaceChildren();this.detailText.replaceChildren();this.manuscript.hidden=true
+    }
     this.snap=j
-    this.renderDetails(j)
+    this.preview(j.preview)
+    // Keep the same text nodes and the reader's selection during a long answer.
+    if(log&&this.detailText.parentElement===log&&before?.events.at(-1)?.seq===j.events.at(-1)?.seq&&
+       j.active&&j.preview&&j.preview.epoch===before?.preview?.epoch&&j.activity===before.activity){
+      if(follow)log.scrollTop=log.scrollHeight
+    }else this.renderDetails(j,follow)
     const studying=j.task==="distill"
     this.stopButton.textContent=studying?"暂停并保存":"停止任务"
     const active=j.active
@@ -645,7 +666,6 @@ export class AgentPanel{
     const recent=j.events.filter(e=>["assistant","message"].includes(e.kind)&&e.text.trim())
     const latest=j.draft||recent.at(-1)?.text||""
     if(active&&j.pending&&j.pending.nonce===before?.pending?.nonce&&j.run===before.run)return
-    const nearEnd=this.thread.scrollHeight-this.thread.scrollTop-this.thread.clientHeight<70
     this.live.replaceChildren();this.content.replaceChildren()
     if(studying){
       if(before?.run!==j.run)this.lastEvent=0
@@ -653,21 +673,24 @@ export class AgentPanel{
         const seq=ev.seq??index+1
         if(seq<=this.lastEvent)continue
         this.lastEvent=seq
-        if(ev.kind==="assistant"||ev.kind==="message")this.message(assistant,ev.text)
+        if(ev.kind==="assistant"||ev.kind==="message")this.message(assistant,ev.text,nearEnd)
       }
       if(!active){
-        this.message("LabTwin",j.status==="cancelled"?"已暂停，已保存的章节和访谈可以继续使用。":j.notice||"本轮蒸馏已结束。")
+        this.manuscript.hidden=true
+        this.message("LabTwin",j.notice||"本轮蒸馏已结束。")
         if(j.report&&j.report!==j.notice&&j.report!==j.lastText)this.message(assistant,j.report)
         this.reply.value=this.beforeStudy;this.beforeStudy=""
-        this.content.append(row(action(j.status==="completed"?"查看并选择成果":"继续整理",()=>this.selectMemory()),action("打开成果",()=>api("knowledgeFolder",{id:j.id}))))
+        this.content.append(row(action(j.status==="completed"?"查看并选择成果":"继续整理",()=>this.selectMemory()),action("打开成果",()=>api("knowledgeFolder",{library:true}))))
         this.idle()
         this.content.scrollIntoView({block:"nearest"})
         return
       }
       if(j.draft)this.live.append(note(assistant),words(j.draft))
+      if(j.modeWarning)this.live.append(note(j.modeWarning))
       if(j.study){
         const s=j.study
-        this.live.append(note("候选 "+s.total+" 份 · 已保存 "+s.chapters+" 章"+(s.cited?" · 引用 "+s.cited+" 份":"")+(s.questions?" · 访谈 "+s.questions+"/10":"")))
+        const n=this.received+(j.preview?.tail.length??0)
+        this.live.append(note("本轮 "+s.total+" 份 · 已保存 "+s.chapters+" 章"+(s.cited?" · 引用 "+s.cited+" 份":"")+(n?" · 已接收 "+n.toLocaleString("zh-CN")+" 字符":"")+(s.questions?" · 访谈 "+s.questions+"/10":"")))
       }
     }
     if(!active){
@@ -678,7 +701,7 @@ export class AgentPanel{
       if(j.warning)this.content.append(info(j.warning,true))
       if(j.task==="plan"){
         if(j.profileDraft)this.draft={...this.draft,...j.profileDraft}
-        if(this.draft.name||this.draft.domain)this.content.append(note("部署草稿　"+(this.draft.name||"待命名")+" · "+(this.draft.domain||"待填写方向")))
+        if(this.draft.name)this.content.append(note("部署草稿　"+this.draft.name))
         this.idle();return
       }
       if(j.materialsApplied||j.created)this.selections.delete(j.creating?this.draft.id:j.id)
@@ -721,7 +744,7 @@ export class AgentPanel{
       this.content.scrollIntoView({block:"nearest"})
     }else{
       const step=j.steps.find(s=>s.state==="running")
-      const text=studying?j.notice||step?.detail:step?.detail||j.notice||step?.title
+      const text=studying?(this.manuscript.hidden?j.notice||step?.detail:""):step?.detail||j.notice||step?.title
       if(studying&&step)this.live.append(el("strong","","第 "+(j.steps.indexOf(step)+1)+" 阶段 · "+step.title))
       if(text&&text!==latest)this.live.append(note(text))
       if(j.steps.length){

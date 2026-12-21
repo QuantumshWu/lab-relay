@@ -11,9 +11,9 @@ pub fn validate(kind:&str,v:&Value)->Result<Value,String>{
     let get=|k:&str|v[k].as_str().unwrap_or("");
     let (model,effort,access,speed)=(get("model"),get("effort"),get("access"),get("speed"));
     let valid=match kind{
-        "codex"=>matches!(access,""|"full"|"workspace") && matches!(speed,""|"priority"|"ultrafast"|"standard")
+        "codex"=>matches!(access,""|"full"|"workspace"|"readonly"|"inherit") && matches!(speed,""|"priority"|"ultrafast"|"standard")
             && matches!(effort,""|"none"|"minimal"|"low"|"medium"|"high"|"xhigh"|"max"|"ultra"|"persistent"),
-        "claude"=>matches!(access,""|"auto"|"manual"|"acceptEdits") && matches!(model,""|"opus"|"sonnet"|"haiku"|"fable")
+        "claude"=>matches!(access,""|"auto"|"manual"|"acceptEdits"|"inherit") && matches!(model,""|"opus"|"sonnet"|"haiku"|"fable")
             && (matches!(speed,""|"standard")||speed=="fast"&&matches!(model,"opus"|"fable"))
             && matches!(effort,""|"low"|"medium"|"high"|"xhigh"|"max"),
         _=>false
@@ -58,6 +58,7 @@ pub fn codex(params:&mut Value,p:&Value){
     match p["access"].as_str(){
         Some("full")=>{params["sandbox"]=json!("danger-full-access");params["approvalPolicy"]=json!("never");}
         Some("workspace")=>{params["sandbox"]=json!("workspace-write");params["approvalPolicy"]=json!("on-request");}
+        Some("readonly")=>{params["sandbox"]=json!("read-only");params["approvalPolicy"]=json!("on-request");}
         _=>{}
     }
     for (key,k) in [("model","model"),("speed","serviceTier")]{
@@ -76,7 +77,7 @@ pub fn command(cmd:&mut Command,kind:&str,p:&Value,operator:bool){
         if let Some(model)=get("model"){cmd.args(["--model",model]);}
         if let Some(e)=get("effort"){cmd.args(["--effort",e]);}
         if let Some(speed)=get("speed"){cmd.arg("--settings").arg(json!({"fastMode":speed=="fast"}).to_string());}
-        if operator && let Some(mode)=get("access"){cmd.args(["--permission-mode",mode]);}
+        if operator && let Some(mode)=get("access").filter(|m|*m!="inherit"){cmd.args(["--permission-mode",mode]);}
     }else{
         for (key,config) in [("model","model"),("effort","model_reasoning_effort"),("speed","service_tier")]{
             if let Some(v)=get(key) && !(key=="speed"&&v=="standard"){

@@ -1,6 +1,6 @@
 """End-to-end research case. Real isolated desktop, real CLI and task protocol.
 The model and file picker use synthetic, local fixtures. No actual user files."""
-import http.server,tempfile,json,os,secrets,shutil,sys,threading,uuid
+import http.server,tempfile,json,os,secrets,shutil,sys,threading,uuid,time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import journey,window_probe as win,local_codex
@@ -19,7 +19,7 @@ def run(kind):
         exe=journey.build(root,pilot="study-claude" if claude else "study",study_all=all_scope)
         bot="pilot-"+root.name[-12:]
         if not claude:
-            previous=root/"Knowledge"/bot/"Drafts"
+            previous=root/"Knowledge"/"library"/"Drafts"
             previous.mkdir(parents=True)
             (previous/"progress.json").write_text(json.dumps({"revision":2,"topics":[],"query":"旧稿","done":{}},ensure_ascii=False),encoding="utf8")
             (previous/"keep.md").write_text("do not rewrite",encoding="utf8")
@@ -37,7 +37,11 @@ def run(kind):
             bundle=root/"LOCALAPPDATA/Claude-Data/claude_pzs8sxrjxfjjc/claude-code/2.1.352/0123456789ab"
             bundle.mkdir(parents=True)
             shutil.copyfile(cli,bundle/"claude.exe")
-        server.task=root/"Knowledge"/bot/"Drafts"
+        server.task=root/"Knowledge"/"library"/"Drafts"
+        if all_scope:
+            (root/"Knowledge").mkdir(exist_ok=True)
+            (root/"Twin.md").write_text("# 移入的主题 | 温度计标定\n## MEMORY\n在两个已知温度点确定零偏和增益。",encoding="utf8")
+            (root/"Knowledge/Twin-B.md").write_text("# 另一台电脑的成果 | 探测器增益\n## SKILL\n保持曝光时间不变，核对双通道相对增益。",encoding="utf8")
         server.turn=0;server.lock=threading.Lock()
         base=f"http://127.0.0.1:{server.server_port}"
         home=root/"CODEX_HOME";home.mkdir()
@@ -83,6 +87,39 @@ enabled=false
             z.writestr("attachments/test.txt","NEVER_SEND_ATTACHMENTS")
         server.seen=False
         server.response_text="# 光学台架 | 双镜标定\n依据："+source_id+"\n## MEMORY\n两个光阑处光点的位置用于标定。\n## SKILL\n小角度逐镜扰动，先核对机械角单位再计算灵敏度。"
+        if all_scope and not claude:
+            # Hold the final event back until WebView has observed both the
+            # beginning and end of a long manuscript and the real checkpoint.
+            def send_study(handler,events,item):
+                if server.turn!=1:return False
+                text=server.response_text.replace("\n## SKILL",("\n以机械角为准，以光斑位移为观测量，重复采样并记录回差。"*620)+"\n长文末尾已到达\n## SKILL")
+                handler.send_response(200)
+                handler.send_header("Content-Type","text/event-stream")
+                handler.end_headers()
+                def emit(event):
+                    handler.wfile.write(f"event: {event['type']}\ndata: {local_codex.dump(event)}\n\n".encode())
+                    handler.wfile.flush()
+                emit(events[0])
+                emit({"type":"response.output_item.added","output_index":0,"item":{**item,"status":"in_progress","content":[]}})
+                emit({"type":"response.content_part.added","output_index":0,"content_index":0,"item_id":item["id"],"part":{"type":"output_text","text":"","annotations":[]}})
+                for offset in range(0,len(text),700):
+                    emit({"type":"response.output_text.delta","item_id":item["id"],"output_index":0,"content_index":0,"delta":text[offset:offset+700]})
+                for n in range(170):
+                    time.sleep(.1)
+                    if not (root/"events").is_file() or "longpreview" not in (root/"events").read_text():continue
+                    point=json.loads((server.task/"progress.json").read_bytes())
+                    assert point["stats"]["chapters"]==1 and "长文末尾已到达" in point["topics"][0]["body"]
+                    assert "机械角单位" in point["unfinished"] and not point["finished"]
+                    assert "长文末尾已到达" in (server.task/"Twin.md").read_text("utf8")
+                    break
+                else:raise AssertionError("Preview did not advance before final event")
+                # The desktop cancels this stream before the final item. The
+                # next client gets a fresh thread, the saved chapter and tail.
+                for _ in range(80):
+                    if "pausedstudy" in (root/"events").read_text():break
+                    time.sleep(.1)
+                return True
+            server.send_study=send_study
         def respond(body,answers):
             prompt=json.dumps(body,ensure_ascii=False)
             if 'Twin.md' not in prompt:return None
@@ -96,6 +133,15 @@ enabled=false
                 assert "SELECTED_QUESTION" in excerpt and "PUBLIC_ANSWER" in excerpt
                 assert not any(text in excerpt for text in ("UNSELECTED_QUESTION","WRONG_BRANCH","NEVER_SEND_ATTACHMENTS"))
             assert "detail.md" in prompt
+            if all_scope and not claude and server.turn:
+                if server.turn==1:
+                    assert "上次中断的半章" in prompt and "机械角单位" in prompt
+                    server.response_text="# 光学台架 | 双镜标定\n依据："+source_id+"\n## SKILL\n恢复后核对机械角单位。"
+                    (source/"detail.md").write_text("# 两镜标定\n新测量的两光阑光斑位置是参考值，机械角单位 mrad，先校准偏置。",encoding="utf8")
+                elif server.turn==2:
+                    assert "MEMORY.md" not in prompt and "变化 1 份" in prompt
+                    server.response_text="# 光学台架 | 双镜标定\n依据："+source_id+"\n## SKILL\n更新后先校准偏置。"
+                else:raise AssertionError("An unchanged notebook should not call a model")
             server.seen=True
             return None
         server.respond=respond
@@ -104,16 +150,26 @@ enabled=false
         threading.Thread(target=server.serve_forever,daemon=True).start()
         try:
             with ThreadPoolExecutor(max_workers=1) as pool:pool.submit(exercise,desk,name,exe,root,env).result(timeout=230)
-            saved=root/"Knowledge"/bot
+            saved=root/"Knowledge"/"library"
             assert server.seen
             if not claude:assert len(list(saved.glob("Archive-*/keep.md")))==1
             state=json.loads((saved/"Drafts/progress.json").read_text(encoding="utf8"))
             assert sum(s["kind"]=="chat" for s in state["sources"].values())==(0 if all_scope else 2)
             assert not list(root.rglob("LabTwin-chat-*.md"))
             assert state["finished"] and state["stats"]["chapters"]==2 and state["stats"]["cited"]==1
+            if all_scope and not claude:
+                assert server.turn==3 and not state.get("unfinished")
+                assert "长文末尾已到达" in str(state["topics"]) and "更新后先校准偏置" in str(state["topics"])
+                print("PASS: interrupted manuscript, resumed chapter, changed-file only and unchanged skip")
             assert bool(state["chats"])!=all_scope and state["framework"]==5
             assert "INSTALLATION_SHOULD_NOT_ENTER" not in str(state)
-            assert len(list((saved/"Published/v1").rglob("*.md")))==2
+            assert len(list((root/"Knowledge"/bot/"Published/v1").rglob("*.md")))==2
+            assert not (root/"Knowledge"/bot/"Drafts").exists()
+            portable=(saved/"Twin.md").read_text("utf8")
+            assert "双镜标定" in portable and source_id not in portable and "## SKILL" in portable
+            if all_scope:
+                assert "温度计标定" not in portable and "探测器增益" not in portable
+                print("PASS: pasted notebooks recognized next to EXE and under Knowledge, not implicitly deployed or re-exported")
             print("PASS: standalone client, native tool context, no source copies, optional chats, project -> module -> two chapters",kind,flush=True)
         finally:
             server.shutdown()

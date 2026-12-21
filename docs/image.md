@@ -2,17 +2,19 @@
 
 将 `LabTwin.exe` 单独发给成员。首次部署会从公开的 [GitHub 容器仓库](https://github.com/QuantumshWu/lab-relay/pkgs/container/labrelay-hermes-feishu) 按程序内的 SHA-256 摘要下载 Linux amd64 镜像。下载约 1.84 GB。Docker 报告的逻辑大小约 6.76 GB，实际新增占用受已有缓存影响。成员无需登录 GitHub、克隆仓库、安装 TeX 或在本机构建镜像。
 
-镜像内置 Hermes、飞书适配器、lark-cli、NumPy、SciPy、Matplotlib、XeLaTeX、中文字体和 [LabTwin 物理模板](../assets/tex/README.md)。每个机器人的网关与计算容器复用同一个镜像。生成 PDF 时用它启动一个断网、只读的临时容器，只传入 TeX 正文，编译后自动移除。模型客户端留在 Windows，每个机器人独立保存授权、知识、会话和工作卷。
+镜像内置 Hermes、飞书适配器、lark-cli、NumPy、SciPy、Matplotlib、XeLaTeX、Helvetica Light、中文字体和 [LabTwin 物理模板](../assets/tex/README.md)。每个机器人的网关与计算容器复用同一个镜像。生成 PDF 时用它启动一个断网、只读的临时容器，只传入 TeX 正文，编译后自动移除。模型客户端留在 Windows，每个机器人独立保存授权、知识、会话和工作卷。
+
+图表样式来自 Zou_lab_control_v3 的 Rust 模块。维护者在本机使用 Python、fontTools 和 rustc，运行 `python -B tools/export_plot.py <Zou_lab_control_v3 目录>`。它编译原始 style.rs，导出 PlotStyle 和派生参数，重建旧字体的 TrueType 表并核对每个编码字符的轮廓与度量。构建镜像只需要仓库中已有的导出文件。Matplotlib 和 PGFPlots 复用同一组颜色与线宽，独立图使用自动留白。计算可用普通 pyplot，或使用 labplot 的 curve、fit、uncertainty、threshold 和 context。
 
 ## 检查与离线使用
 
-运行 `LabTwin.exe --image-info` 可查看镜像、模板标记、下载量和离线归档摘要。本机已有匹配镜像时直接复用。在无法访问 GHCR 的电脑上，把同版离线包解压到私人目录，确保 `labtwin-linux-amd64-r10.tar` 在 EXE 旁。程序导入前会校验整个文件。飞书以及需要联网的模型仍需联网。镜像同名但内容不同，或离线包损坏时，程序会停止并提示原因。
+运行 `LabTwin.exe --image-info` 可查看镜像、模板标记、下载量和离线归档摘要。本机已有匹配镜像时直接复用。在无法访问 GHCR 的电脑上，把同版离线包解压到私人目录，确保 `labtwin-linux-amd64-r11.tar` 在 EXE 旁。程序导入前会校验整个文件。飞书以及需要联网的模型仍需联网。镜像同名但内容不同，或离线包损坏时，程序会停止并提示原因。
 
 ## 维护者更新
 
 1. 更新 [构建脚本](../tools/image.py)、依赖锁、[Dockerfile](../assets/image/Dockerfile)、Compose 与客户端中的版本和内容标记。仅处理公共依赖，切勿导出成员容器。
 2. 在主分支手动运行 [镜像发布](../.github/workflows/publish-runtime.yml)。它在独立工作区构建并测试，核对清单与每层摘要，再推送原始清单。每次镜像变更使用新标签。
-3. 记下成功任务输出的清单摘要。用干净的 Docker 配置匿名拉取该摘要并验证。使用支持 OCI 导出的 Docker Desktop 保存镜像，运行 `python -B tools/lock_release.py <导出文件> --digest <sha256:摘要> --output <外部目录>/labtwin-linux-amd64-r10.tar --write-pin`，生成固定的 [发行清单](../assets/image/channel.json) 与离线归档。制备归档需 Python 3.11 以上。
+3. 记下成功任务输出的清单摘要。用干净的 Docker 配置匿名拉取该摘要并验证。使用支持 OCI 导出的 Docker Desktop 保存镜像，运行 `python -B tools/lock_release.py <导出文件> --digest <sha256:摘要> --output <外部目录>/labtwin-linux-amd64-r11.tar --write-pin`，生成固定的 [发行清单](../assets/image/channel.json) 与离线归档。制备归档需 Python 3.11 以上。
 4. 运行 `npm run verify`。在 Windows Docker Desktop 上用 `python -B tests/single_image.py dist/public/LabTwin.exe` 核验独立 EXE、镜像复用和中文排版，再运行 `pwsh -File tools/package.ps1`。需要离线包时追加 `-Offline -Archive <离线归档路径>`。只分发经过验证的发行文件，不打包成员数据。
 
-r10 基于已锁定的 r7 基础层，包含多级成员权限、实验工具、持续学习和编程工具委托。[查看构建记录](https://github.com/QuantumshWu/lab-relay/actions/runs/50739553471)
+r11 基于锁定的 r7 基础层，增加实验室绘图样式、字体和独立的个人偏好。默认交付 PDF，按需附可编辑源码。[查看构建记录](https://github.com/QuantumshWu/lab-relay/actions/runs/50767890355)

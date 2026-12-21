@@ -6,16 +6,18 @@ pub fn clean(text:&str)->String{
     if (page.contains("<!doctype html")||page.contains("<html"))&&page.contains("error")&&page.contains("</html>"){
         return crate::cli::failure(text)
     }
+    // Bounded log summaries are separate from the incremental manuscript.
+    text.lines().take(150).map(public_line).collect::<Vec<_>>().join("\n").trim().chars().take(6000).collect()
+}
+
+pub(crate) fn public_line(line:&str)->String{
     let blocked=["bearer ","api_key","api-key:","access_token","auth.json","private key","refresh_token",
         "session_token","password=","labrelay_session","sk-proj-","feishu_app_secret","authorization:",
         "https://","http://","app secret","\\users\\","/users/","/home/"];
-    let safe=text.lines().take(150).map(|line|{
-        let low=line.to_ascii_lowercase();
-        if workspace::looks_private(line)||crate::materials::private_identifier(&low)|| blocked.iter().any(|s|low.contains(s)) {
-            "〔已隐藏可能含授权或身份信息的行〕".to_string()
-        }else{line.chars().filter(|c| !c.is_control()||*c=='\t').collect::<String>()}
-    }).collect::<Vec<_>>().join("\n");
-    safe.trim().chars().take(6000).collect()
+    let low=line.to_ascii_lowercase();
+    if workspace::looks_private(line)||crate::materials::private_identifier(&low)||blocked.iter().any(|s|low.contains(s)) {
+        "〔已隐藏可能含授权或身份信息的行〕".to_string()
+    }else{line.chars().filter(|c| !c.is_control()||*c=='\t').collect::<String>()}
 }
 
 #[cfg(test)]

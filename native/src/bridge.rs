@@ -56,13 +56,13 @@ pub(crate) fn tools() -> &'static Vec<Value> {
                 "action":{"type":"string","enum":["wsl_install","docker_install","docker_start","setup","feishu","access","backup","upgrade","publish","skill","rollback"]},
                 "notes":text(65536),"title":text(60),"body":text(8192)
             }),&["action"]),
-            tool("configure_robot","按本人明确要求设置当前机器人档案或机器人推理模型。只传需要改的字段。model、effort、speed 传 default 可重置。不会更改桌面助手。",json!({
-                "name":text(80),"domain":text(80),"scope":text(300),"client":{"type":"string","enum":["codex","claude"]},
+            tool("configure_robot","按本人明确要求设置当前机器人名称或机器人推理模型。只传需要改的字段。model、effort、speed 传 default 可重置。不会更改桌面助手。",json!({
+                "name":text(80),"client":{"type":"string","enum":["codex","claude"]},
                 "model":text(96),"effort":text(24),"speed":text(24)
             }),&[]),
             tool("continue_deployment","自定义部署的最后一项调用。完成用户明确要求的特殊操作后，将常规检查、镜像准备、绑定飞书与启动交还桌面。无需再调用其他工具。只适用于用户同意完成部署时。",json!({}),&[]),
             tool("inspect_instance","在 LabTwin 窗口端只读核对当前实例、Docker、镜像和模板。只返回状态和计数，无凭据。对照本机终端结果，避免把客户端权限不足误判成 Docker 未启动。",json!({}),&[]),
-            tool("confirm_delivery","只在飞书长连接建立后请本人确认私聊回执。群聊验证仅在本人明确要求且有授权测试群时进行。没有证据时报告待验。",json!({}),&[]),
+            tool("confirm_delivery","飞书长连接建立后，窗口会提供计算绘图、中文 PDF、专业问答和飞书文档示例。请本人任选一项私聊并核对实际结果。群聊验证仅在本人明确要求且有授权测试群时进行。没有证据时报告待验。",json!({}),&[]),
             tool("show_report","展示中文验收报告。分开写已经核实的结果、失败原因与仍需本人实测的环节，不能包含敏感信息。",json!({"text":text(32768)}),&["text"]),
             tool("complete_task","最后调用。summary 概述结果；仅在目标已完成且通过核验时令 success 为 true。未完成或中止也需如实总结。",json!({
                 "summary":text(4096),"success":{"type":"boolean"}
@@ -76,8 +76,8 @@ pub(crate) fn plan_tools()->&'static Vec<Value>{
     PLAN.get_or_init(||tools().iter().filter(|t|matches!(t["name"].as_str(),
         Some("ask_user"|"show_message"|"show_report"|"configure_robot"|"complete_task"))).cloned().map(|mut t|{
         if t["name"]=="configure_robot"{
-            t["description"]=json!("只暂存本人明确提供的草稿名称、方向和范围，不建档或部署。");
-            t["inputSchema"]["properties"].as_object_mut().unwrap().retain(|k,_|matches!(k.as_str(),"name"|"domain"|"scope"));
+            t["description"]=json!("只暂存本人明确提供的机器人名称，不建档或部署。");
+            t["inputSchema"]["properties"].as_object_mut().unwrap().retain(|k,_|k=="name");
         }
         t
     }).collect())

@@ -1,7 +1,7 @@
 //! The selected native agent owns the task. LabTwin provides the desktop, optional
 //! local data dialogs, and a restart-safe summary. No shell command dispatcher.
 mod session;
-mod study;
+pub(crate) mod study;
 mod quick;
 mod permissions;
 use crate::{bridge,cli,workspace};
@@ -51,6 +51,7 @@ fn dialog_label(name:&str)->&'static str{
 
 struct State {
     incoming:std::collections::VecDeque<String>, steering:bool, ui:Value, reply:Option<Value>, counter:u64, cancel:bool, running:bool,
+    preview:session::Preview,
     handoff:bool, knowledge_version:Option<u64>, completed:Option<bool>, acts:BTreeSet<String>, calls:u32, has_answer:bool, acting:bool
 }
 impl State {
@@ -125,7 +126,7 @@ impl Job{
             "active":true,"status":"starting","started":stamp(),"updated":stamp(),"rev":1,"steps":[],"events":[],
             "notice":"正在启动本机助手，等待第一次工具调用。","pending":null,"report":"","summary":""});
         let knowledge_version=cfg["version"].as_u64();
-        Arc::new(Job{cfg,study:Mutex::new(None),state:Mutex::new(State{ui,handoff:false,knowledge_version,incoming:Default::default(),steering:false,reply:None,counter:0,cancel:false,running:true,
+        Arc::new(Job{cfg,study:Mutex::new(None),state:Mutex::new(State{ui,preview:Default::default(),handoff:false,knowledge_version,incoming:Default::default(),steering:false,reply:None,counter:0,cancel:false,running:true,
             completed:None,acts:BTreeSet::new(),calls:0,has_answer:false,acting:false}),wake:Condvar::new(),disconnected:std::sync::atomic::AtomicBool::new(false),scope_signal:std::sync::atomic::AtomicU8::new(0),audience_tenant:Mutex::new(None),tool:Mutex::new(())})
     }
     fn lock(&self)->MutexGuard<'_,State>{self.state.lock().unwrap_or_else(|e|e.into_inner())}
@@ -255,15 +256,9 @@ impl Job{
         if self.cfg["task"]=="plan"{
             if !bridge::plan_tools().iter().any(|t|t["name"]==op){return Err("本轮仅讨论新建草稿。请由本人点击部署。".into())}
             if op=="configure_robot"{
-                let mut profile=s.ui["profileDraft"].clone();
-                for (key,limit) in [("name",80),("domain",80),("scope",300)]{
-                    if let Some(value)=a.get(key){
-                        let v=field(&a,key);
-                        if v.is_empty()||v.encode_utf16().count()>limit||workspace::looks_private(&v){return Err("请核对草稿字段。".into())}
-                        profile[key]=value.clone();
-                    }
-                }
-                if a.get("domain").is_some()&&a.get("scope").is_none(){profile["scope"]=a["domain"].clone()}
+                let name=field(&a,"name");
+                if name.is_empty()||name.encode_utf16().count()>80||name.chars().any(char::is_control)||workspace::looks_private(&name){return Err("请核对机器人名称。".into())}
+                let profile=json!({"name":name});
                 s.ui["profileDraft"]=profile.clone();s.touch();
                 return Ok(json!({"draft":profile,"deployed":false}))
             }
@@ -346,7 +341,7 @@ impl Job{
                 }
                 let display=s.ui["feishuName"].clone();
                 drop(s);
-                let reply=self.ask(json!({"type":"delivery","question":"飞书客户端已收到测试回复吗？","feishuName":display}))?;
+                let reply=self.ask(json!({"type":"delivery","question":"请在飞书私聊试用一个示例，核对回复。","feishuName":display}))?;
                 let mut s=self.lock();
                 if reply["approved"]==true{s.acts.insert("delivery".into());s.persist()}
                 return Ok(reply)
@@ -390,16 +385,14 @@ impl Job{
                     }
                 }
                 let bot=robot_choice(&selected)?;
-                if ["name","domain","scope"].iter().any(|k|a.get(*k).is_some()){
-                    let mut update=json!({"id":id,"version":version});
-                    for k in ["name","domain","scope"]{if let Some(v)=a.get(k){update[k]=v.clone()}}
-                    if a.get("domain").is_some()&&a.get("scope").is_none(){update["scope"]=a["domain"].clone()}
+                if let Some(name)=a.get("name"){
+                    let update=json!({"id":id,"version":version,"name":name});
                     current=workspace::handle("profile",&update)?;
                     self.lock().knowledge_version=current["version"].as_u64();
                 }
                 if bot!=old{store_robot(&id,&bot)?;}
                 self.lock().push("ok","已保存机器人的配置。");
-                return Ok(json!({"name":current["name"],"domain":current["domain"],"kind":bot["kind"],"settings":bot["settings"],"version":current["version"]}))
+                return Ok(json!({"name":current["name"],"kind":bot["kind"],"settings":bot["settings"],"version":current["version"]}))
             }
             "instance_dialog"=>{
                 drop(s);return self.dialog(a)
@@ -491,14 +484,16 @@ fn task_config(a:&Value)->Res<Value>{
     if task=="plan"||(task=="deploy"&&a["new"]==true&&a["operator"]==true){
         cfg["task"]=json!("plan");cfg["quick"]=json!(false);cfg["settings"]["planning"]=json!(true);
         cfg["settings"]["access"]=json!("");
-        for k in ["name","domain","scope","instructions"]{cfg[k]=json!(field(a,k))}
+        for k in ["name","instructions"]{cfg[k]=json!(field(a,k))}
         return Ok(cfg)
+    }
+    if task=="distill"&&a["library"]==true{
+        return study::config(cfg,a,crate::knowledge::LOCAL)
     }
     let requested=field(a,"id");
     let new=a["new"]==true;
     let id=if new{workspace::available_id(&requested)?}else{requested.clone()};
     workspace::path_for(&id)?;
-    if new{cfg["studyId"]=json!(if crate::knowledge::has_draft(&requested){&requested}else{a["studyId"].as_str().unwrap_or(&requested)});}
     if task=="distill"{return study::config(cfg,a,&id)}
     cfg["pendingSelection"]=json!(a["pendingSelection"]==true);
     let existing=target(&id)?;
@@ -518,17 +513,17 @@ fn task_config(a:&Value)->Res<Value>{
     if new&&(task!="deploy"||existing.is_some()){return Err("实例 ID 已存在或任务不支持建档。请改为续办，或更换 ID。".into())}
     if !new && existing.is_none(){return Err("请先选择已有实例。".into())}
     cfg["id"]=json!(id);cfg["new"]=json!(new);cfg["prepare"]=json!(a["prepare"]==true);
-    for (k,max) in [("name",80),("domain",80),("scope",300),("instructions",4096),("notes",65536),("source",65536)]{
+    for (k,max) in [("name",80),("instructions",4096),("notes",65536),("source",65536)]{
         let t=field(a,k);
-        if (new&&matches!(k,"name"|"domain"|"scope")&&t.is_empty())||t.encode_utf16().count()>max{
-            return Err("请核对姓名、方向、回答范围与材料长度。".into())
+        if (new&&k=="name"&&t.is_empty())||t.encode_utf16().count()>max{
+            return Err("请核对机器人名称和材料长度。".into())
         }
         if workspace::looks_private(&t){return Err("字段可能含凭据。请先移除密钥或令牌。".into())}
         cfg[k]=json!(t)
     }
     if let Some(p)=existing{
         cfg["version"]=p["version"].clone();
-        for k in ["name","scope","domain","runtimeCurrent","appReady"]{cfg[k]=p[k].clone()}
+        for k in ["name","runtimeCurrent","appReady"]{cfg[k]=p[k].clone()}
         cfg["userCount"]=json!(p["users"].as_array().map(Vec::len));
         if task=="knowledge"{cfg["existing"]=p["notes"].clone()}
     }
@@ -583,7 +578,7 @@ fn execute(job:&Session)->Res<()>{
         return session::run(job,&work,&prompt(c)?)
     }
     if c["task"]=="distill"{
-        if let Some(src)=c["studyId"].as_str(){crate::knowledge::copy_draft(src,&field(c,"id"))?}
+        if c["id"]==crate::knowledge::LOCAL{crate::knowledge::prepare_local()?}
         return study::run(job)
     }
     if c["task"]=="health"{
@@ -609,9 +604,8 @@ fn execute(job:&Session)->Res<()>{
         let apply=c["quick"]==true&&c["applySelection"]==true;
         if apply{
             job.lock().ready()?;
-            if let Some(src)=c["studyId"].as_str(){crate::knowledge::copy_draft(src,&id)?}
             if c["attachmentIds"].as_array().is_some_and(|v|!v.is_empty()){
-                let files=crate::knowledge::handle("knowledgePin",&json!({"id":id,"files":c["attachmentIds"]}))?;
+                let files=crate::knowledge::handle("knowledgePin",&json!({"id":id,"library":true,"files":c["attachmentIds"]}))?;
                 args["materials"].as_array_mut().unwrap().extend(files.as_array().into_iter().flatten().cloned());
                 args["materials"]=crate::materials::validate(&args["materials"])?;
             }
@@ -734,7 +728,10 @@ pub fn handle(op:&str,a:&Value)->Res<Value>{
                 "agentCancel"=>job.stop(),
                 _=>{
                     let s=job.lock();
-                    if s.ui["rev"]==a["rev"]{Ok(Value::Null)}else{Ok(s.ui.clone())}
+                    if s.ui["rev"]==a["rev"]{return Ok(Value::Null)}
+                    let mut snapshot=s.ui.clone();
+                    if job.cfg["task"]=="distill"{snapshot["preview"]=s.preview.since(a)}
+                    Ok(snapshot)
                 }
             }
         }

@@ -6,6 +6,7 @@ use std::{fs,path::{Path,PathBuf}};
 type Res<T>=Result<T,String>;
 fn hash(text:&str)->String{format!("{:x}",Sha256::digest(text.as_bytes()))}
 const IO:&str="请检查 EXE 同目录下 Knowledge 文件夹的写入权限和可用空间。";
+pub const LOCAL:&str="library";
 pub fn folder(a:&Value)->Res<PathBuf>{
     let id=a["id"].as_str().ok_or("缺少机器人编号。")?;
     workspace::path_for(id)?;
@@ -220,17 +221,16 @@ pub fn checkpoint(dir:&Path,value:&Value)->Res<()>{
     export(dir,&visible).and_then(|_|index(dir,&visible,value)).map_err(|_|"断点已保留，Markdown 写入失败，请检查权限后重开。".to_owned())
 }
 
-pub fn has_draft(id:&str)->bool{
+fn has_draft(id:&str)->bool{
     folder(&json!({"id":id})).and_then(|p|workspace::child(&p,"Drafts/progress.json")).is_ok_and(|p|p.is_file())
 }
 
 // Fork only the notebook. No .env, approvals, published profile, sessions,
 // memberships or robot runtime are inherited from the source.
-pub fn copy_draft(source:&str,target:&str)->Res<()>{
+fn copy_draft(source:&str,target:&str)->Res<()>{
     if source==target||!has_draft(source){return Ok(())}
     let src=folder(&json!({"id":source}))?;
     let dst=folder(&json!({"id":target}))?;
-    if workspace::path_for(target)?.exists(){return Err("目标已经建档，请重新分配新编号。".into())}
     create(&dst)?;
     let _guard=lock(&dst)?;
     if has_draft(target){return Ok(())}
@@ -258,7 +258,128 @@ pub fn copy_draft(source:&str,target:&str)->Res<()>{
     checkpoint(&dir,&state)
 }
 
+fn local_root()->Res<PathBuf>{
+    let exe=std::env::current_exe().map_err(|_|IO)?;
+    workspace::child(exe.parent().ok_or(IO)?,"Knowledge")
+}
+
+// Before the first independent study, offer the most recent usable notebook.
+// Looking at another robot must neither switch notebooks nor copy anything.
+fn local_source()->Res<String>{
+    let root=local_root()?;
+    if !root.exists()||workspace::child(&root,"library/Drafts")?.exists(){return Ok(LOCAL.into())}
+    let mut candidates=vec![];
+    for entry in fs::read_dir(&root).map_err(|_|IO)?.flatten(){
+        let name=entry.file_name().to_string_lossy().into_owned();
+        if !name.starts_with("bot-")||!has_draft(&name){continue}
+        let dir=workspace::child(&entry.path(),"Drafts")?;
+        let time=dir.join("progress.json").metadata().ok().and_then(|m|m.modified().ok());
+        candidates.push((time,name,dir));
+    }
+    candidates.sort();
+    for (_,name,dir) in candidates.into_iter().rev(){
+        if let Ok(data)=load(&dir)&&data["framework"]==5&&data["topics"].as_array().is_some_and(|t|!t.is_empty()){
+            return Ok(name)
+        }
+    }
+    Ok(LOCAL.into())
+}
+
+pub fn prepare_local()->Res<()>{
+    copy_draft(&local_source()?,LOCAL)
+}
+
+fn read_transfer(path:&Path)->Res<Value>{
+    // The discovery filter intentionally excludes dist/ and Knowledge/ as
+    // model inputs. These specific local exports go only to the picker.
+    use std::io::Read;
+    workspace::check_link(path)?;
+    let info=fs::symlink_metadata(path).map_err(|_|IO)?;
+    if !info.is_file()||path.extension().is_none_or(|v|!v.eq_ignore_ascii_case("md"))||
+        info.len()>12_000_000{return Err("请选择 12 MB 以内的成果 Markdown。".into())}
+    let mut bytes=vec![];
+    fs::File::open(path).and_then(|f|f.take(12_000_001).read_to_end(&mut bytes)).map_err(|_|IO)?;
+    crate::jobs::study::read_portable(std::str::from_utf8(&bytes).map_err(|_|"请使用 UTF-8 成果文件。")?)
+}
+
+/// One ready-to-copy file per notebook, independent of an instance's publication.
+pub fn export_local(data:&Value)->Res<()>{
+    let text=crate::jobs::study::portable(&data["topics"])?;
+    let dest=folder(&json!({"id":LOCAL}))?;
+    create(&dest)?;
+    workspace::replace(&dest,&workspace::child(&dest,"Twin.md")?,text.as_bytes())
+}
+
+fn available(data:&mut Value)->Res<()>{
+    let root=local_root()?;
+    let mut files=vec![];
+    let mut folders=vec![root.clone(),root.parent().ok_or(IO)?.to_owned(),workspace::child(&root,"Drafts")?];
+    if !has_draft(LOCAL){folders.push(workspace::child(&root,"library/Drafts")?);}
+    for folder in &folders{
+        if !folder.exists(){continue}
+        for e in fs::read_dir(folder).map_err(|_|IO)?.flatten(){
+            let name=e.file_name().to_string_lossy().to_ascii_lowercase();
+            if name.starts_with("twin")&&name.ends_with(".md"){
+                files.push((e.metadata().ok().and_then(|m|m.modified().ok()),e.path()))
+            }
+        }
+    }
+    if files.is_empty(){return Ok(())}
+    files.sort();
+    let mut skipped=0;
+    let mut slots=std::collections::BTreeMap::new();
+    // Distillation on this machine owns its own chapters. A foreign file can
+    // supply additional chapters, but it may never silently replace local work.
+    for row in data["topics"].as_array().into_iter().flatten(){
+        slots.insert(row["key"].as_str().unwrap_or("").to_owned(),row.clone());
+    }
+    let own:std::collections::BTreeSet<_>=slots.keys().cloned().collect();
+    let mut conflicts=std::collections::BTreeSet::new();
+    for (_,path) in files{
+        let Ok(rows)=read_transfer(&path)else{skipped+=1;continue};
+        for row in rows.as_array().into_iter().flatten(){
+            let key=row["key"].as_str().unwrap_or("").to_owned();
+            if own.contains(&key){
+                if slots[&key]["hash"]!=row["hash"]{conflicts.insert(key);}
+                continue
+            }
+            slots.insert(key,row.clone());
+        }
+    }
+    data["transfer"]=json!({"imported":slots.len()-own.len(),"skipped":skipped,"conflicts":conflicts.len()});
+    data["topics"]=json!(slots.into_values().collect::<Vec<_>>());
+    Ok(())
+}
+
 pub fn handle(op:&str,a:&Value)->Res<Value>{
+    if a["library"]==true{
+        if op=="knowledgeOpen"{
+            let mut data=handle(op,&json!({"id":local_source()?,"preview":true}))?;
+            available(&mut data)?;
+            return Ok(data)
+        }
+        if op=="knowledgeClear"||op=="knowledgePin"{prepare_local()?}
+        let base=folder(&json!({"id":LOCAL}))?;
+        if op=="knowledgePin"{
+            let _guard=lock(&base)?;
+            return crate::evidence::pin(a,&load(&workspace::child(&base,"Drafts")?)?)
+        }
+        if op=="knowledgeClear"{
+            let mut data=handle(op,&json!({"id":LOCAL,"revision":a["revision"]}))?;
+            create(&workspace::child(&base,"Drafts")?)?;
+            available(&mut data)?;return Ok(data)
+        }
+        if op=="knowledgeFolder"{
+            let source=local_source()?;
+            if source==LOCAL&&!has_draft(LOCAL){
+                let root=local_root()?;create(&root)?;
+                return crate::open(&root.to_string_lossy())
+            }
+            if source==LOCAL{return handle(op,&json!({"id":LOCAL}))}
+            let dir=workspace::child(&folder(&json!({"id":source}))?,"Drafts")?;
+            return crate::open(&dir.to_string_lossy())
+        }
+    }
     let base=folder(a)?;
     let dir=workspace::child(&base,"Drafts")?;
     if op=="knowledgeFolder"{
@@ -281,9 +402,8 @@ pub fn handle(op:&str,a:&Value)->Res<Value>{
         return Ok(json!({}))
     }
     if op=="knowledgeOpen"&&a["preview"]==true{
-        let source=a["studyId"].as_str().filter(|s|has_draft(s)&&!has_draft(a["id"].as_str().unwrap_or(""))).unwrap_or(a["id"].as_str().unwrap_or(""));
-        let src=folder(&json!({"id":source}))?;
-        let mut data=load(&workspace::child(&src,"Drafts")?)?;
+        let source=a["id"].as_str().ok_or(IO)?;
+        let mut data=load(&dir)?;
         if data["revision"]!=0&&!data["sources"].is_object(){
             return Ok(json!({"revision":data["revision"],"unstructured":true,"topics":[],"query":"","guide":"","feedback":""}))
         }
@@ -291,7 +411,6 @@ pub fn handle(op:&str,a:&Value)->Res<Value>{
         data["topics"]=materials::validate(&review_copy(&data))?;
         return Ok(data)
     }
-    if op=="knowledgeClear"&&let (Some(source),Some(target))=(a["studyId"].as_str(),a["id"].as_str())&&source!=target&&!has_draft(target){copy_draft(source,target)?}
     if op=="knowledgeOpen"&&!dir.exists(){return load(&dir)}
     create(&dir)?;
     if op=="knowledgePin"{
@@ -322,7 +441,11 @@ pub fn handle(op:&str,a:&Value)->Res<Value>{
         }
         let stamp=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
         let dest=workspace::child(&base,&format!("Archive-{stamp}"))?;
-        fs::rename(&dir,dest).map_err(|_|IO)?;
+        fs::rename(&dir,&dest).map_err(|_|IO)?;
+        if a["id"]==LOCAL{
+            let export=workspace::child(&base,"Twin.md")?;
+            if export.is_file(){fs::rename(export,workspace::child(&dest,"Portable.md")?).map_err(|_|IO)?}
+        }
         return load(&dir)
     }
     Err("未知的知识操作。".into())

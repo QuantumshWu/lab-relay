@@ -48,7 +48,7 @@ def correction():
 修订为 Ω/(2π)=100 kHz，程序统一输入角频率，内部用每微秒。共振无耗散的 π 脉冲应为 5 μs。
 我希望同图列出基态和激发态，两周期 401 个采样点，图上注明模型与单位。
 这里的角频率换算和实验机械转角没有任何等价关系。没有提供这台仪器的 Γ、γφ 数字或真实数据。""",encoding="utf8")
-        work=root/"Knowledge"/bot/"Drafts"
+        work=root/"Knowledge"/"library"/"Drafts"
         env={k:os.environ.get(k,"") for k in ("HTTP_PROXY","HTTPS_PROXY","ALL_PROXY","NO_PROXY")}
         env["CODEX_HOME"]=os.environ.get("CODEX_HOME",str(Path.home()/".codex"))
         if many:env["JOURNEY_RESUME"]="1"

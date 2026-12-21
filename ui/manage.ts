@@ -3,7 +3,7 @@ import {action,ask,note,row,space,words,wrap} from "./view.js"
 import {Dialog,Segmented,ruledList} from "./zlc/fluent/index.js"
 import {manageAudience} from "./audience.js"
 
-type Robot={id:string;name:string;version:number;hasBackups:boolean}
+type Robot={id:string;name:string;version:number;hasBackups:boolean;bound?:boolean}
 type Preview=Robot&{ticket:string;containers:number;running:boolean;volumes:number;networks:number;offline:boolean}
 type LocalImage={tag:string;id:string;bytes:number;usedBy:string[]}
 
@@ -14,7 +14,7 @@ function bytes(value:number){
 // Administrative operations stay in this dialog. The model never receives
 // a deletion tool, an authority to confirm, or a Docker command string.
 export async function manageLocal(selected:string,onRemoved:(id:string)=>Promise<void>){
-  const d=new Dialog("本机管理")
+  const d=new Dialog("管理")
   d.content.classList.add("settings-dialog","local-manager")
   let tab="robots",generation=0,changing=false
   const feedback=note(""),hint=note("")
@@ -27,7 +27,11 @@ export async function manageLocal(selected:string,onRemoved:(id:string)=>Promise
   tabs.setChoices([["robots","机器人"],["images","镜像"]])
   tabs.setCurrent(tab)
   const refresh=action("刷新",()=>load(),"quiet")
-  d.content.append(row(tabs.root,space(),refresh),hint,list,feedback)
+  const portals=row(
+    action("机构全部应用 ↗",()=>api("link",{target:"adminApps"}),"quiet","在飞书管理后台选择任意应用"),
+    action("我的飞书应用 ↗",()=>api("link",{target:"feishu"}),"quiet","打开飞书开发者后台")
+  )
+  d.content.append(row(tabs.root,space(),refresh),portals,hint,list,feedback)
   const close=d.addAction("关闭","done")
   d.root.addEventListener("cancel",e=>{if(changing){e.preventDefault();e.stopImmediatePropagation()}},true)
   const names=new Map<string,string>()
@@ -53,7 +57,7 @@ export async function manageLocal(selected:string,onRemoved:(id:string)=>Promise
       return saved?"已保存「"+item.name+"」的成员权限。":""
     }))
     members.setAttribute("aria-label","管理成员 "+item.name)
-    const remove=action("删除",()=>change(async()=>{
+    const remove=action("删除本地实例",()=>change(async()=>{
       feedback.textContent="正在核对这台机器人的资源…"
       const plan=await api<Preview>("robotRemovalPreview",{id:item.id})
       if(plan.id!==item.id||plan.name!==item.name||plan.version!==item.version)throw Error("配置已变化，请先刷新。")
@@ -73,7 +77,23 @@ export async function manageLocal(selected:string,onRemoved:(id:string)=>Promise
       return "已删除本机机器人「"+item.name+"」。"
     }),"destructive")
     remove.setAttribute("aria-label","删除机器人 "+item.name+" "+item.id)
-    return wrap("list-row",row(wrap("row-txt",words(item.name+(item.id===selected?" · 当前":""),"metric"),note(item.id)),space(),members,remove))
+    const title=words(item.name+(item.id===selected?" · 当前":""),"metric")
+    title.title=item.id
+    const identity=wrap("row-txt",title,note(item.id))
+    const entry=wrap("list-row",row(identity,space(),members,remove))
+    if(item.bound){
+      const link=(name:string,target:string,hint:string)=>{
+        const button=action(name+" ↗",async()=>{
+          try{await api("link",{id:item.id,target});feedback.textContent=""}
+          catch(e){feedback.textContent=e instanceof Error?e.message:String(e)}
+        },"quiet",hint)
+        button.setAttribute("aria-label",name+" "+item.name)
+        return button
+      }
+      entry.append(row(link("管理员 · 范围与启停","audienceAdmin","管理此应用的可用人员范围和启停状态"),
+        link("Owner · 应用设置","appOwner","凭证与基础信息。已发布的应用须先由管理员停用，再在页面底部删除。")))
+    }
+    return entry
   }
   function imageRow(item:LocalImage){
     const used=[...new Set(item.usedBy.map(k=>{
@@ -99,7 +119,8 @@ export async function manageLocal(selected:string,onRemoved:(id:string)=>Promise
     const rev=++generation
     list.replaceChildren()
     feedback.textContent=done||"正在读取…"
-    hint.textContent=tab==="robots"?"仅管理这台电脑上的机器人。":"只列 LabTwin 的 Docker 镜像。仍有引用时不能删除。"
+    portals.hidden=tab!=="robots"
+    hint.textContent=tab==="robots"?"删除本机配置会保留飞书应用。要删除已发布的应用，请先在飞书停用。":"只列 LabTwin 的 Docker 镜像。仍有引用时不能删除。"
     try{
       if(tab==="robots"){
         const bots=await api<Robot[]>("localRobots")

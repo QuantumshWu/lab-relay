@@ -40,7 +40,7 @@ fn open(path:&str)->Result<Value,String>{
 }
 fn draft()->Value{
     let n=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos() as u32;
-    json!({"id":format!("bot-{n:08x}"),"name":"","domain":"","scope":"","notes":""})
+    json!({"id":format!("bot-{n:08x}"),"name":"","notes":""})
 }
 fn run(op:&str,a:&Value)->Result<Value,String>{
     let id=a["id"].as_str().unwrap_or("");
@@ -101,11 +101,12 @@ fn run(op:&str,a:&Value)->Result<Value,String>{
         }
         open(&dir.to_string_lossy())?; Ok(json!({"path":dir}))
       },
-      "link" if matches!(a["target"].as_str(),Some("audienceAdmin"|"audienceAuth"))=>
-          open(&workspace::audience_portal(id,a["target"]=="audienceAdmin")?),
+      "link" if matches!(a["target"].as_str(),Some("audienceAdmin"|"audienceAuth"|"appOwner"))=>
+          open(&workspace::audience_portal(id,a["target"].as_str().unwrap())?),
       "link"=>open(match a["target"].as_str().unwrap_or(""){
         "docker"=>"https://docs.docker.com/desktop/setup/install/windows-install/",
         "feishu"=>"https://open.feishu.cn/app",
+        "adminApps"=>"https://www.feishu.cn/admin/appCenter/manage",
         "review"=>"https://open.feishu.cn/document/best-practices/intro-to-custom-app-review",
         "hermes"=>"https://hermesagent.com/docs/user-guide/messaging/feishu",
         _=>return Err("未知的文档链接。".into())}),

@@ -70,6 +70,11 @@
       await click("确认并继续","dialog button")
     }
     await until("delivery",()=>find("尚未验证"),220000)
+    for(const [label,check] of [["中文 PDF","瑞利长度"],["专业问答","具体项目"],["飞书文档","虚构数据"],["计算绘图","激发态概率"]]){
+      await click(label)
+      if(!document.querySelector(".conversation")?.innerText.includes(check)||
+         document.querySelector(".conversation")?.innerText.includes("!run python")||!find("复制问题"))throw Error("bad-example")
+    }
     await trace("quickdelivery")
     await click("尚未验证")
     await until("blocked",()=>find("续办"),20000)

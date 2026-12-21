@@ -73,7 +73,7 @@ class Mock(http.server.BaseHTTPRequestHandler):
         n = self.server.turn
         answers = [x for x in body["input"] if x.get("type") in
                    ("function_call_output", "custom_tool_call_output")]
-        if n and (not answers or answers[-1].get("call_id") != f"call_{n-1}"):
+        if n and not hasattr(self.server,"send_study") and (not answers or answers[-1].get("call_id") != f"call_{n-1}"):
             self.send_error(400)
             return
         if not hasattr(self.server,"respond") and n==3:
@@ -97,6 +97,8 @@ class Mock(http.server.BaseHTTPRequestHandler):
                                                         "output": [item]}},
         ]
         self.server.turn += 1
+        if hasattr(self.server,"send_study") and self.server.send_study(self,events,item):
+            return
         data = "".join(f"event: {e['type']}\ndata: {dump(e)}\n\n" for e in events).encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")

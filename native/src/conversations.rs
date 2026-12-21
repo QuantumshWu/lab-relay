@@ -322,7 +322,12 @@ impl Selected{
                 let entry=records.get(key).ok_or(CHANGED)?;
                 if !checks.contains_key(&entry.path){checks.insert(entry.path.clone(),version(&entry.path)?.0);}
                 if checks.get(&entry.path)!=Some(&entry.version){return Err(CHANGED.into())}
-                let id=format!("s{}",&key[..16]);
+                // The picker token is versioned for consent. A growing local
+                // thread still has the same identity as a notebook source.
+                let stable=if entry.part.is_none(){
+                    evidence::digest(format!("local-chat\n{}",entry.path.to_string_lossy().to_lowercase()).as_bytes())
+                }else{key.to_owned()};
+                let id=format!("s{}",&stable[..16]);
                 if let Some(part)=entry.part{
                     archives.entry(entry.path.clone()).or_default().insert(part,(id,entry.clone()));
                 }else{

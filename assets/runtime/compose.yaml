@@ -1,7 +1,7 @@
 # One project directory per expert. Started by LabRelay with the local Docker engine.
 services:
   hermes:
-    image: ghcr.io/quantumshwu/labrelay-hermes-feishu:1.0.4-2.0.1-r10
+    image: ghcr.io/quantumshwu/labrelay-hermes-feishu:1.0.4-2.0.1-r11
     pull_policy: never
     depends_on:
       work:
@@ -106,7 +106,7 @@ services:
       driver: json-file
       options: {max-size: "5m", max-file: "2"}
   work:
-    image: ghcr.io/quantumshwu/labrelay-hermes-feishu:1.0.4-2.0.1-r10
+    image: ghcr.io/quantumshwu/labrelay-hermes-feishu:1.0.4-2.0.1-r11
     pull_policy: never
     init: true
     entrypoint: ["/opt/hermes/.venv/bin/python", "-I", "-B", "-u", "/opt/lab/worker.py"]
