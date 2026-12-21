@@ -1,4 +1,4 @@
-# LabTwin 1.4.0
+# LabTwin 1.4.1
 
 把 `LabTwin.exe` 放进自己可写的私人目录，双击打开。发给同学时只分享这一个文件，保留自己的 `Knowledge` 目录。首次部署自动下载约 1.8 GB 的统一镜像，已含中文物理模板和 XeLaTeX。无需 GitHub 登录。
 

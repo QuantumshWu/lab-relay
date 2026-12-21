@@ -84,13 +84,22 @@ def build(tmp, pilot=False, study_all=False, review_size=0, team=False):
     shutil.copytree(project / "native/src", src)
     shutil.copytree(project / "assets/image", tmp / "assets/image", ignore=shutil.ignore_patterns("*.tar.gz"))
     shutil.copytree(project / "assets/tex", tmp / "assets/tex")
-    # Never run directory requests with synthetic Feishu credentials. The
-    # fixture still uses the real roster UI and the checked deployment IPC.
-    (src/"roster.py").write_text("""import json
-print(json.dumps(dict(tenant="tenant_fixture",organization="Fixture Lab",
-    users=[{"id":"ou_permitted_fixture","name":"测试成员甲"},{"id":"ou_fixture_alt","name":"测试成员乙"}],
-    groups=[{"id":"oc_qa_test","name":"测试课题组"}],partial=False)))
-""",encoding="utf8")
+    # Remove all real Feishu requests but keep roster parsing, query stdin,
+    # contact identity selection and the deployment save path under test.
+    picker=(src/"roster.py").read_text(encoding="utf8")
+    picker=picker[:picker.index("def fetch(")]+"""
+def fetch(tenant_only=False,query=""):
+    def get(path,**kw):
+        if path=="tenant/v2/tenant/query":return {"tenant":{"tenant_key":"tenant_fixture","name":"Fixture Lab"}}
+        if path=="im/v1/chats":return {"items":[{"chat_id":"oc_qa_test","name":"测试课题组"}]}
+        if path=="contact/v3/scopes":return {"user_ids":["ou_permitted_fixture","ou_fixture_alt"]}
+        if path=="contact/v3/users/batch":
+            assert kw["user_id_type"]=="open_id"
+            return {"items":[{"open_id":"ou_permitted_fixture","name":"测试成员甲"},{"open_id":"ou_fixture_alt","name":"测试成员乙"}]}
+        raise AssertionError(path)
+    return roster(get,[],tenant_only,query)
+"""+picker[picker.index('if __name__=="__main__"'):]
+    (src/"roster.py").write_text(picker,encoding="utf8")
     # Remove every real installer and privilege-elevation code path before rustc
     # runs. main() below requires a symbol that ONLY the replacement provides.
     (src / "prereqs.rs").write_text(FAKE_PREREQS, encoding="utf8")

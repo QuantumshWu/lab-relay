@@ -54,6 +54,13 @@
     if(resumed){
       await click("仅自己使用，继续")
     }else{
+      await fill("搜姓名、拼音首字母或成员 ID","测试成员甲")
+      await click("在飞书搜索")
+      await until("contact-search",()=>find("在飞书搜索"),45000)
+      const roster=document.querySelector(".audience-editor")
+      if(roster.querySelectorAll("button.check").length!==1||
+         !roster.querySelector('button.check[title$="ou_permitted_fixture"]')||
+         /未能|没有完成|不完整/.test(roster.textContent))throw Error("contact-open-id")
       await click("测试成员甲")
       await click("群聊")
       await click("测试课题组")

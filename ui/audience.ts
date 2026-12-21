@@ -3,7 +3,7 @@ import {action,ask,input,note,row,space,words,wrap} from "./view.js"
 import {checkBox,Dialog,ruledList,Segmented,setChecked,switchButton} from "./zlc/fluent/index.js"
 
 type Kind="users"|"groups"
-type Names={id:string;name:string}
+type Names={id:string;name:string;alias?:string;source?:string}
 export type Access={base:string[];owner?:string;tenant:string;revision:string}&Record<Kind,string[]>
 type Scope={known:boolean;direct:number;departments:number;contactGroups:number;includesRoot:boolean;onlyBound:boolean}
 type Directory={tenant:string;organization:string;partial:boolean;scope?:Scope;issues?:{part:string;reason:string}[]}&Record<Kind,Names[]>
@@ -13,6 +13,7 @@ type Directory={tenant:string;organization:string;partial:boolean;scope?:Scope;i
 const collator=new Intl.Collator("zh-Hans-CN-u-co-pinyin",{usage:"sort"})
 const pivots=Array.from("阿八嚓咑妸发旮哈击喀垃妈拿哦啪七然撒他挖昔压匝")
 const initials="abcdefghjklmnopqrstwxyz"
+function searchKey(value:string){return value.normalize("NFKC").toLowerCase().replace(/\s+/gu,"")}
 function phoneticKey(name:string){
   let key=""
   for(const c of name){
@@ -57,6 +58,19 @@ function audienceEditor(initial:Access,id:string,name:string,load:(query?:string
   const chosen={users:new Set(initial.users),groups:new Set(initial.groups)}
   const names=new Map<string,string>()
   const phonetics=new Map<string,string>()
+  const aliases=new Map<string,string>()
+  const duplicates=new Set<string>()
+  function remember({id,name,alias}:Names){
+    if(!name)return
+    names.set(id,name)
+    phonetics.set(id,phoneticKey(name))
+    if(alias)aliases.set(id,searchKey(alias))
+  }
+  function display(id:string){
+    const label=names.get(id)
+    if(!label)return id
+    return label.slice(0,42)+(duplicates.has(id)?" · "+id.slice(-8):"")
+  }
   let tenant=initial.tenant,kind:Kind="users",directory:Directory|undefined
   let loading=false,saving=false,checking=false,failed=false,watchUntil=0
   const candidates=new Map<string,Names>()
@@ -142,13 +156,13 @@ function audienceEditor(initial:Access,id:string,name:string,load:(query?:string
       checkedTerm=term
       matched.clear()
       for(const entry of result.users){
+        if(entry.source!=="contact"||!/^ou_[a-zA-Z0-9_-]{1,125}$/.test(entry.id))continue
         matched.add(entry.id)
         if(directory?.users.some(u=>u.id===entry.id))continue
-        candidates.set(entry.id,entry);names.set(entry.id,entry.name);phonetics.set(entry.id,phoneticKey(entry.name))
+        candidates.set(entry.id,entry);remember(entry)
       }
-      if(result.partial)searchProblem="组织架构查询不完整，请检查飞书「搜索员工」的数据范围。"
-      else if(!result.users.length)searchProblem="飞书组织搜索没有匹配项。可用完整姓名重试，或核对应用可用范围。"
-    }catch{searchProblem="飞书姓名查询没有完成，请重试。"}
+      if(result.partial||result.users.some(entry=>!matched.has(entry.id)))searchProblem="部分账号未能从通讯录核实，请刷新后重试。"
+    }catch{if(kind==="users"&&search.value.trim()===term)searchProblem="飞书姓名查询没有完成，请重试。"}
     finally{checking=false;if(root.isConnected)render()}
   }
 
@@ -183,14 +197,14 @@ function audienceEditor(initial:Access,id:string,name:string,load:(query?:string
     if(!saving)save.textContent=!setup?"保存":!changedSelection&&base.size===1&&!chosen.groups.size&&!chosen.users.size&&!tenant?"仅自己使用，继续":"确认并继续"
     save.disabled=saving||(setup?!base.size&&!chosen.users.size:!changedSelection)
     const primary=[...chosen.users][0]
-    primaryHint.textContent=setup&&!base.size?(primary?"所有者为 "+(names.get(primary)||primary)+"。只有本人私聊时可用 root 并修改 Hermes。":"请先选中机器人所有者，再添加使用成员。"):""
+    primaryHint.textContent=setup&&!base.size?(primary?"所有者为 "+display(primary)+"。只有本人私聊时可用 root 并修改 Hermes。":"请先选中机器人所有者，再添加使用成员。"):""
     reload.disabled=loading||checking
     lookup.hidden=kind!=="users"||!search.value.trim()||!!manual().length
     lookup.disabled=loading||checking||search.value.trim().length>80
     const limited=directory?.scope?.onlyBound
     const partial=directory?.issues?.some(i=>kind==="groups"?i.part==="groups":i.part!=="groups")??directory?.partial
     help.hidden=loading||kind!=="users"||(!failed&&!limited&&!partial&&!!directory?.users.length&&!search.value.trim())
-    source.textContent=loading?"正在读取飞书通讯录…":checking?"正在查询飞书组织架构…":
+    source.textContent=loading?"正在读取飞书通讯录…":checking&&kind==="users"?"正在搜索飞书通讯录…":
       failed?"未能更新飞书通讯录，请检查网络后刷新。":
       kind==="groups"?(partial?"群聊列表未完整加载，请刷新。":"只列出机器人已加入的群。"):
       searchProblem?searchProblem:
@@ -207,17 +221,23 @@ function audienceEditor(initial:Access,id:string,name:string,load:(query?:string
     search.setAttribute("aria-label",hint)
     warning.textContent=user?"":"群授权只在该群 @ 机器人时生效。群内可能包含外部成员。"
     add.hidden=!manual().length
-    const filter=search.value.trim().toLowerCase()
+    const filter=searchKey(search.value)
     const entries=[...(directory?.[kind]??[]),...(user?[...candidates.values()].filter(x=>
       chosen.users.has(x.id)||!!checkedTerm&&matched.has(x.id)):[])]
     const keys=new Set([...(user?base:[]),...chosen[kind],...entries.map(x=>x.id)])
-    const counts=new Map<string,number>()
-    for(const entry of entries)counts.set(entry.name,(counts.get(entry.name)??0)+1)
+    const first=new Map<string,string>()
+    duplicates.clear()
+    for(const [id,label] of names){
+      const identity=id.slice(0,3)+searchKey(label)
+      const other=first.get(identity)
+      if(other){duplicates.add(other);duplicates.add(id)}
+      else first.set(identity,id)
+    }
     list.replaceChildren()
     const visible=[...keys].filter(k=>!filter||k.toLowerCase().includes(filter)||
       (user&&!!checkedTerm&&checkedTerm===search.value.trim()&&matched.has(k))||
       (/^[a-z0-9]+$/.test(filter)&&phonetics.get(k)?.includes(filter))||
-      names.get(k)?.toLowerCase().includes(filter))
+      aliases.get(k)?.includes(filter)||searchKey(names.get(k)??"").includes(filter))
     function page(start:number){
       const end=Math.min(visible.length,start+100)
       for(const key of visible.slice(start,end)){
@@ -231,7 +251,7 @@ function audienceEditor(initial:Access,id:string,name:string,load:(query?:string
         setChecked(box,fixed||chosen[kind].has(key))
         box.disabled=fixed
         box.title=label===key?key:label+" · "+key
-        const detail=[(counts.get(label)??0)>1?key.slice(-8):"",fixed?(initial.owner===key?"所有者 · 私聊可维护":"已绑定 · 固定"):user&&candidates.has(key)?"组织搜索 · 请核对账号":""].filter(Boolean)
+        const detail=[duplicates.has(key)?key.slice(-8):"",fixed?(initial.owner===key?"所有者 · 私聊可维护":"已绑定 · 固定"):""].filter(Boolean)
         list.append(wrap("list-row",row(box,space(),note(detail.join(" · ")))))
       }
       if(end<visible.length){
@@ -250,18 +270,17 @@ function audienceEditor(initial:Access,id:string,name:string,load:(query?:string
       observer.observe(document.body,{subtree:true,childList:true})
       window.addEventListener("focus",onReturn)
     }
-    loading=true;searchProblem="";sync()
+    loading=true;searchProblem=checkedTerm="";matched.clear();sync()
     try{
       const data=await load()
       if(!root.isConnected)return
       if(!data.partial&&directory&&data.users.some(x=>!directory!.users.some(y=>y.id===x.id)))watchUntil=0
       directory=data
       failed=false
+      if(!data.partial)candidates.clear()
       for(const x of data.users)candidates.delete(x.id)
-      names.clear();phonetics.clear()
-      for(const {id,name} of [...data.users,...data.groups,...candidates.values()])if(name){
-        names.set(id,name);phonetics.set(id,phoneticKey(name))
-      }
+      names.clear();phonetics.clear();aliases.clear()
+      for(const entry of [...data.users,...data.groups,...candidates.values()])remember(entry)
     }catch{failed=true}
     finally{
       loading=false
@@ -278,13 +297,13 @@ function audienceEditor(initial:Access,id:string,name:string,load:(query?:string
       for(const [label,from,to] of [["新增",chosen[key],original[key]],["移除",original[key],chosen[key]]] as const){
         const diff=[...from].filter(k=>!to.has(k))
         if(!diff.length)continue
-        const shown=diff.slice(0,4).map(k=>(names.get(k)||k).slice(0,42)).join("、")
+        const shown=diff.slice(0,4).map(display).join("、")
         changes.push(label+" "+diff.length+" "+unit+"　"+shown+(diff.length>4?" 等":""))
       }
     }
     if(groups.length)changes.push("群授权只在该群 @ 机器人时生效，群内可能包含外部成员。")
     if(tenant)changes.push("仅对能在飞书里访问此应用的机构成员生效，不会扩大飞书可用范围。")
-    if(setup&&!base.size&&users[0])changes.push("所有者为 "+(names.get(users[0])||users[0])+"，本人私聊可使用容器 root 并修改 Hermes。")
+    if(setup&&!base.size&&users[0])changes.push("所有者为 "+display(users[0])+"，本人私聊可使用容器 root 并修改 Hermes。")
     changes.push("普通成员可以问答和计算，不能修改机器人。")
     const changedAccess=tenant!==initial.tenant||changed("users")||changed("groups")
     if(changedAccess&&!await ask("确认使用范围",name?["「"+name+"」",...changes].join("\n"):changes.join("\n"),setup?"确认并继续":"确认保存"))return

@@ -73,20 +73,60 @@ class Contacts(unittest.TestCase):
         self.assertTrue(data["partial"])
         self.assertFalse(data["scope"]["known"])
 
-    def test_employee_name_search_is_explicit_and_preserves_ambiguous_names(self):
-        offsets=[]
-        def query(path,**args):
-            self.assertEqual(path,"directory/v1/employees/search")
-            self.assertEqual(args['employee_id_type'],'open_id')
-            self.assertEqual(args["body"]["query"],"测试")
-            offset=args["body"]["page_request"]["offset"]
-            offsets.append(offset)
-            item={"base_info":{"employee_id":f"ou_{offset}","name":{"name":{"i18n_value":{"zh_cn":"测试"}}}}}
-            return {"employees":[item,item],"page_response":{"has_more":offset==0}}
-        data=api.roster(query,[],query="测试")
-        self.assertEqual(offsets,[0,20])
+    def test_search_uses_the_same_open_ids_as_listing_even_for_identical_names(self):
+        paths=[]
+        def service(path,**args):
+            paths.append(path)
+            if path=="tenant/v2/tenant/query":return {"tenant":{"name":"Lab","tenant_key":"demo"}}
+            if path=="im/v1/chats":return {}
+            if path=="contact/v3/scopes":return {"user_ids":["ou_one","ou_three"],"department_ids":["0"]}
+            if path=="contact/v3/users/batch":
+                return {"items":[{"open_id":"ou_one","name":"张 三","en_name":"Zhang San"},
+                                 {"open_id":"ou_three","name":"王五"},{"open_id":"ou_outside","name":"张三"}]}
+            if path.endswith("/children"):return {}
+            if path.endswith("/find_by_department"):
+                return {"items":[{"open_id":"ou_two","name":"张三"},{"open_id":"ou_one","name":"张 三"}]}
+            if path.startswith("directory/"):
+                return {"employees":[{"base_info":{"employee_id":"ou_wrong","name":{"name":{"default_value":"张三"}}}}]}
+            raise AssertionError(path)
+        full=api.roster(service,["ou_one"])
+        paths.clear()
+        data=api.roster(service,["ou_one"],query="张　三")
         self.assertFalse(data["partial"])
-        self.assertEqual([x["id"] for x in data["users"]],["ou_0","ou_20"])
+        self.assertEqual(data["users"],[u for u in full["users"] if u["id"]!="ou_three"])
+        self.assertEqual({u["id"] for u in data["users"]},{"ou_one","ou_two"})
+        self.assertTrue(all(u["source"]=="contact" for u in data["users"]))
+        self.assertTrue(all(p.startswith("contact/v3/") for p in paths))
         self.assertEqual(data["tenant"],"")
+        self.assertEqual(data["groups"],[])
+        by_alias=api.roster(service,[],query="ＺＨＡＮＧ san")
+        self.assertEqual([u["id"] for u in by_alias["users"]],["ou_one"])
+        self.assertFalse(by_alias["partial"])
+        missing=api.roster(service,[],query="无匹配")
+        self.assertEqual(missing["users"],[])
+        self.assertFalse(missing["partial"])
+
+    def test_search_never_falls_back_to_employee_id_on_scope_error(self):
+        def failed(path,**kw):
+            if path=="contact/v3/scopes":raise api.ApiError(40004)
+            raise AssertionError(path)
+        data=api.roster(failed,[],query="张三")
+        self.assertTrue(data["partial"])
+        self.assertEqual(data["users"],[])
+        self.assertIn({"part":"contacts","reason":"permission"},data["issues"])
+        for term in [" ","x"*81,"bad\nterm"]:
+            with self.assertRaises(ValueError):api.roster(failed,[],query=term)
+
+    def test_search_filters_before_limit_and_skips_unrelated_names(self):
+        def group(path,args):
+            if "/children" in path:return {}
+            self.assertEqual(args["user_id_type"],"open_id")
+            return {"items":[{"open_id":"ou_"+str(i),"name":"Person"} for i in range(1000)]+
+                            [{"open_id":"ou_last","name":"Final"}]}
+        get=self.service({None:{"department_ids":["0"]}},group)
+        self.assertTrue(api.roster(get,[])["partial"])
+        data=api.roster(get,[],query="final")
+        self.assertFalse(data["partial"])
+        self.assertEqual([u["id"] for u in data["users"]],["ou_last"])
 
 if __name__=="__main__":unittest.main(verbosity=2)

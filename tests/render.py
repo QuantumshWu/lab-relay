@@ -19,6 +19,15 @@ with sync_playwright() as playwright:
       requests.push({op,args})
       const values={draft:{id:"demo",name:"实验室助手",scope:"测试",domain:"实验",notes:""},models:[{model:"gpt-test",efforts:["low","high"],speeds:["priority"]},{model:"gpt-alt",efforts:["low"],speeds:[]}],assistant:window.bot??null,materials:window.entries[0]?.materials??[],conversationMemories:{items:[{key:"third",title:"提取的结论",source:"Codex",body:"结论",kind:"memory",category:"对话摘录"}]},discoverMaterials:{items:[{key:"second",hash:"b",title:"测量记忆",body:"室温记录",summary:"标样",source:"Claude Code",kind:"memory",category:"项目知识"},{key:"test",hash:"a",title:"膜厚校准",body:"原始记录",summary:"校准参数",source:"Codex",kind:"skill",category:"实验与工艺"}]},agentPreview:{text:'已选任务，先检查现状，使用 docker compose config --quiet'},agentSteer:{},environment:{next:'manual',wsl:false,engine:false,compose:false,installed:false,detail:"请保存工作并重启 Windows。",rebootRequired:true,wslVersion:[3,0,5]},manual:{text:"试用说明"},list:window.entries,issues:[],skills:[],probe:{installed:false,compose:false,engine:false,detail:'未检测到 Docker Desktop。'},channel:{},agentLast:null,
         agentDiscover:[{kind:"codex",version:"0.178.0-alpha.5",available:true,path:"C:\\Program Files\\OpenAI\\Codex\\codex.exe"},{kind:"claude",available:false,detail:"未找到本机 CLI。"}]}
+      if(op==="localRobots")values.localRobots=[{id:"qa-bot",name:"测试机器人",version:1,hasBackups:false}]
+      if(op==="audienceGet")values.audienceGet={base:["ou_owner"],owner:"ou_owner",users:[],groups:[],tenant:"",revision:"qa"}
+      if(op==="audienceDirectory"){
+        const users=[{id:"ou_owner",name:"王五"},{id:"ou_first001",name:"张三",alias:"Alice Zhang"},{id:"ou_other002",name:"张三"}]
+           .map(u=>({...u,source:"contact"}))
+        values.audienceDirectory={users:args.query?[...users.slice(1),users[1],{id:"ou_incorrect",name:"张三",source:"employee"}]:users,
+          groups:[],tenant:"lab",organization:"测试机构",partial:false}
+      }
+      if(op==="audienceSave")values.audienceSave={saved:true}
       if(op==="draft")values.draft={...values.draft,id:newId,studyId:args.previous===oldId?oldId:newId}
       if(op==="agentDiscover")values.agentDiscover[1]={kind:"claude",path:"C:/fake/Claude-Data/claude_pzs8sxrjxfjjc/claude-code/2.1.352/12345678/claude.exe",available:true,version:"2.1.352"}
       if(op==="knowledgeOpen")values.knowledgeOpen={revision:4,done:{},query:"",feedback:"已保留关键计算条件。",finished:true,questions:[{}],log:[{time:12345678,kind:"question",text:"如何选择近似？"}],topics:[{key:"testsummary",hash:"1",title:"主方程求解",section:"SKILL",domain:"数值模拟",kind:"skill",body:"核对边界条件",summary:"核对边界条件",source:"AI 蒸馏"}]}
@@ -84,6 +93,36 @@ with sync_playwright() as playwright:
             &&disk[oldId].notes==="untouched"&&!requests.some(r=>r.op==="create")""",count)
     btn("选择记忆与技能").wait_for()
     snap("home")
+    def select_contact(lookup):
+        page.locator("button.manage-local").click()
+        btn("管理成员 测试机器人").click()
+        people=page.locator(".audience-editor")
+        people.get_by_text("王五",exact=True).wait_for()
+        assert people.locator('button.check[disabled]').count()==1
+        search=people.locator('input[type=search]')
+        search.fill("ＡＬＩＣＥ　zhang")
+        assert people.locator("button.check").count()==1
+        search.fill("zs")
+        assert people.locator("button.check").count()==2
+        search.fill("张三")
+        if lookup:
+            btn("在飞书搜索").click()
+            people.get_by_text("部分账号未能从通讯录核实，请刷新后重试。",exact=True).wait_for()
+        assert people.locator("button.check").count()==2
+        assert "first001" in people.inner_text() and "other002" in people.inner_text()
+        people.locator('button.check[title$="ou_other002"]').click()
+        search.fill("")
+        assert people.locator('button.check[aria-checked=true]').count()==2
+        btn("保存").click()
+        btn("确认保存").wait_for()
+        assert "张三 · other002" in page.locator("dialog:visible").last.inner_text()
+        btn("确认保存").click()
+        page.get_by_text("已保存「测试机器人」的成员权限。",exact=True).wait_for()
+        page.locator(".local-manager").locator("..").get_by_text("关闭",exact=True).first.click()
+        return page.evaluate("requests.filter(x=>x.op==='audienceSave').at(-1).args")
+    direct=select_contact(False)
+    assert select_contact(True)==direct==dict(id="qa-bot",users=["ou_other002"],groups=[],tenant="",revision="qa")
+    print("PASS: roster and explicit search save identical IDs, duplicate names, owner, stale employee IDs")
     click("部署机器人")
     assert "研究方向" in page.get_by_label("对话", exact=True).input_value()
     click("检查与维护")

@@ -6,6 +6,7 @@ scope and SDK identifiers. Never infer department visibility from list size.
 import json
 import sys
 import time
+import unicodedata
 from dotenv import dotenv_values
 import requests
 from requests.adapters import HTTPAdapter
@@ -18,6 +19,9 @@ class ApiError(Exception):
     def __init__(self,code):
         self.code=code
 
+def search_key(value):
+    return "".join(unicodedata.normalize("NFKC",str(value or "")).lower().split())
+
 def roster(get,owners,tenant_only=False,query=""):
     data={"organization":"","tenant":"","users":[],"groups":[],"partial":False,
           "scope":{"known":False,"direct":0,"departments":0,"contactGroups":0,
@@ -25,6 +29,9 @@ def roster(get,owners,tenant_only=False,query=""):
     opts={"user_id_type":"open_id","department_id_type":"open_department_id"}
     started=time.monotonic()
     users={}
+    term=search_key(query)
+    if query and (not term or len(query)>80 or any(ord(ch)<32 for ch in query)):
+        raise ValueError("invalid contact query")
     def issue(where,e=None):
         code=getattr(e,"code",None)
         kind=("permission" if code in (40004,99991672,99991663,99991679) else
@@ -46,14 +53,23 @@ def roster(get,owners,tenant_only=False,query=""):
         raise TimeoutError()
     def rows(path,**params):
         for page in pages(path,**params):yield from page.get("items") or []
-    def add(oid,name,source="contact"):
+    def add(contact):
+        # Only a contact/v3 Open ID belongs in the gateway's allow list.
+        # A directory employee ID can also start with ou_ but need not be
+        # resolvable by this application. Names are filters, never join keys.
+        oid=contact.get("open_id")
         if not valid(oid,"ou_"):return
-        name=str(name or oid).strip()[:120]
+        name=str(contact.get("name") or "").strip()[:120]
+        alias=str(contact.get("en_name") or "").strip()[:120]
+        if term and not any(term in search_key(v) for v in (name,alias,oid)):return
+        name=name or alias or oid
         if oid in users:
-            if name and users[oid]["name"]==oid:users[oid]["name"]=name
+            if users[oid]["name"]==oid:users[oid]["name"]=name
+            if alias and alias!=name:users[oid]["alias"]=alias
             return
         if len(users)>=1000:raise TimeoutError()
-        row={"id":oid,"name":name or oid,"source":source}
+        row={"id":oid,"name":name,"source":"contact"}
+        if alias and alias!=name:row["alias"]=alias
         users[oid]=row
         data["users"].append(row)
     def names(ids):
@@ -61,9 +77,12 @@ def roster(get,owners,tenant_only=False,query=""):
         for i in range(0,len(ids),40):
             batch=ids[i:i+40]
             try:
+                received=set()
                 for u in get("contact/v3/users/batch",user_ids=batch,**opts).get("items") or []:
-                    if u.get("open_id") in batch:add(u["open_id"],u.get("name") or u.get("en_name"))
-                if set(batch)-users.keys():issue("names")
+                    if u.get("open_id") in batch:
+                        received.add(u["open_id"])
+                        add(u)
+                if set(batch)-received:issue("names")
             except Exception as e:issue("names",e)
     def tenant():
         t=get("tenant/v2/tenant/query")["tenant"]
@@ -111,26 +130,12 @@ def roster(get,owners,tenant_only=False,query=""):
                     visited.add(did)
                     try:
                         for u in rows("contact/v3/users/find_by_department",department_id=did,**opts):
-                            add(u.get("open_id"),u.get("name") or u.get("en_name"))
+                            add(u)
                     except Exception as e:issue("departments",e)
             except Exception as e:issue("departments",e)
-    def search():
-        # Separate scoped API. Open IDs can differ for accounts with the
-        # same display name. Never deduplicate or authorize based on name.
-        if not 1<=len(query)<=80 or any(ord(ch)<32 for ch in query):raise ValueError()
-        for start in range(0,200,20):
-            payload={"query":query,"required_fields":["base_info.name.name"],
-                     "page_request":{"page_size":20,"page_type":"offset","offset":start}}
-            result=get("directory/v1/employees/search",body=payload,employee_id_type="open_id",
-                       department_id_type="open_department_id")
-            for employee in result.get("employees") or []:
-                info=employee.get("base_info") or {}
-                label=(info.get("name") or {}).get("name") or {}
-                name=(label.get("i18n_value") or {}).get("zh_cn") or label.get("default_value")
-                if name:add(info.get("employee_id"),name,"employee")
-            if not (result.get("page_response") or {}).get("has_more"):return
-        raise TimeoutError()
-    actions=[search] if query else [tenant] if tenant_only else [tenant,contacts,groups]
+    # Explicit searches can find people outside a truncated first page. Use
+    # the same identity source, without fetching unrelated chats or tenant.
+    actions=[contacts] if query else [tenant] if tenant_only else [tenant,contacts,groups]
     for action in actions:
         try:action()
         except Exception as e:issue(action.__name__,e)
@@ -147,9 +152,9 @@ def fetch(tenant_only=False,query=""):
             allowed_methods=frozenset(["GET","POST"]),status_forcelist=(502,503,504),respect_retry_after_header=False)))
         token=s.post(base+"auth/v3/tenant_access_token/internal",json={"app_id":cfg["FEISHU_APP_ID"],
             "app_secret":cfg["FEISHU_APP_SECRET"]},timeout=(4,8),allow_redirects=False).json()["tenant_access_token"]
-        def get(path,body=None,**params):
+        def get(path,**params):
             if time.monotonic()-started>38:raise TimeoutError()
-            r=s.request("POST" if body else "GET",base+path,params=params,json=body,
+            r=s.get(base+path,params=params,
                         headers={"Authorization":"Bearer "+token},timeout=(4,6),allow_redirects=False)
             data=r.json()
             if data.get("code")!=0:raise ApiError(data.get("code"))
