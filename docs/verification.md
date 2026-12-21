@@ -22,7 +22,7 @@
 
 ## 所有者与公共镜像升级
 
-`python -B tests/quick.py qr` 在隔离桌面验证飞书接入、所有者私聊写入和重载真实 Hermes 模块、普通成员与群聊拒绝、源码回退。身份和飞书收发使用合成数据。用 `python -B tests/root_upgrade.py <镜像标签> --apt` 创建一次性测试卷，安装 Debian hello 和本地测试 wheel，再切换到上游内容不同的测试镜像，核对程序、包记录、模块载入、冲突及工作文件。用 `python -B tests/registry_upgrade.py <旧镜像摘要引用> <新镜像摘要引用>` 验证两份公开镜像之间的实际升级。用 `python -B tests/legacy_upgrade.py <旧版引用> <新版引用>` 核对旧版会话的私有包、命令及新增共享依赖。这些测试不使用真实机器人或个人配置。
+`python -B tests/quick.py qr` 在隔离桌面验证飞书接入、Owner 级写入和重载真实 Hermes 模块、普通成员私聊和群里拒绝维护、源码回退。身份和飞书收发使用合成数据。用 `python -B tests/root_upgrade.py <镜像标签> --apt` 创建一次性测试卷，安装 Debian hello 和本地测试 wheel，再切换到上游内容不同的测试镜像，核对程序、包记录、模块载入、冲突及工作文件。用 `python -B tests/registry_upgrade.py <旧镜像摘要引用> <新镜像摘要引用>` 验证两份公开镜像之间的实际升级。用 `python -B tests/legacy_upgrade.py <旧版引用> <新版引用>` 核对旧版会话的私有包、命令及新增共享依赖。这些测试不使用真实机器人或个人配置。
 
 ## 维护者本地回归
 

@@ -1,7 +1,7 @@
 {
   "repository": "ghcr.io/quantumshwu/labrelay-hermes-feishu",
-  "digest": "sha256:f9b9709b6fbbec3140fcfc334ef53d8e498dacdf6883255a8478349002473536",
-  "config": "sha256:e7bfa96eb970f9942792ff4f6a0258f7aa5ee64e52831f56e9aaa34084e92b14",
-  "bytes": 1836106652,
-  "archive_hash": "e6771e7f825069785a2dab8c92b6267095d875b5186c9b0cb197703166431094"
+  "digest": "sha256:560e8a00ac972fee69937fc02d46b60a7c0083a237872b1898dad69564fe6a96",
+  "config": "sha256:cb02d5743714829a102788f809e91afbe4477ad18808d3c9057bf0fbd6347653",
+  "bytes": 1836169994,
+  "archive_hash": "8dc4b37bac3bc57c93e7dad87c16c22a7d45d6f69e2aa0c6c6dfb5397ea2ce39"
 }

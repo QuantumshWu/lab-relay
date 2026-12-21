@@ -15,6 +15,7 @@ use std::os::windows::process::CommandExt;
 type Res<T> = Result<T, String>;
 #[path="tex.rs"] pub(crate) mod tex;
 #[path="runner.rs"] mod runner;
+#[path="machine.rs"] mod machine;
 pub(crate) use runner::run_job;
 const HOST: &str = "npipe:////./pipe/docker_engine";
 const LIMIT: usize = 512 * 1024;
@@ -320,7 +321,7 @@ struct Target {
 
 // Jobs may run concurrently, but template replacement must not overlap the
 // final commit of a package or source snapshot. The OS releases on exit.
-fn job_lease(root:&Path,maintenance:bool)->Res<std::fs::File>{
+pub(crate) fn job_lease(root:&Path,maintenance:bool)->Res<std::fs::File>{
     let lease=std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false)
         .open(workspace::child(root,".workers.lock")?).map_err(|_|"无法核对计算任务状态。")?;
     if maintenance{

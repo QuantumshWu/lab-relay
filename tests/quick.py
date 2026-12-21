@@ -91,10 +91,12 @@ def test(method,review=None):
                 assert events.index("quickbinding")<events.index("quickqr")<events.index("audience")
                 print("PASS: invitation before registration, distinct QR screens, callback advanced automatically")
             assert events.index("audience") < events.index("quickdelivery"),events
-            grants=json.loads((root/"state/labtwin-audience.json").read_text(encoding="utf8"))
-            assert grants=={"users":[],"tenant":"","groups":[] if method=="qr" else ["oc_qa_test"]},grants
+            grants=json.loads((root/"access/members.json").read_text(encoding="utf8"))
+            assert grants["tenant"]==("tenant_fixture" if method=="qr" else "") and grants["sandbox"] is True,grants
+            assert grants["groups"]==([] if method=="qr" else ["oc_qa_test"]) and grants["issuer"]==(root/".labtwin-owner").read_text(),grants
+            assert all(grants[k]==[] for k in ("users","admins","operators","blocked")),grants
             assert "FEISHU_ALLOWED_USERS=ou_permitted_fixture" in (root/"state/.env").read_text(encoding="utf8")
-            print("PASS: primary member plus only explicitly selected groups, organization disabled")
+            print("PASS: fixed primary, isolation on, default organization or explicit custom scope")
             elapsed=next(int(e.split("-")[1]) for e in reversed(events) if e.startswith("elapsed-"))
             assert elapsed<18000,elapsed
             assert server.command==0 and server.returned==0 and server.probes==0, "Unexpected planning requests"
@@ -152,6 +154,9 @@ def test(method,review=None):
             if not live:print("PASS: both approved Hermes entries retrieved on demand, unselected item excluded, Feishu identity resolved")
             print(f"PASS: closed GUI -> Feishu event -> Hermes -> local {kind} -> Docker work Python -> 10027 -> correct Feishu reply target")
             if method=="qr":
+                grants["users"]=["ou_guest_test"]
+                grants["groups"]=["oc_group_test"]
+                (root/"access/members.json").write_text(json.dumps(grants),encoding="utf8")
                 shutil.copyfile(ROOT/"tests/owner_flow.py",root/"state/owner_flow.py")
                 verdict=docker("exec","-u","hermes","-e","HOME=/opt/data","-e","HERMES_MANAGED_DIR=/opt/lab/managed",
                     "-e","LABRELAY_TEST_ONLY=sealed-fixture",service,PY,"-B","-u","/opt/data/owner_flow.py",timeout=440)

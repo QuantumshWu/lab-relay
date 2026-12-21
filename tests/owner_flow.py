@@ -50,17 +50,17 @@ original=config.read_bytes()
 marker="LABTWIN_OWNER_QA_"+uuid.uuid4().hex
 proof=Path("/tmp")/marker
 status=Path("/run/labtwin/gateway-status.json")
-roster=home/"labtwin-audience.json"
+roster=Path("/opt/labtwin-access/members.json")
 saved=roster.read_bytes()
 def loaded():
     try:return json.loads(status.read_bytes())
     except (OSError,ValueError):return {}
 try:
     assert os.getenv("LABTWIN_OWNER_KEY")==hashlib.sha256(("LabTwin-owner-v1\0cli_fixture_qr\0"+owner).encode()).hexdigest()
-    roster.write_text(json.dumps({"users":[member],"groups":["oc_group_test"],"tenant":""}),encoding="utf8")
+    assert member in json.loads(saved)["users"] and not os.access(roster,os.W_OK)
     assert "0\n" in direct(owner,"dm","!run id -u")
     from gateway.session_context import clear_session_vars,set_session_vars
-    for user,kind,privileged in [(owner,"dm",True),(member,"dm",False),(owner,"group",False)]:
+    for user,kind,privileged in [(owner,"dm",True),(member,"dm",False),(owner,"group",True)]:
         current=source(user,kind)
         tokens=set_session_vars(platform="feishu",chat_id=current["chat_id"],chat_type=kind,
             user_id=user,message_id=current["message_id"],session_key="isolated-"+uuid.uuid4().hex,
@@ -70,13 +70,13 @@ try:
             assert verdict.get("owner") is privileged and (int(verdict["output"].strip())==0)==privileged,verdict
         finally:clear_session_vars(tokens)
     print("PASS: real Hermes session context preserves owner and chat type in delegated tasks",flush=True)
-    for who,kind in [(member,"dm"),(member,"group"),(owner,"group")]:
+    for who,kind in [(member,"dm"),(member,"group")]:
         denied=job(who,kind,"echo qa-unauthorized >> /opt/hermes/gateway/config.py")
         assert not denied.get("owner") and denied["uid"]>=20000 and denied["status"]!=0,denied
         assert job(who,kind,"labtwin apply")["status"]!=0
         assert "所有者" in direct(who,kind,"!hermes reload")
         assert config.read_bytes()==original
-    print("PASS: member DM, member group and owner group cannot write gateway/config.py or publish it, even with forged job fields",flush=True)
+    print("PASS: ordinary members cannot change gateway code in either channel, even with forged job fields",flush=True)
     code="\n"+marker+" = True\nif __import__('os').environ.get('LABRELAY_GATEWAY')=='1':\n    __import__('pathlib').Path("+repr(str(proof))+").write_text('loaded by Hermes')\n"
     result=job(owner,"dm","python - <<'PY'\nfrom pathlib import Path\nwith Path('/opt/hermes/gateway/config.py').open('a') as f:f.write("+repr(code)+")\nPY\nlabtwin apply")
     assert result["uid"]==0 and result["owner"] and result["persistent"] and result["hermes"]["staged"]==1,result
@@ -98,4 +98,4 @@ try:
     assert job(owner,"dm","grep -q "+marker+" /opt/hermes/gateway/config.py")["status"]==0
     print("PASS: reverting the active source restored stock bytes and retained the owner's working revision",flush=True)
 finally:
-    roster.write_bytes(saved)
+    assert roster.read_bytes()==saved

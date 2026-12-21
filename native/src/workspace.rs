@@ -12,6 +12,8 @@ type Res<T> = Result<T, String>;
 const SOUL: &str = "published/SOUL.md";
 const SECRET: &str = "state/.env";
 const INITIAL: &str = "FEISHU_ALLOW_ALL_USERS=false\nGATEWAY_ALLOW_ALL_USERS=false\n";
+mod grants;
+pub(crate) use grants::{execution,machine_enabled,Role};
 const MAX_FILE: u64 = 16 * 1024 * 1024;
 
 fn io_error(e: io::Error) -> String {
@@ -209,6 +211,7 @@ fn recover(dir:&Path,stage:&Path,backups:&Path) -> Res<()> {
 
 fn upgrade(dir:&Path,id:&str) -> Res<()> {
     fs::create_dir_all(child(dir,"resources")?).map_err(io_error)?;
+    grants::prepare(dir)?;
     let backups = child(dir,"runtime-backups")?;
     fs::create_dir_all(&backups).map_err(io_error)?;
     let stage = child(dir,".upgrade")?;
@@ -484,7 +487,7 @@ fn create(base:&Path,id:&str,args:&Value,restore:bool) -> Res<Value> {
     let stage = child(base,&format!(".creating-{}-{}",std::process::id(),stamp()))?;
     fs::create_dir(&stage).map_err(io_error)?;
     let result = (|| {
-        for sub in ["published","history","state","policy","resources"] {
+        for sub in ["published","history","state","policy","resources","access"] {
             fs::create_dir(child(&stage,sub)?).map_err(io_error)?;
         }
         for &(name, bytes) in RUNTIME {
@@ -581,6 +584,7 @@ pub(crate) fn owner_key(dir:&Path)->Res<Option<String>>{
     Ok(owner_in(dir,false)?.map(|(_,key)|key))
 }
 pub(crate) fn initialize_owner(dir:&Path)->Res<()>{
+    grants::prepare(dir)?;
     owner_in(dir,true).map(|_|())
 }
 
@@ -623,7 +627,7 @@ fn audience_inner(op:&str,args:&Value,setup:bool)->Res<Value>{
     let secret=read(&child(&dir,SECRET)?)?;
     let (ready,base)=parse_settings(&secret)?;
     if !ready||(!setup&&base.is_empty()){return Err("请先绑定飞书并设置首位成员。".into())}
-    let file=child(&dir,"state/labtwin-audience.json")?;
+    let file=child(&dir,grants::FILE)?;
     let raw=if file.try_exists().map_err(io_error)?{read(&file)?}else{r#"{"users":[],"groups":[],"tenant":""}"#.to_owned()};
     let data:Value=serde_json::from_str(&raw).map_err(|_|"成员配置损坏，未覆盖。")?;
     let app=secret.lines().filter_map(assignment).find(|(k,_)|*k=="FEISHU_APP_ID").map(|(_,v)|v).unwrap_or("");
@@ -631,13 +635,14 @@ fn audience_inner(op:&str,args:&Value,setup:bool)->Res<Value>{
     if op=="audienceGet"{
         let owner=owner_in(&dir,false)?.map(|(u,_)|u).or_else(||
             (setup&&base.len()==1&&!dir.join(".labtwin-owner").exists()).then(||base[0].clone()));
-        return Ok(json!({"base":base,"owner":owner,"revision":revision,"users":data["users"],"groups":data["groups"],"tenant":data["tenant"],"configured":file.is_file()}))
+        return grants::editor(&data,&base,owner,revision,file.is_file())
     }
     if op!="audienceSave"||args["revision"]!=revision{return Err("名单已变化，请重新打开成员设置。".into())}
+    let _lease=crate::docker::job_lease(&dir,true)?;
     let mut output=json!({});
-    for (key,prefix) in [("users","ou_"),("groups","oc_")]{
+    for (key,prefix) in [("users","ou_"),("groups","oc_"),("admins","ou_"),("operators","ou_"),("blocked","ou_")]{
         let ids=args[key].as_array().ok_or("名单格式错误。")?;
-        if ids.len()>500{return Err("附加成员或群组不能超过 500 个。".into())}
+        if ids.len()>1000{return Err("单个权限级别或群组不能超过 1000 个。".into())}
         let mut values=std::collections::BTreeSet::new();
         for v in ids{
             let s=v.as_str().ok_or("成员或群组 ID 无效。")?;
@@ -660,6 +665,10 @@ fn audience_inner(op:&str,args:&Value,setup:bool)->Res<Value>{
         output["users"].as_array_mut().unwrap().retain(|v|v!=principal);
         Some(principal)
     }else{None};
+    let owner=owner_in(&dir,false)?.map(|(u,_)|u)
+        .or_else(||primary.map(str::to_owned))
+        .or_else(||(setup&&base.len()==1&&!dir.join(".labtwin-owner").exists()).then(||base[0].clone()));
+    grants::validate(&mut output,args,owner.as_deref(),app)?;
     if read(&child(&dir,SECRET)?)?!=secret{return Err("应用已变化，请重新核对。".into())}
     if let Some(uid)=primary{
         access(&dir,&json!({"users":[uid],"previousUsers":[]}))?;

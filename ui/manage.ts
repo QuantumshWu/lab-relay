@@ -47,7 +47,7 @@ export async function manageLocal(selected:string,onRemoved:(id:string)=>Promise
     finally{busy(false)}
   }
   function robotRow(item:Robot){
-    const members=action("成员",()=>change(async()=>{
+    const members=action("成员与沙盒",()=>change(async()=>{
       feedback.textContent="正在读取成员名单…"
       const saved=await manageAudience(item)
       return saved?"已保存「"+item.name+"」的成员权限。":""
@@ -59,7 +59,7 @@ export async function manageLocal(selected:string,onRemoved:(id:string)=>Promise
       if(plan.id!==item.id||plan.name!==item.name||plan.version!==item.version)throw Error("配置已变化，请先刷新。")
       const parts=[
         plan.name+"（"+plan.id+"）",
-        "将永久删除本机配置、飞书凭据、会话、实例内知识历史"+(plan.hasBackups?"和实例内备份":"")+"。",
+        "将永久删除本机配置、飞书凭据、会话、实验程序、本机任务文件、实例内知识历史"+(plan.hasBackups?"和实例内备份":"")+"。",
         ...(plan.containers||plan.volumes||plan.networks?[
           (plan.running?"将先停止服务。":"")+"同时移除 "+plan.containers+" 个容器、"+plan.volumes+" 个数据卷和 "+plan.networks+" 个专用网络。工作文件、已安装的包和 Hermes 修改会一并删除。"
         ]:[]),

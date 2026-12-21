@@ -36,6 +36,7 @@ class Instance:
         (self.root/".env").write_text("COMPOSE_PROJECT_NAME="+self.name+"\n")
         (self.root/"sealed.yaml").write_text("services:\n  hermes:\n    network_mode: none\n    restart: 'no'\n  work:\n    network_mode: none\n    restart: 'no'\n")
         (self.root/"resources").mkdir()
+        (self.root/"access").mkdir()
         (self.root/"resources/selected.txt").write_text(self.name)
         (self.root/"published").mkdir()
         self.soul=self.root/"published/SOUL.md"

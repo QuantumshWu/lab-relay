@@ -224,7 +224,8 @@ pub(super) fn run(job:&Session)->Res<()>{
     progress(job,3,"running","正在检查现有的飞书应用。")?;
     let mut info=workspace::indicators(&id)?;
     if info["configReadable"]!=true{return Err("此实例的配置无法解析，请核对重复字段。".into())}
-    if info["appReady"]!=true{
+    let first_binding=info["appReady"]!=true;
+    if first_binding{
         application(job,&id)?;
         info=workspace::indicators(&id)?;
         if info["appReady"]!=true{return Err("尚未完成飞书应用绑定，已保留本机进度。".into())}
@@ -233,11 +234,12 @@ pub(super) fn run(job:&Session)->Res<()>{
     progress(job,4,"running","正在核对整批飞书权限…")?;
     permissions::ensure(job,&id)?;
     progress(job,4,"done","全部标配应用权限已生效。")?;
-    let access=workspace::deployment_audience("audienceGet",&json!({"id":id}))?;
+    let mut access=workspace::deployment_audience("audienceGet",&json!({"id":id}))?;
     let empty=info["userCount"].as_u64().unwrap_or(0)==0;
     let fresh=access["configured"]!=true&&!replace&&(c["new"]==true||
         docker::handle("status",&json!({"id":id}))?["running"]!=true);
     if empty||fresh{
+        access["suggestAll"]=json!(!replace&&access["configured"]!=true&&(c["new"]==true||first_binding||empty));
         progress(job,5,"running","确认哪些成员可以使用机器人。")?;
         job.ask(json!({"type":"audience","question":"谁可以使用这台机器人？","access":access}))?;
         progress(job,5,"done","已保存成员范围。")?;

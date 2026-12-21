@@ -204,3 +204,9 @@ h1.step-title{margin:0;font-size:inherit}
 .audience .ruled .controls{flex-wrap:nowrap}
 .audience .note-long{font-size:.9em}
 .audience .note-long:empty,.audience button[hidden]{display:none}
+.audience-editor>[hidden]{display:none}
+.audience-editor .member-name{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.audience-editor .member-role{flex:0 0 auto}
+.audience-editor .member-role select{min-width:9em}
+.audience-editor>.controls>.switch{flex-shrink:0}
+.audience-editor>.controls>.metric:empty{display:none}

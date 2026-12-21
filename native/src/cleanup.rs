@@ -41,7 +41,7 @@ fn identity(dir:&Path,id:&str)->Res<(Value,String)>{
     digest.update(format!("{:?}",meta.created().ok()).as_bytes());
     digest.update(&soul);
     digest.update(&history);
-    for file in ["compose.yaml","state/.env","assistant.json"]{
+    for file in ["compose.yaml","state/.env","assistant.json","access/members.json"]{
         let p=workspace::child(dir,file)?;
         if p.try_exists().map_err(|_|IO)?{digest.update(Sha256::digest(read_small(&p,1024*1024)?));}
     }
@@ -82,6 +82,7 @@ fn safe_tree(dir:&Path)->Res<()>{
                 let key=file.file_name().to_string_lossy().into_owned();
                 if !matches!(key.as_str(),".env"|".publish.lock"|"compose.yaml"|"assistant.json"|"model.lock"|
                     "model.ready"|"resources"|".resources.json"|"state"|"history"|"policy"|"published"|
+                    ".labtwin-owner"|".workers.lock"|"access"|"instruments"|"machine-work"|
                     "runtime-backups"|"backups"|".upgrade"|".docker-removal.json")&&!key.starts_with(".scope-request-"){
                     return Err("实例根目录有额外文件，请先移出自存文件后再删除。".into())
                 }

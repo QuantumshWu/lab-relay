@@ -54,7 +54,7 @@ class Multiplex(unittest.TestCase):
         self.assertFalse(bridge.pending)
 
     def test_only_advertised_tools_can_be_called(self):
-        for action, field in (("report", "source"), ("delegate", "task")):
+        for action, field in (("report", "source"), ("host", "command"),("instrument","request")):
             with patch.object(p, "exchange", return_value={"action": action, "value": "单独任务"}):
                 body = message("测试", ["lab_" + action])
                 reply, finish = p.completion(body)
@@ -67,6 +67,24 @@ class Multiplex(unittest.TestCase):
                     p.completion(body)
                 with self.assertRaises(ValueError):
                     p.completion(message("子任务", ["lab_shell"]))
+
+    def test_selected_tool_is_preserved_and_a_child_cannot_delegate(self):
+        for agent in ("codex","claude"):
+            with patch.object(p,"exchange",return_value={"action":agent,"value":"check"}):
+                body=message("test",["lab_delegate"])
+                reply,finish=p.completion(body)
+                call=reply["tool_calls"][0]["function"]
+                self.assertEqual(finish,"tool_calls")
+                self.assertEqual(call["name"],"lab_delegate")
+                self.assertEqual(json.loads(call["arguments"]),{"task":"check","agent":agent})
+                body.update(labtwin_coder=agent,labtwin_research=True)
+                with self.assertRaises(ValueError):p.convert(body)
+                child=message("child",["lab_shell"])
+                child.update(labtwin_coder=agent,labtwin_research=True)
+                self.assertEqual(p.convert(child)["coder"],agent)
+                with self.assertRaises(ValueError):p.completion(child)
+        with self.assertRaises(ValueError):
+            p.convert(dict(message("test",["lab_shell"]),labtwin_coder="other",labtwin_research=True))
 
 
 class HTTPBridge(unittest.TestCase):

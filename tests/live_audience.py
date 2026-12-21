@@ -17,6 +17,7 @@ office=sys.modules[tool.handler.__module__]
 research=sys.modules[registry.get_entry("lab_delegate").handler.__module__]
 from importlib import import_module
 aud=import_module(office.__package__+".audience")
+aud.FILE=Path("/tmp/qa-members.json")
 aud.install_gateway()
 cfg=load_gateway_config(strict=True)
 platform=next(k for k,v in cfg.platforms.items() if k.value=="feishu")

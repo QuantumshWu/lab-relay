@@ -49,6 +49,12 @@ fn run(op:&str,a:&Value)->Result<Value,String>{
       "draft"=>workspace::allocate_draft(a),
       "localRobots"|"robotRemovalPreview"|"removeLocalRobot"|"localImages"|"removeLocalImage"=>cleanup::handle(op,a),
       "audienceGet"|"audienceSave"|"audienceDirectory"=>workspace::audience(op,a),
+      "instrumentFolder"=>{
+          workspace::verify_runtime(id)?;
+          let dir=workspace::child(&workspace::path_for(id)?,"instruments")?;
+          fs::create_dir_all(&dir).map_err(|_|"无法创建实验程序目录。")?;
+          open(dir.to_str().ok_or("实验程序路径无效。")?)
+      }
       "feishuScopes"=>Ok(json!({"manifest":include_str!("../../assets/image/feishu-scopes.json")})),
       "models"=>Ok(preferences::models()),
       "discoverMaterials"=>materials::discover(),
@@ -223,6 +229,7 @@ fn inspect_instance(id:&str)->Result<Value,String>{
     let mut state=workspace::indicators(id)?;
     let args=json!({"id":id});
     state["modelOnline"]=json!(model::online(id));
+    state["sandbox"]=json!(!workspace::machine_enabled(&workspace::path_for(id)?));
     let host=docker::handle("probe",&args)?;
     state["engine"]=host["engine"].clone();
     state["permissionDenied"]=json!(host["permissionDenied"]==true);
@@ -265,11 +272,26 @@ fn update_running_instance(id:&str)->Result<Value,String>{
     docker::handle("launch",&args)?;
     Ok(json!({"changed":true,"id":id,"image":image::TAG,"version":state["knowledgeVersion"]}))
 }
+
+fn update_draft(id:&str)->Result<Value,String>{
+    let _lock=jobs::operation_lock()?;
+    let state=workspace::indicators(id)?;
+    let args=json!({"id":id,"version":state["knowledgeVersion"]});
+    let status=docker::handle("status",&args)?;
+    if state["appReady"]==true||state["userCount"]!=0||status["running"]==true||
+        status["workRunning"]==true||model::online(id){
+        return Err("仅更新未绑定且未启动的部署草稿。".into())
+    }
+    workspace::handle("upgrade",&args)?;
+    workspace::verify_runtime(id)?;
+    Ok(json!({"changed":state["runtimeCurrent"]!=true,"id":id,"image":image::TAG,"version":state["knowledgeVersion"]}))
+}
 fn main(){
-    if env::args().nth(1).as_deref()==Some("--update-running"){
+    if matches!(env::args().nth(1).as_deref(),Some("--update-running"|"--update-draft")){
         let args:Vec<_>=env::args().collect();
         if args.len()!=4||args[3]!="--confirmed"{eprintln!("LabTwin.exe --update-running <id> --confirmed");std::process::exit(2)}
-        match update_running_instance(&args[2]){
+        let updated=if args[1]=="--update-draft"{update_draft(&args[2])}else{update_running_instance(&args[2])};
+        match updated{
             Ok(result)=>{println!("{result}");return},
             Err(e)=>{eprintln!("{}",output::clean(&e));std::process::exit(1)}
         }

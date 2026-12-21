@@ -49,19 +49,21 @@
         await click("绑定应用")
     }
     await until("members",()=>document.querySelector(".audience-editor"),150000)
-    await until("roster",()=>document.querySelector(".audience-editor").textContent.includes("测试成员甲"),45000)
+    await until("roster",()=>find("全机构访问")&&find("沙盒隔离")||find("设为 Owner 测试成员甲"),45000)
     await trace("audience")
     if(resumed){
-      await click("仅自己使用，继续")
+      if(find("沙盒隔离").getAttribute("aria-checked")!=="true"||find("全机构访问").getAttribute("aria-checked")!=="true")throw Error("bad-initial-access")
+      await click("确认并继续")
     }else{
       await fill("搜姓名、拼音首字母或成员 ID","测试成员甲")
       await click("在飞书搜索")
       await until("contact-search",()=>find("在飞书搜索"),45000)
       const roster=document.querySelector(".audience-editor")
-      if(roster.querySelectorAll("button.check").length!==1||
-         !roster.querySelector('button.check[title$="ou_permitted_fixture"]')||
+      if(!roster.querySelector('.member-name[title="ou_permitted_fixture"]')||
+         roster.querySelectorAll('.member-name').length!==1||
          /未能|没有完成|不完整/.test(roster.textContent))throw Error("contact-open-id")
-      await click("测试成员甲")
+      await click("设为 Owner 测试成员甲")
+      if(find("全机构访问")?.getAttribute("aria-checked")==="true")await click("全机构访问")
       await click("群聊")
       await click("测试课题组")
       await click("确认并继续")

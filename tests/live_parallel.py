@@ -31,6 +31,7 @@ delivery=research.delivery
 chat="oc_fixture_"+uuid.uuid4().hex
 members=["ou_permitted_fixture","ou_qa_member_2","ou_qa_member_3","ou_qa_member_4"]
 a=root/"labtwin-audience.json"
+sys.modules[office.__package__+".audience"].FILE=a
 assert not a.exists()
 markers=[uuid.uuid4().hex[:12] for _ in members]
 gate=threading.Barrier(4,timeout=80)

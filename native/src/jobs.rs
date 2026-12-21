@@ -706,7 +706,10 @@ pub fn handle(op:&str,a:&Value)->Res<Value>{
                         Ok(())
                     };
                     check()?;
-                    let data=crate::docker::directory_request(&field(&job.cfg,"id"),a)?;
+                    let id=field(&job.cfg,"id");
+                    let data=if a["tenantOnly"]==true&&field(a,"query").is_empty(){
+                        crate::docker::directory(&id,true)?
+                    }else{crate::docker::directory_request(&id,a)?};
                     check()?;
                     if field(a,"query").is_empty(){
                         *job.audience_tenant.lock().unwrap()=data["tenant"].as_str().filter(|t|!t.is_empty()).map(String::from);

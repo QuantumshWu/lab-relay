@@ -7,9 +7,6 @@ use std::{io::Write,process::Stdio,thread};
 fn key(input:&Value)->Option<&str>{
     input.as_str().filter(|s|s.len()==64 && s.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)))
 }
-fn owner(input:&Value,pinned:Option<&str>)->bool{
-    input["private"]==true && key(&input["actor"]).is_some_and(|s|Some(s)==pinned)
-}
 fn member(input:&Value)->Res<u64>{
     input["uid"].as_u64().filter(|v|(20000..=59999).contains(v))
         .ok_or_else(||"无效的工作目录身份。".into())
@@ -21,15 +18,21 @@ fn volume(project:&str,role:&str,sub:&str,dest:&str,read_only:bool)->String{
 
 pub(crate) fn run_job(id:&str,req:&Value)->Res<Value>{
     let scope=key(&req["scope"]).ok_or("工作目录编号无效。")?;
-    let uid=member(req)?;
     let seconds=req["timeout"].as_u64().filter(|n|(1..=3600).contains(n)).ok_or("超时参数错误。")?;
     let program=req["command"].as_str().filter(|s|!s.trim().is_empty()&&s.len()<=262144&&!s.contains('\0'))
         .ok_or("请输入不超过 256 KB 的命令。")?;
     workspace::verify_runtime(id)?;
     let target=Target{root:workspace::path_for(id)?,exe:executable().ok_or(NOT_INSTALLED)?,project:format!("labrelay-{id}")};
     let _lease=super::job_lease(&target.root,false)?;
-    let pin=workspace::owner_key(&target.root)?;
-    let privileged=owner(req,pin.as_deref());
+    let actor=key(&req["actor"]).ok_or("缺少飞书发言人身份。")?;
+    let (role,machine,pin)=workspace::execution(&target.root,actor)?;
+    if role==workspace::Role::Blocked{return Err("此账号已停用。".into())}
+    let privileged=role==workspace::Role::Admin;
+    if !req["target"].is_null(){
+        if !machine{return Err("沙盒隔离已开启，或当前发言者没有实验操作权限。".into())}
+        return super::machine::execute(&target.root,scope,&req["target"],program,privileged,seconds)
+    }
+    let uid=member(req)?;
     let image_id=inspect_runtime(&target.exe,image::TAG)?.ok_or("统一镜像不存在。")?;
     let project=target.containers()?;
     let work=project.work.filter(|c|c.state=="running").ok_or("工作目录服务尚未就绪。")?;
@@ -37,6 +40,8 @@ pub(crate) fn run_job(id:&str,req:&Value)->Res<Value>{
     let fmt=r#"[{{json .Image}},{{json .HostConfig.NetworkMode}},{{json .Mounts}}]"#;
     let check=hidden(cli(&target.exe).args(["container","inspect","--format",fmt,&work.id,&gateway.id]),20)?;
     if !check.success()||check.truncated{return Err(FOREIGN.into())}
+    // Only a deliberately offline project (e.g. a sealed QA fixture) loses
+    // internet. Host execution is gated independently of Docker networking.
     let mut offline=false;
     let mut lines=check.out.lines();
     for work_service in [true,false]{
@@ -87,21 +92,18 @@ pub(crate) fn run_job(id:&str,req:&Value)->Res<Value>{
     let mut response:Value=serde_json::from_str(result.out.trim()).map_err(|_|"计算容器未返回有效结果。")?;
     if !response.is_object(){return Err("执行结果格式错误。".into())}
     response["owner"]=json!(privileged);
+    response["environment"]=json!("docker");
     Ok(response)
 }
 
 #[cfg(test)]
 mod tests{
     use super::*;
-    #[test] fn role_is_pinned_and_not_job_selected(){
+    #[test] fn actor_and_scope_must_be_fixed_length_hashes(){
         let id="a".repeat(64);
         let mut request=json!({"uid":20007,"actor":id,"private":true,"root":true,"admin":true});
         assert_eq!(member(&request).unwrap(),20007);
-        assert!(owner(&request,Some(&id)));
-        assert!(!owner(&request,None));
-        assert!(!owner(&request,Some(&"b".repeat(64))));
-        request["private"]=json!(false);
-        assert!(!owner(&request,Some(&id)));
+        assert_eq!(key(&request["actor"]),Some(id.as_str()));
         request["uid"]=json!(0);assert!(member(&request).is_err());
         for bad in ["../path","z",",dst=/etc","/var/run/docker.sock"]{assert!(key(&json!(bad)).is_none())}
     }

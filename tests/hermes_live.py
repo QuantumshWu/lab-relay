@@ -62,7 +62,7 @@ async def sample():
     recorded=office.ROOMS.get("oc_group"+chat_suffix,[])
     assert len(recorded)==1 and recorded[0]["text"]==denied, len(recorded)
     assert not office.ROOMS.get("oc_p2p"+chat_suffix)
-    print("PASS: r9 bot-only CLI and official doc skill, silent group context")
+    print("PASS: r10 bot-only CLI and official doc skill, silent group context")
     assert all(e.source.chat_id.endswith(chat_suffix) and e.source.user_id==ok_id for e in events)
     assert events[0].text==quick and "R81" in events[1].text
     import importlib
