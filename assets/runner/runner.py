@@ -66,9 +66,7 @@ def initialize(owner):
         paths.append("/opt/labtwin/science")
         pth.write_text("\n".join(paths)+"\n")
     if owner and not legacy.exists() and not legacy.is_symlink():legacy.symlink_to(venv)
-    config=HOME/".matplotlib/matplotlibrc"
-    config.parent.mkdir(exist_ok=True)
-    if not config.exists():config.write_text("font.family : Noto Sans SC, DejaVu Sans\naxes.unicode_minus : True\nfigure.dpi : 125\nsavefig.dpi : 160\n")
+    (HOME/".matplotlib").mkdir(exist_ok=True)
     return venv
 
 
@@ -88,6 +86,13 @@ def execute(task,venv,ticket):
     results=WORK/("output-"+secrets.token_hex(8))
     results.mkdir(mode=0o700)
     env["LABTWIN_OUTPUT_DIR"]=str(results)
+    # Keep user-edited rc files. The old four-line generated default is not
+    # a personal choice. A job-local style or rc_context takes precedence.
+    config=HOME/".matplotlib/matplotlibrc"
+    legacy=b"font.family : Noto Sans SC, DejaVu Sans\naxes.unicode_minus : True\nfigure.dpi : 125\nsavefig.dpi : 160\n"
+    if not config.exists() or (config.is_file() and not config.is_symlink() and
+                               config.stat().st_size==len(legacy) and config.read_bytes()==legacy):
+        env["MATPLOTLIBRC"]="/opt/labtwin/science/labtwin.mplstyle"
     with tempfile.TemporaryFile() as output,tempfile.TemporaryFile() as script:
         script.write(command.encode())
         script.seek(0)

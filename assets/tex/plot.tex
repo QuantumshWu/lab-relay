@@ -1,0 +1,33 @@
+\documentclass[11pt]{article}
+\usepackage[short,fandol]{labtwin}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\labrunning{量子光学实验笔记}
+\begin{document}
+\starktitlepage{共振拉比振荡}{从单次反转到完整周期}{二能级系统}{理想模型}
+\section{由驱动频率确定脉冲时长}
+令原子从基态 $\ket{g}$ 出发。驱动与跃迁共振，忽略自发辐射和退相干。在旋转波近似下，选取驱动相位使耦合为实数，相互作用表象中的哈密顿量为
+\begin{equation} H_I=\frac{\hbar\Omega}{2}\begin{pmatrix}0 & 1\\1 & 0\end{pmatrix}.\end{equation}
+对这一矩阵取指数，初态随时间演化为
+$\ket{\psi(t)}=\cos(\Omega t/2)\ket{g}-\ii\sin(\Omega t/2)\ket{e}$。
+因此两条曲线严格互补。
+\snote{这里 $\Omega$ 为角频率，横轴使用微秒。}
+\begin{equation} P_e(t)=\sin^2(\Omega t/2),\qquad P_g(t)=1-P_e(t).\end{equation}
+\section{首个峰值与复现周期}
+令 $\Omega/(2\pi)=100\,\mathrm{kHz}$，首个峰值对应一枚 $\pi$ 脉冲。
+\begin{equation}\focusbox{t_\pi=\frac{\pi}{\Omega}=5\,\mu\mathrm{s},\qquad T=\frac{2\pi}{\Omega}=10\,\mu\mathrm{s}}\end{equation}
+\begin{center}
+\centering
+\begin{tikzpicture}
+\begin{axis}[width=.94\linewidth,height=5.7cm,xmin=0,xmax=20,ymin=-.05,ymax=1.27,xtick={0,5,10,15,20},ytick={0,.25,.5,.75,1},
+xlabel={脉冲时长 $t$ ($\mu$s)},ylabel={布居概率},legend columns=2,legend pos=north east]
+\addplot+[domain=0:20,samples=241] {sin(deg(pi*0.1*x))^2};
+\addlegendentry{激发态 $P_e$}
+\addplot+[domain=0:20,samples=241,dashed] {cos(deg(pi*0.1*x))^2};
+\addlegendentry{基态 $P_g$}
+\end{axis}
+\end{tikzpicture}
+\par\small 图 1　共振条件下两个完整的布居周期。曲线为理论计算，未使用实验数据。
+\end{center}
+在 $t=2.5\,\mu\mathrm{s}$ 时，两态概率均为 $1/2$。在 $10\,\mu\mathrm{s}$ 时激发态概率回到零。若实测峰值未达到 1，可依次检查失谐、脉冲幅度标定和相干时间。
+\end{document}

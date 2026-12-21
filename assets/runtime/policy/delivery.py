@@ -101,6 +101,31 @@ def stage(ctx,detail):
         if turn and not turn.finishing:turn.stage=detail
 
 
+def requested_files(text):
+    """Only explicit deliverables, never inferred from the generated filename."""
+    text=str(text or "")
+    if text.lstrip().startswith(("!run ","!get ")):return {"code","tex","zip"}
+    out=set()
+    for clause in re.split(r"[，。；！？\n,;!?]",text.lower()):
+        if re.search(r"不要|不需要|不用|不必|别发|别给|无需|免附|不附|去掉|排除|只要\s*pdf|\b(?:no|without|omit|exclude|not|don't|skip)\b",clause):continue
+        if re.search(r"源码|源代码|源文件|可编辑(?:版|的文稿|的源)|\bsource(?:s|\s+code|\s+files?)?\b",clause):
+            if not re.search(r"(?:python|仿真|计算|脚本)\s*(?:的)?源",clause):out.add("tex")
+            out.add("code")
+        if re.search(r"\.tex\b|(?:latex|tex)\s*(?:原文|源|文件)",clause):out.add("tex")
+        if re.search(r"(?:给|发|附|提供|下载|返回|保留|想要|需要|导出|写一|生成).{0,16}(?:代码|脚本|程序|notebook)|(?:代码|脚本|程序).{0,8}(?:发给|附上|也给|下载)|\.(?:py|ipynb)\b|(?:send|give|attach|include|provide|export|write).{0,22}\b(?:code|script|notebook)\b",clause):
+            out.add("code")
+        if re.search(r"\bzip\b|压缩包|打包",clause):out.add("zip")
+    return out
+
+
+def requested_path(path,wanted):
+    ext=PurePosixPath(path).suffix.lower()
+    if ext==".zip":return bool(wanted&{"zip","tex","code"})
+    if ext in (".py",".ipynb"):return "code" in wanted
+    if ext==".tex":return "tex" in wanted
+    return True
+
+
 def accept_file(path):
     if not isinstance(path,str) or len(path)>450 or any(c in path for c in ("\x00","\\","\r","\n")):
         raise ValueError("工作文件路径无效")
@@ -143,12 +168,16 @@ def attach(ctx,files,read):
     if not turn or turn.finishing:return {"error":"原提问已结束或身份不符，未发送任何文件。"}
     if not isinstance(files,list) or not 1<=len(files)<=MAX_COUNT:
         return {"error":"每次请提供 1 至 8 份结果文件。"}
-    ok=[];errors=[]
+    ok=[];errors=[];omitted=[]
+    wanted=requested_files(turn.question)
     for raw in files:
         try:
             p=str(accept_file(raw))
         except ValueError as why:
             errors.append(str(why));continue
+        if not requested_path(p,wanted):
+            omitted.append(PurePosixPath(p).name)
+            continue
         try:
             item=prepare_file(p,read)
             with GUARD:
@@ -165,7 +194,9 @@ def attach(ctx,files,read):
             msg=str(exc) if type(exc) is ValueError else "无法读取工作文件"
             errors.append(msg)
             with GUARD:turn.errors[p]=msg
-    return {"staged":ok,"errors":errors,"note":"已暂存的文件将随本条回复自动交付。请直接给出结论，不要贴路径或再次发送。"}
+    note="已暂存的文件将随本条回复自动交付。请直接给出结论，不要贴路径或再次发送。"
+    if omitted:note+=" 未要求的源码和压缩包已省略。"
+    return {"staged":ok,"errors":errors,"note":note}
 
 
 def attach_bytes(ctx, files):
@@ -180,15 +211,16 @@ def background_target(ctx):
     """Capture the adapter, not a live turn. Its progress card belongs to the caller."""
     turn=find(ctx)
     if not turn or not turn.loop or not turn.adapter:return None
-    return turn.loop,turn.adapter,turn.chat,turn.mid,turn.actor,dict(turn.metadata)
+    return turn.loop,turn.adapter,turn.chat,turn.mid,turn.actor,dict(turn.metadata),requested_files(turn.question)
 
 
 def send_background(target,text,paths,read,still_authorized):
     """Deliver once on the original event loop, even after the caller's turn closed."""
-    loop,adapter,chat,mid,actor,meta=target
+    loop,adapter,chat,mid,actor,meta,wanted=target
     if not loop.is_running():return False
     files={}
     for path in paths[:MAX_COUNT]:
+        if not requested_path(path,wanted):continue
         try:
             item=prepare_file(path,read)
             if sum(len(v.data) for v in files.values())+len(item.data)>MAX_TOTAL:

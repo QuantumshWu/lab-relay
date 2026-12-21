@@ -173,6 +173,8 @@ def register(ctx):
     research.register(ctx)
     if os.getenv("LABRELAY_GATEWAY") == "1":
         from .feishu_link import install
+        from . import learning
+        ctx.register_hook("pre_llm_call",learning.presentation)
         install()
     ctx.register_hook("post_gateway_admission", async_admitted)
     ctx.register_tool(name="lab_feishu",toolset="lab_shell",

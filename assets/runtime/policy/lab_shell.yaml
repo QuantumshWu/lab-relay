@@ -12,3 +12,4 @@ provides_tools:
   - lab_report
 provides_hooks:
   - post_gateway_admission
+  - pre_llm_call

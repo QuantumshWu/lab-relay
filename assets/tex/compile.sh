@@ -5,6 +5,7 @@ export openin_any=p openout_any=p shell_escape=f
 work=$(mktemp -d /tmp/report.XXXXXXXX)
 cd "$work"
 cp /opt/hermes/plugins/lab_shell/labtwin.sty ./labtwin.sty
+cp /opt/hermes/plugins/lab_shell/labtwin-plot.tex ./labtwin-plot.tex
 head -c 150001 > main.tex
 test -s main.tex && test "$(wc -c <main.tex)" -le 150000 || { echo 'Invalid source size' >&2;exit 5; }
 for pass in 1 2 3; do

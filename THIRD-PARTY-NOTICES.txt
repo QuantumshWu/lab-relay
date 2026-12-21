@@ -60,6 +60,12 @@ and checksums are recorded in assets/image/science.json). Noto Sans SC Regular
 from Noto CJK Sans2.004 is distributed under the SIL Open Font License 1.1.
 The font and license are in /usr/local/share/fonts/labtwin.
 
+Helvetica Light (Helvetica-Light, v1.3), supplied for LabTwin redistribution.
+Copyright 1985-1994 Adobe Systems Inc. All rights reserved.
+Helvetica is a trademark of Linotype-Hell AG and/or its subsidiaries.
+The image contains /usr/local/share/fonts/labtwin/Helvetica-Light.ttf.
+Repacked for XeLaTeX, retaining encoded outlines, metrics and name records.
+
 The unified Linux image also includes Debian TeX Live, XeTeX, CJK fonts and
 their dependencies. Package names, Debian pool paths, versions and checksums
 are listed in assets/image/tex-packages.json. See the installed packages'

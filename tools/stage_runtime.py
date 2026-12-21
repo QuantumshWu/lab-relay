@@ -105,9 +105,22 @@ def validate(tag):
         test -f /opt/labrelay/root/runner.py
         test -f /opt/labrelay/root/boot.py
         printf '%s\\n' '{style}  /opt/hermes/plugins/lab_shell/labtwin.sty' '{script}  /opt/labrelay/tex/compile.sh' | sha256sum -c -
-        HOME=/tmp PYTHONPATH=/opt/labtwin/science /opt/hermes/.venv/bin/python -B -c 'import lark_oapi, numpy, scipy, matplotlib'
+        export HOME=/tmp PYTHONPATH=/opt/labtwin/science MPLBACKEND=Agg MATPLOTLIBRC=/opt/labtwin/science/labtwin.mplstyle
+        /opt/hermes/.venv/bin/python -B -c 'import lark_oapi, numpy, scipy, matplotlib'
+        /usr/local/bin/python3 -B - <<'PY'
+import labplot, matplotlib as mpl, matplotlib.pyplot as plt, warnings
+from matplotlib.font_manager import findfont
+warnings.simplefilter("error", UserWarning)
+assert mpl.rcParams["xtick.direction"]=="in"
+assert findfont("Helvetica Light",fallback_to_default=False).endswith("Helvetica-Light.ttf")
+fig,ax=plt.subplots()
+line,=ax.plot([0,1,2],[0,1,0])
+assert line.get_color().lower()==labplot.cycle[0].lower()
+ax.set_xlabel("脉冲时间 $t$ (μs)")
+fig.savefig("/tmp/plot.png")
+PY
     """],check=True,timeout=120)
-    for name in ["short.tex","main.tex"]:
+    for name in ["short.tex","main.tex","plot.tex"]:
         result=subprocess.run([*run,"/opt/labrelay/tex/compile.sh"],check=True,
              input=(image.ROOT/"assets/tex"/name).read_bytes(),stdout=subprocess.PIPE,timeout=155)
         pdf=base64.b64decode(result.stdout,validate=True)

@@ -4,6 +4,7 @@
 
 ## 选一份示例
 
+- [绘图示例](plot.tex) 使用默认的 ZLC 配色、Helvetica Light 和 PGFPlots。镜像直接加载随附的曲线样式。用户的绘图选项优先。
 - [短文](short.tex) 适合一个物理问题，使用 article 和 short 选项，标题与正文同页。
 - [长报告](main.tex) 从 Lindblad 方程推导有失谐和自发辐射时的拉比振荡，演示了中文目录、分章编号、可点击引用、旁注与 PGFPlots 矢量图。
 - [样式文件](labtwin.sty) 与文稿放在同一目录。数字与曲线都是教学用理论计算。

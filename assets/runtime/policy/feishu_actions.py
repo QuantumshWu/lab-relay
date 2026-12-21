@@ -42,6 +42,7 @@ SHORTCUTS = {
 SKILLS = {"lark-"+k for k in SHORTCUTS if k not in ("minutes","vc")} | {
     "lark-meeting","lark-doc","lark-contact","lark-whiteboard","lark-slides","lark-markdown","lark-note"}
 SPEC = """飞书工具。action=feishu，value 写一个 JSON 字符串，每次一项。示例 {"op":"identity"}。
+preference(action,kind,value) 只管理当前发言人的格式偏好。action=get 查询，明确要求长期使用时用 set，要求取消时用 clear。kind=plot 绘图、report 排版或 reply 答复，清空可用 all。value 仅为简短格式描述，不含身份、命令或权限。临时要求直接遵从，不保存。保存后仍要完成本轮任务。
 工作文件按成员、聊天和话题隔离。background(command,inputs) 在本会话独立任务目录执行脚本，inputs 可列最多 8 个当前文件，按原文件名复制。用相对路径，图表写入 $LABTWIN_OUTPUT_DIR。jobs 列任务，job(task) 查状态。文件操作可传 task 取同会话任务文件。workspace_share(file) 经本人确认后生成 24 小时取件码，workspace_get(token,file) 复制到当前目录。仅在用户明确要求共享时使用。
 identity 当前发言人的飞书姓名与本应用 open_id；context 本群最近的发言（含无人@的消息）；people 可选 name、chat_id、open_id。按姓名在本群或机器人所在群查，重名先请对方指明，不凭名字授权。
 read(doc) 读取云文档或知识库链接，按需传 keyword/start_block_id；create(title,content) 以 Markdown 创建并设置机构内凭链接可读；update(doc,content,mode=append/overwrite/str_replace,pattern) 编辑并回读；access(doc) 查询分享；share(doc,to,perm=view/edit) 添加指定人或群；unshare(doc,to) 移除协作者；delete(doc) 删除文档。
@@ -468,6 +469,11 @@ def workspace_command(text,ctx):
 
 def execute(a,ctx):
     op=a["op"]
+    if op=="preference":
+        from . import caller,delivery,learning
+        turn=delivery.find(ctx)
+        if not turn or turn.finishing:raise Problem("只能管理当前发言人的偏好。")
+        return learning.personal(caller(ctx)[0],a.get("action","get"),a.get("kind",""),a.get("value",""),turn.question)
     if op=="identity":
         result={k:ctx.get(k) for k in ("chat_id","chat_type","message_id","user_name")}
         result["open_id"]=ctx["user_id"]

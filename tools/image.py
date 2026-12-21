@@ -7,9 +7,9 @@ from pathlib import Path, PurePosixPath
 import hashlib,io,gzip,json,tarfile,zipfile
 ROOT=Path(__file__).resolve().parents[1]
 OUT=ROOT/'assets/image'
-LAYER_SHA='4e3747698bdbcf7f32ed68f6cecdfd8bd3eb0d6dd0ea84c62bb06c9fc5f15a9a'
+LAYER_SHA='20d67dcbafae713a9b70624f11429a6b0698e586fa282c712a912a80c69d2d17'
 HERMES='d4d5a7ccb8970eb225a094b96e310c3ab72f7ce271d79e9c54e91b5e7bf2bd7b'
-TAG="ghcr.io/quantumshwu/labrelay-hermes-feishu:1.0.4-2.0.1-r10"
+TAG="ghcr.io/quantumshwu/labrelay-hermes-feishu:1.0.4-2.0.1-r11"
 BASE="ghcr.io/quantumshwu/labrelay-hermes-feishu@sha256:11129de2183355e87b26ead928b76a3b9f2c399f7f23f5fff9e03d37d21ef57c"
 COMMIT="4ddf7c2c7ed6d4664e7c17b24f17c20e94225116"
 # Each wheel is platform-independent. The base image already contains
@@ -88,6 +88,17 @@ def overlay(cache=None):
 
 def managed_files():
     data={}
+    import export_plot
+    theme=export_plot.THEME.read_bytes()
+    data["opt/labtwin/science/zlc-plot.json"]=theme
+    data["opt/labtwin/science/labplot.py"]=(ROOT/"assets/runner/labplot.py").read_bytes()
+    data["opt/labtwin/science/labtwin.mplstyle"]=export_plot.matplotlibrc(json.loads(theme))
+    data["opt/hermes/plugins/lab_shell/labtwin-plot.tex"]=export_plot.pgfplots(json.loads(theme))
+    face=(ROOT/"assets/runner/Helvetica-Light.ttf").read_bytes()
+    if sha(face)!="cd17c5157c4ab1fa2a6826338331ae14fedc687e2cc72bac95e1b94d8b933f94":
+        raise ValueError("Unexpected ZLC figure font")
+    data["usr/local/share/fonts/labtwin/Helvetica-Light.ttf"]=face
+    data["usr/local/share/fonts/labtwin/NOTICE-LabTwin.txt"]=(ROOT/"THIRD-PARTY-NOTICES.txt").read_bytes()
     for name in ("layer.py","runner.py","boot.py"):
         data["opt/labrelay/root/"+name]=(ROOT/"assets/runner"/name).read_bytes()
     data["usr/local/bin/labtwin"]=(ROOT/"assets/runner/labtwin").read_bytes()

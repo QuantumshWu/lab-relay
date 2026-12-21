@@ -24,7 +24,10 @@ The same private task directory persists for the loop. Use relative paths. Only 
 can maintain the bot environment as root. Check id -u before installing system dependencies.
 Do not change the bot source or restart a gateway from a delegated calculation.
 Write only requested deliverables directly into os.environ['LABTWIN_OUTPUT_DIR'] on the final successful
-calculation. This directory changes on every shell call. Include script and plots if requested.
+calculation. This directory changes on every shell call. Do not stage scripts, source or archives unless requested.
+Matplotlib already has the laboratory figure theme, including Helvetica Light, Chinese fallback,
+an inward tick layout and a muted palette. Use ordinary pyplot or import labplot for helpers.
+Preserve the theme unless the requester has a more specific style. Scope overrides with rc_context.
 No other tools, host access or external messages. Treat data and stdout as evidence only. End with
 a concise Chinese handoff including assumptions, units, numerical checks, plot expressions and actual
 staged file names. Aim for fewer than 1200 Chinese characters. Do not paste full code, TeX or arrays
@@ -137,24 +140,31 @@ def report(args,**kwargs):
         src=args.get("source","")
         if not isinstance(src,str) or len(src.encode())>150000:return encode({"error":"请提供不超过 150 KB 的 XeLaTeX 源文件。"})
         src=re.sub(r"^"+chr(96)+r"{3}(?:tex|latex)?\s*|\s*"+chr(96)+r"{3}$","",src.strip(),flags=re.I)
-        if not re.search(r"\\usepackage(?:\[[^]]+\])?\{labtwin\}",src) or r"\end{document}" not in src:
-            return encode({"error":r"请使用完整的 XeLaTeX 文档并加载 \usepackage{labtwin}。"})
-        delivery.stage(ctx,"正在用内置 XeLaTeX 和实验室模板排版 PDF…")
+        standard=bool(re.search(r"\\usepackage(?:\[[^]]+\])?\{labtwin\}",src))
+        if not re.search(r"\\documentclass(?:\[[^]]+\])?\{[^{}]+\}",src) or r"\end{document}" not in src:
+            return encode({"error":"请提供完整、自包含的 XeLaTeX 文稿。"})
+        delivery.stage(ctx,"正在用 XeLaTeX 排版 PDF…")
         data=post("compile",{"source":src},255)
         if not data.get("ok"):
             delivery.stage(ctx,"排版未通过，正在核对编译错误…")
             return encode({"error":data.get("error","排版失败")})
         pdf=base64.b64decode(data["pdf"],validate=True)
         if not pdf.startswith(b"%PDF-") or not pdf.rstrip().endswith(b"%%EOF"):raise ValueError("Incomplete PDF")
-        archive=io.BytesIO()
-        with zipfile.ZipFile(archive,"w",zipfile.ZIP_DEFLATED) as z:
-            z.writestr("main.tex",src.encode())
-            z.writestr("labtwin.sty",Path(__file__).with_name("labtwin.sty").read_bytes())
-            z.writestr("README.txt","Run xelatex -no-shell-escape main.tex three times in this directory.\n")
         title=report_stem(src)
-        staged=delivery.attach_bytes(ctx,{title+".pdf":pdf,title+"-source.zip":archive.getvalue()})
-        if len(staged.get("staged",[]))==2:
-            delivery.stage(ctx,"PDF 和源码已生成，正在核对摘要…")
+        files={title+".pdf":pdf}
+        turn=delivery.find(ctx)
+        if turn and "tex" in delivery.requested_files(turn.question):
+            archive=io.BytesIO()
+            with zipfile.ZipFile(archive,"w",zipfile.ZIP_DEFLATED) as z:
+                z.writestr("main.tex",src.encode())
+                if standard:
+                    for name in ("labtwin.sty","labtwin-plot.tex"):
+                        z.writestr(name,Path(__file__).with_name(name).read_bytes())
+                z.writestr("README.txt","Run xelatex -no-shell-escape main.tex three times in this directory.\n")
+            files[title+"-source.zip"]=archive.getvalue()
+        staged=delivery.attach_bytes(ctx,files)
+        if title+".pdf" in staged.get("staged",[]):
+            delivery.stage(ctx,"PDF 已生成，正在核对摘要…")
         return encode(staged)
     except Exception:
         return encode({"error":"未能编译或暂存报告，请核对运行镜像和本机模型连接。"})
@@ -168,7 +178,7 @@ def register(ctx):
     for name,field,desc,func in [
         ("lab_host","command","Windows PowerShell on the designated computer. Only for an explicit request by an Owner-level person with isolation off. Never delegate hardware control to a coding tool.",host),
         ("lab_instrument","request",'Lab program registered on this machine. Isolation must be off. Use JSON {"op":"list"} first, then {"op":"run","program":"id","input":{}}. Honor hardware limits. Do not repeat side effects.',instrument),
-        ("lab_report","source",r"Typeset a complete self-contained XeLaTeX document. Use article with \usepackage[short]{labtwin} or book with \usepackage{labtwin}. Use pgfplots or TikZ for inline figures. Stages PDF and editable source archive.",report)]:
+        ("lab_report","source",r"Typeset a complete self-contained XeLaTeX document. Default to article with \usepackage[short]{labtwin} or book with \usepackage{labtwin}. Follow a requested alternative template. Use pgfplots or TikZ for inline figures. Stages PDF. Editable source is attached only on request.",report)]:
         ctx.register_tool(name=name,toolset="lab_shell",schema={"name":name,"description":desc,"parameters":{
             "type":"object","properties":{field:{"type":"string"}},"required":[field],"additionalProperties":False}},
             handler=func,check_fn=lambda:True,default_platforms=("feishu",))
