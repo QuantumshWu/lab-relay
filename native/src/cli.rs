@@ -407,12 +407,27 @@ fn study_http()->bool{
 pub fn spawn(kind:&str,custom:&str,work:&Path,bridge:Option<&str>,settings:&serde_json::Value)->Res<Child>{
     let kind=Kind::parse(kind)?;
     if !local(work)||!work.is_dir(){return Err("助手的工作目录不可用，请核对本机实例。".into())}
-    if kind==Kind::Claude&&bridge.is_none(){return Err("助手窗口连接尚未就绪。".into())}
+    if kind==Kind::Claude&&bridge.is_none()&&settings["study"]!=true{return Err("助手窗口连接尚未就绪。".into())}
     let (entry,version)=resolve(kind,custom)?;
     if !compatible(kind,&version){return Err(OLD_CLAUDE.into())}
     let exe=env::current_exe().map_err(|_|"找不到 LabTwin 程序。")?;
     let mut cmd=entry.command();
-    if settings["study"]==true||settings["planning"]==true{
+    if settings["study"]==true{
+        // The local agent reads originals with its own tools. No custom
+        // evidence API, source copies or LabTwin deployment bridge.
+        cmd.current_dir(work).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        if kind==Kind::Codex{
+            detach_desktop(&mut cmd);
+            if study_http(){
+                cmd.args(["-c",r#"model_provider="labtwin-study""#,"-c",
+                    r#"model_providers.labtwin-study={name="OpenAI",requires_openai_auth=true,wire_api="responses",supports_websockets=false}"#]);
+            }
+            cmd.args(["-c","skills.include_instructions=false","app-server","--stdio"]);
+        }else{
+            cmd.args(["-p","--input-format","stream-json","--output-format","stream-json","--verbose",
+                      "--no-session-persistence","--permission-prompt-tool","stdio","--disable-slash-commands"]);
+        }
+    }else if settings["planning"]==true{
         cmd.current_dir(work).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         if kind==Kind::Codex{
             detach_desktop(&mut cmd);
@@ -425,13 +440,13 @@ pub fn spawn(kind:&str,custom:&str,work:&Path,bridge:Option<&str>,settings:&serd
             }
             cmd.args(["-c","skills.include_instructions=false","-c","skills.bundled.enabled=false","-c","mcp_servers={}","app-server","--stdio"]);
         }else{
-            let (flag,tools)=if settings["planning"]==true{("--plan-tools",crate::bridge::plan_tools())}else{("--study-tools",crate::bridge::catalogue(true))};
+            let (flag,tools)=("--plan-tools",crate::bridge::plan_tools());
             let mcp=json!({"mcpServers":{"labrelay":{"type":"stdio","command":exe,"args":["--stdio-bridge",flag]}}});
             let ui=tools.iter().map(|t|format!("mcp__labrelay__{}",t["name"].as_str().unwrap())).collect::<Vec<_>>().join(",");
             cmd.args(["-p","--input-format","stream-json","--output-format","stream-json","--verbose",
                 "--no-session-persistence","--permission-prompt-tool","stdio","--strict-mcp-config","--tools","","--disable-slash-commands",
                 "--allowedTools",&ui,"--mcp-config"]).arg(mcp.to_string())
-                .env(SESSION,bridge.ok_or("无法连接蒸馏窗口。")?).env("MCP_TOOL_TIMEOUT","3600000");
+                .env(SESSION,bridge.ok_or("无法连接草稿窗口。")?).env("MCP_TOOL_TIMEOUT","3600000");
         }
     }else{
         configure(&mut cmd,kind,exe.to_str().ok_or("无法取得本机程序路径。")?,bridge,work);

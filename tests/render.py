@@ -17,7 +17,7 @@ with sync_playwright() as playwright:
     window.ipc={postMessage(raw){
       const {op,seq,args}=JSON.parse(raw)
       requests.push({op,args})
-      const values={draft:{id:"demo",name:"实验室助手",scope:"测试",domain:"实验",notes:""},models:[{model:"gpt-test",efforts:["low","high"],speeds:["priority"]},{model:"gpt-alt",efforts:["low"],speeds:[]}],assistant:window.bot??null,materials:window.entries[0]?.materials??[],conversationMemories:{items:[{key:"third",title:"提取的结论",source:"Codex",body:"结论",kind:"memory",category:"对话摘录"}]},discoverMaterials:{items:[{key:"second",hash:"b",title:"测量记忆",body:"室温记录",summary:"标样",source:"Claude Code",kind:"memory",category:"项目知识"},{key:"test",hash:"a",title:"膜厚校准",body:"原始记录",summary:"校准参数",source:"Codex",kind:"skill",category:"实验与工艺"}]},agentPreview:{text:'已选任务，先检查现状，使用 docker compose config --quiet'},agentSteer:{},environment:{next:'manual',wsl:false,engine:false,compose:false,installed:false,detail:"请保存工作并重启 Windows。",rebootRequired:true,wslVersion:[3,0,5]},manual:{text:"试用说明"},list:window.entries,issues:[],skills:[],probe:{installed:false,compose:false,engine:false,detail:'未检测到 Docker Desktop。'},channel:{},agentLast:null,
+      const values={draft:{id:"demo",name:"实验室助手",scope:"测试",domain:"实验",notes:""},models:[{model:"gpt-test",efforts:["low","high"],speeds:["priority"]},{model:"gpt-alt",efforts:["low"],speeds:[]}],assistant:window.bot??null,materials:window.entries[0]?.materials??[],discoverMaterials:{items:[{key:"second",hash:"b",title:"测量记忆",body:"室温记录",summary:"标样",source:"Claude Code",kind:"memory",category:"项目知识"},{key:"test",hash:"a",title:"膜厚校准",body:"原始记录",summary:"校准参数",source:"Codex",kind:"skill",category:"实验与工艺"}]},agentPreview:{text:'已选任务，先检查现状，使用 docker compose config --quiet'},agentSteer:{},environment:{next:'manual',wsl:false,engine:false,compose:false,installed:false,detail:"请保存工作并重启 Windows。",rebootRequired:true,wslVersion:[3,0,5]},manual:{text:"试用说明"},list:window.entries,issues:[],skills:[],probe:{installed:false,compose:false,engine:false,detail:'未检测到 Docker Desktop。'},channel:{},agentLast:null,
         agentDiscover:[{kind:"codex",version:"0.178.0-alpha.5",available:true,path:"C:\\Program Files\\OpenAI\\Codex\\codex.exe"},{kind:"claude",available:false,detail:"未找到本机 CLI。"}]}
       if(op==="localRobots")values.localRobots=[{id:"qa-bot",name:"测试机器人",version:1,hasBackups:false}]
       if(op==="audienceGet")values.audienceGet=window.savedAccess??{base:["ou_owner"],owner:"ou_owner",users:[],groups:[],tenant:"",revision:"qa"}
@@ -246,9 +246,8 @@ with sync_playwright() as playwright:
     assert page.evaluate("entries[0].materials.map(m=>m.key).sort().join(',')==='second,test'")
     assert page.evaluate("window.bot.kind==='claude'&&window.bot.settings.model==='opus'&&!window.bot.settings.access")
     btn("选择记忆与技能").click()
-    click("原始资料")
-    click("从对话提取")
-    page.get_by_text("提取的结论",exact=True).wait_for()
+    assert not page.get_by_role("checkbox",name="包含本机 Codex / Claude Code 对话").is_checked()
+    btn("选 ChatGPT 导出包").wait_for()
     click("取消")
     snap("home-imported")
     submit("给机器人改名叫小林")

@@ -29,7 +29,7 @@ class ClaudeFixture(http.server.BaseHTTPRequestHandler):
             n=self.server.turn
             # Background calls without the LabTwin tools never advance the test.
             if hasattr(self.server,"respond"):
-                step=None if "mcp__labrelay__study_catalog" not in dump(msg) else self.server.respond(msg,prev)
+                step=self.server.respond(msg,prev) if "Twin.md" in dump(msg) else None
             else:
                 if "Read" not in names:n=len(STEPS)
                 if n==1:print("first ack",dump(prev)[:220],flush=True)
@@ -42,14 +42,14 @@ class ClaudeFixture(http.server.BaseHTTPRequestHandler):
                 if tool=='native':name,args='Read',{'file_path':str(self.server.task/'native-proof.txt')}
                 block={'type':'tool_use','name':name,'input':args,'id':f'toolu_{n}'}
                 stop="tool_use";self.server.turn+=1
-            else:block={'type':'text','text':'OK'};stop="end_turn"
+            else:block={'type':'text','text':getattr(self.server,'response_text','OK')};stop="end_turn"
             result={'id':f'msg_fixture_{n}','type':'message','model':msg['model'],'role':'assistant',
                 'content':[block],'stop_reason':stop,'stop_sequence':None,'usage':{'input_tokens':150,'output_tokens':12}}
             if not msg.get('stream'):
                 return self.send_bytes(dump(result).encode(),"application/json")
             empty={**result,'stop_reason':None,'content':[]}
             content={**block,"input":{}} if stop=="tool_use" else {"type":"text","text":""}
-            delta={"type":"input_json_delta","partial_json":dump(block['input'])} if stop=="tool_use" else {"type":"text_delta","text":"OK"}
+            delta={"type":"input_json_delta","partial_json":dump(block['input'])} if stop=="tool_use" else {"type":"text_delta","text":block["text"]}
             events=[
               {'type':'message_start','message':empty},
               {'type':'content_block_start','index':0,'content_block':content},

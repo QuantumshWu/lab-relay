@@ -73,8 +73,6 @@ class Mock(http.server.BaseHTTPRequestHandler):
         n = self.server.turn
         answers = [x for x in body["input"] if x.get("type") in
                    ("function_call_output", "custom_tool_call_output")]
-        if not answers and getattr(self.server,"study_review",False) and "LabTwin · 专题独立校对" in dump(body):
-            self.server.turn=n=0
         if n and (not answers or answers[-1].get("call_id") != f"call_{n-1}"):
             self.send_error(400)
             return
@@ -91,7 +89,7 @@ class Mock(http.server.BaseHTTPRequestHandler):
             item = tool_call(body, n,self.server.task,step)
         else:
             item = {"type": "message", "role": "assistant", "id": f"msg_{n}", "status": "completed",
-                    "content": [{"type": "output_text", "text": "OK", "annotations": []}]}
+                    "content": [{"type": "output_text", "text": getattr(self.server,"response_text","OK"), "annotations": []}]}
         events = [
             {"type": "response.created", "response": {"id": f"resp_{n}", "status": "in_progress"}},
             {"type": "response.output_item.done", "output_index": 0, "item": item},

@@ -7,35 +7,6 @@ import journey,window_probe as win,local_codex
 from chooser import exercise
 from local_claude import ClaudeFixture
 
-def readback(instance):
-    from windows_runtime import docker,app,PY
-    tag=app("--image-info")["tag"]
-    code="""import json,sys
-from pathlib import Path
-sys.path.insert(0,'/opt/hermes')
-from plugins.lab_shell import reference
-manifest=json.loads(Path('/opt/data/labrelay/index.json').read_text())
-assert len(manifest)==5
-docs=[json.loads(reference({"id":k}))["body"] for k in manifest]
-assert any("优先实测影响矩阵" in text for text in docs)
-assert any("辨识失败时停止" in text and "优先实测影响矩阵" in text for text in docs)
-assert not any("NEVER_READ" in text for text in docs)
-assert json.loads(reference({"id":"v0-1"})).get("error")
-assert Path('/references/align.py').read_text().startswith('# EXAMPLE_ALIGNED')
-assert not Path('/references/unused.py').exists()
-try:Path('/references/align.py').write_text('unwanted change')
-except OSError:pass
-else:raise AssertionError("references are writable")
-print("readback success")
-"""
-    data=docker("run","--rm","--pull","never","--network","none","--read-only","--user","hermes",
-        "--cap-drop","ALL","--security-opt","no-new-privileges","--tmpfs","/tmp:rw,noexec,nosuid,size=32m",
-        "--mount",f"type=bind,src={instance/'state/labrelay'},dst=/opt/data/labrelay,readonly",
-        "--mount",f"type=bind,src={instance/'resources'},dst=/references,readonly",
-        "--entrypoint",PY,tag,"-I","-B","-c",code)
-    assert "readback success" in data
-    print("PASS: Hermes resolved studied MEMORY and SKILL, only approved script mounted read-only")
-
 def run(kind):
     claude=kind=="claude"
     all_scope="--all" in sys.argv
@@ -66,7 +37,7 @@ def run(kind):
             bundle=root/"LOCALAPPDATA/Claude-Data/claude_pzs8sxrjxfjjc/claude-code/2.1.352/0123456789ab"
             bundle.mkdir(parents=True)
             shutil.copyfile(cli,bundle/"claude.exe")
-        server.task=root/"LOCALAPPDATA/LabTwin/study"/bot/"session"
+        server.task=root/"Knowledge"/bot/"Drafts"
         server.turn=0;server.lock=threading.Lock()
         base=f"http://127.0.0.1:{server.server_port}"
         home=root/"CODEX_HOME";home.mkdir()
@@ -90,90 +61,44 @@ enabled=false
                  OPENAI_BASE_URL=base+"/v1",LAB_MOCK_KEY="test-only",HTTP_PROXY=base,HTTPS_PROXY=base)
         import hashlib
         def key(s):return hashlib.sha256(s.encode()).hexdigest()[:16]
-        index="s"+key("Claude Code:projects/demo/memory/memory.md")
-        linked="s"+key("Claude Code:projects/demo/memory/detail.md")
-        script="f"+key(str(project/"Research/align.py").lower())
-        denied="f"+key(str(project/"Research/unused.py").lower())
-        doc=lambda section,body,refs,topic="双镜对齐":("study_write",dict(domain="实验光学",topic=topic,section=section,body=body,sources=refs))
-        steps=[
-            ("show_message",dict(text="正在建立光学项目的证据地图。")),
-            ("study_catalog",{}),
-            ("study_read",dict(sources=[index,linked])),
-            doc("OVERVIEW","对齐与标定 · 两镜两光阑和角度约定。",[index,linked],"研究地图"),
-            ("study_propose",dict(files=[script,denied],reason="需要核对角度定义。可以读取哪几份源文件？")),
-            ("study_read",dict(sources=[script])),
-            ("study_search",dict(query="小角扰动")),
-            ("ask_user",dict(question="未知传播距离时通常如何确定调镜方向？",options=["实测影响矩阵","估计几何距离"])),
-            doc("MEMORY","本人确认优先实测影响矩阵。标定角度单位为 mrad。",[linked,"Q2"]),
-            doc("SKILL","先记录基线，逐一扰动镜子，计算位移差与扰动角的比值；辨识失败时停止并复核配对。",[linked,script,"Q2"]),
-            doc("THEORY","在小角模型中，区分反射镜机械转角与光线偏角，读取脚本内因子 2 的定义。",[linked,script]),
-            ("study_drafts",{}),
-            ("show_report",dict(text="完成 1 个光学专题。原件由本人另选。")),
-            ("complete_task",dict(summary="研究地图和专题已保存。",success=True))
-        ]
+        source_id="s"+key("Claude Code:projects/demo/memory/detail.md")
+        for sub in ("plugins/cache/vendor/demo","skills/.system","skills/artifact-template-operating-calendar"):
+            folder=home/sub
+            folder.mkdir(parents=True)
+            (folder/"SKILL.md").write_text("# INSTALLED_ONLY\nINSTALLATION_SHOULD_NOT_ENTER",encoding="utf8")
+        for parent,filename in [(home/'sessions/2025/01/02','codex-history.jsonl'),(home/'archived_sessions','past.jsonl'),(source.parent,'claude-history.jsonl')]:
+            parent.mkdir(parents=True,exist_ok=True)
+            (parent/filename).write_text('{"type":"user","message":{"role":"user","content":"RAW_CHAT_SHOULD_NOT_ENTER"}}\n')
+        import zipfile
+        with zipfile.ZipFile(project/"synthetic-chat.zip","w") as z:
+            z.writestr("conversations-000.json",'[{"title":"RAW_CHAT_SHOULD_NOT_ENTER"}]')
+        server.seen=False
+        server.response_text="# 光学台架 | 双镜标定\n依据："+source_id+"\n## MEMORY\n两个光阑处光点的位置用于标定。\n## SKILL\n小角度逐镜扰动，先核对机械角单位再计算灵敏度。"
         def respond(body,answers):
-            n=server.turn+getattr(server,'offset',0)
-            if n>=len(steps):return None
-            whole=json.dumps(body,ensure_ascii=False)
-            assert "NEVER_READ_UNAPPROVED" not in whole and "OUTSIDE_TOPIC_PRIVATE" not in whole and "synthetic@example" not in whole
-            if n==0:
-                assert "study_catalog" in whole and "study_read" in whole
-                assert "configure_robot" not in whole and "continue_deployment" not in whole
-            if n==3:assert "mrad" in whole and "align.py" in whole
-            if n==6:assert "EXAMPLE_ALIGNED" in whole, str(answers)[-350:]
-            if n==8:assert "实测影响矩阵" in whole and "questions" in whole
-            print("Study fixture",n,steps[n][0],flush=True)
-            return steps[n]
-        if all_scope:
-            from study_all import fixture
-            server.respond=fixture(server,root,source,home,bot,linked,doc)
-        else:server.respond=respond
-        from study_all import with_audit
-        server.study_review=True
-        server.respond=with_audit(server.respond,root/"Knowledge"/bot/"Drafts/progress.json",linked)
+            prompt=json.dumps(body,ensure_ascii=False)
+            if 'Twin.md' not in prompt:return None
+            assert all(v not in prompt for v in ("study_next","study_catalog","mcp__labrelay__","artifact-template-operating-calendar","INSTALLED_ONLY","RAW_CHAT_SHOULD_NOT_ENTER","synthetic@example","镜子小角扰动"))
+            assert all((n in prompt)!=all_scope for n in ("codex-history.jsonl","past.jsonl","claude-history.jsonl","synthetic-chat.zip"))
+            assert "detail.md" in prompt
+            server.seen=True
+            return None
+        server.respond=respond
         name="LabTwinStudy-"+uuid.uuid4().hex
         desk=win.checked(win.create_desk(name,None,None,0,0x8F,None))
         threading.Thread(target=server.serve_forever,daemon=True).start()
         try:
-            with ThreadPoolExecutor(max_workers=1) as pool:pool.submit(exercise,desk,name,exe,root,env).result(timeout=260)
+            with ThreadPoolExecutor(max_workers=1) as pool:pool.submit(exercise,desk,name,exe,root,env).result(timeout=230)
             saved=root/"Knowledge"/bot
-            if all_scope:
-                from study_all import verify
-                verify(saved,kind)
-                return
-            if not claude:
-                old=list(saved.glob("Archive-*/keep.md"))
-                assert len(old)==1 and old[0].read_text(encoding="utf8")=="do not rewrite"
-                print("PASS: previous unstructured draft archived only after explicit click")
-            first=json.loads((saved/"Drafts/progress.json").read_text(encoding="utf8"))
-            assert len(first["questions"])==2 and not first["finished"] and "answer" not in first["questions"][1]
-            assert first["stats"]["read"]==3 and first["stats"]["chapters"]==1
-            assert "student-fixture-" not in str(first)
-            assert "未知传播距离" in str(first["log"])
-            server.turn=0;server.offset=8
-            def reopen():
-                win.checked(win.set_desk(desk))
-                win.checked(win.permonitor(-4))
-                journey.exercise(desk,name,exe,root,2,pilot=env)
-            with ThreadPoolExecutor(max_workers=1) as pool:pool.submit(reopen).result(timeout=260)
-            meta=json.loads((saved/"Drafts/progress.json").read_text(encoding="utf8"))
-            assert meta["finished"] and len(meta["questions"])==2 and len(meta["topics"])==4
-            assert meta["stats"]["review"]==dict(checked=1,topics=1,unassigned=0)
-            assert (saved/"Drafts/CHECKS.md").is_file()
-            assert any("先标定机械角" in f.read_text(encoding="utf8") for f in (saved/"Drafts").rglob("SKILL.md"))
-            assert meta["stats"]["read"]==3 and "NEVER_READ_UNAPPROVED" not in str(meta)
-            assert (saved/"Drafts/OVERVIEW.md").exists()
-            published=saved/"Published/v1"
-            assert len(list(published.rglob("*.md")))==3
-            assert any("先标定机械角" in f.read_text(encoding="utf8") for f in published.rglob("SKILL.md"))
-            assert (published/"references/align.py").read_bytes()==(project/"Research/align.py").read_bytes()
-            assert not (published/"references/unused.py").exists()
-            instance=root/"LABRELAY_HOME"/bot
-            assert (instance/"resources/align.py").read_bytes()==(project/"Research/align.py").read_bytes()
-            assert not (instance/"resources/unused.py").exists()
-            if "--readback" in sys.argv:readback(instance)
-            print("PASS: expert session",kind,"index -> original -> proposal -> pause -> reopen -> interview -> chapters -> selected source only")
+            assert server.seen
+            if not claude:assert len(list(saved.glob("Archive-*/keep.md")))==1
+            state=json.loads((saved/"Drafts/progress.json").read_text(encoding="utf8"))
+            assert state["finished"] and state["stats"]["chapters"]==2 and state["stats"]["cited"]==1
+            assert bool(state["chats"])!=all_scope and state["framework"]==5
+            assert "INSTALLATION_SHOULD_NOT_ENTER" not in str(state)
+            assert len(list((saved/"Published/v1").rglob("*.md")))==2
+            print("PASS: standalone client, native tool context, no source copies, optional chats, project -> module -> two chapters",kind,flush=True)
         finally:
             server.shutdown()
             win.close_desk(desk)
+
 if __name__=="__main__":run(sys.argv[1] if len(sys.argv)>1 else "codex")

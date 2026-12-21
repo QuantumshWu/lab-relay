@@ -3,6 +3,7 @@ use crate::workspace::{looks_private,check_link};
 use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
 use std::{env,fs,io::Read,path::{Path,PathBuf},collections::HashSet};
+mod relevance;
 
 fn digest(raw:&str)->String{format!("{:x}",Sha256::digest(raw.as_bytes()))}
 fn local(p:&Path)->bool{
@@ -109,7 +110,7 @@ impl Scan{
         if raw.len()>RESEARCH_ITEM_BYTES||self.bytes+raw.len()>RESEARCH_TOTAL_BYTES{self.limited+=1;return}
         let body=raw.trim_start_matches('\u{feff}').trim().replace("\r\n","\n");
         if body.is_empty(){return}
-        let fallback=if kind=="skill"{path.parent().and_then(Path::file_name)}else{path.file_stem()};
+        let fallback=if path.file_name().is_some_and(|v|v.eq_ignore_ascii_case("skill.md")){path.parent().and_then(Path::file_name)}else{path.file_stem()};
         let (title,summary)=extract(&body,&fallback.unwrap_or_default().to_string_lossy());
         self.bytes+=body.len();
         let modified=fs::metadata(path).ok().and_then(|m|m.modified().ok())
@@ -133,11 +134,16 @@ impl Scan{
                 let p=entry.path();
                 let name=entry.file_name().to_string_lossy().to_lowercase();
                 if matches!(name.as_str(),".git"|"node_modules"|"sessions"|"transcripts"|"history"|"credentials"){continue}
+                // Only descend into personal skill roots. Do not even open
+                // the bundled instructions, or let them consume scan limits.
+                if matches!(kind,"skill"|"command") && (name.starts_with('.')||
+                    matches!(name.as_str(),"plugins"|"marketplaces"|"builtins"|"bundled"|"vendor"|"node_modules")||
+                    name.starts_with("artifact-template-")){continue}
                 if check_link(&p).is_err(){self.skipped+=1;continue}
                 if p.is_dir(){
                     if kind=="projects"{todo.push((p.join("memory"),"memory"))}
                     else{todo.push((p,kind))}
-                }else if name=="skill.md" && matches!(kind,"skill"|"plugin"|"memory"){
+                }else if name=="skill.md" && matches!(kind,"skill"|"memory"){
                     self.file(root,&p,src,"skill")
                 }else if matches!(kind,"memory"|"command")&&name.ends_with(".md"){
                     self.file(root,&p,src,if kind=="command"{"skill"}else{"memory"})
@@ -145,12 +151,9 @@ impl Scan{
             }
         }
     }
-    fn client(&mut self,root:&Path,src:&str){
-        self.tree(root,&root.join("skills"),src,"skill");
-        self.tree(root,&root.join("plugins/cache"),src,"plugin");
+    fn personal(&mut self,root:&Path,src:&str){
         if src=="Codex"{
             self.tree(root,&root.join("memories"),src,"memory");
-            self.file(root,&root.join("AGENTS.md"),src,"memory");
             #[cfg(windows)]
             for (id,body) in summaries(&root.join("memories_1.sqlite"),&mut self.limited){
                 if looks_private(&body)||body.trim().is_empty(){self.skipped+=1;continue}
@@ -159,20 +162,31 @@ impl Scan{
                 self.bytes+=body.len();
                 self.items.push(json!({"key":digest(&format!("codex-db:{id}")),"hash":digest(&body),
                     "title":title,"summary":summary,"body":body,"source":src,"category":topic(&format!("{title} {summary}")),
-                    "location":"Codex 记忆库","kind":"memory"}))
+                    "location":"Codex 记忆库","thread":id,"kind":"memory"}))
             }
         }else{
-            self.tree(root,&root.join("commands"),src,"command");
             self.tree(root,&root.join("projects"),src,"projects");
+        }
+    }
+    fn supporting(&mut self,root:&Path,src:&str){
+        // Plugin caches are installations, not a record of work.
+        self.tree(root,&root.join("skills"),src,"skill");
+        if src=="Codex"{
+            self.file(root,&root.join("AGENTS.md"),src,"memory");
+        }else{
+            self.tree(root,&root.join("commands"),src,"command");
             self.tree(root,&root.join("rules"),src,"memory");
             self.file(root,&root.join("CLAUDE.md"),src,"memory");
         }
     }
+    #[cfg(test)]
+    fn client(&mut self,root:&Path,src:&str){self.personal(root,src);self.supporting(root,src)}
 }
 fn scan_local()->Scan{
     let mut scan=Scan::default();
-    if let Some(root)=home("codex"){scan.client(&root,"Codex")}
-    if let Some(root)=home("claude"){scan.client(&root,"Claude Code")}
+    let roots=[(home("codex"),"Codex"),(home("claude"),"Claude Code")];
+    for (path,name) in &roots{if let Some(root)=path{scan.personal(root,name)}}
+    for (path,name) in &roots{if let Some(root)=path{scan.supporting(root,name)}}
     if let Some(home)=env::var_os("USERPROFILE"){
         let root=PathBuf::from(home);
         if local(&root){scan.tree(&root,&root.join(".agents/skills"),"Codex","skill")}
@@ -181,96 +195,31 @@ fn scan_local()->Scan{
     scan
 }
 
-pub(crate) fn for_study()->(Vec<Value>,usize){
-    let scan=scan_local();
-    (scan.items,scan.limited)
+pub(crate) fn for_study(terms:&[String])->(Vec<Value>,usize,usize){
+    let mut scan=scan_local();
+    let excluded=relevance::select(&mut scan.items,terms);
+    (scan.items,scan.limited,excluded)
 }
 
 fn raw_projection(mut scan:Scan)->Value{
     let mut bytes=0;
     let mut count=0;
-    let mut memory=0;
-    let mut skill=0;
+    let (memory,skill,excluded)=relevance::counts(&scan.items);
     let all=scan.items.len();
     scan.items.retain(|x|{
         let body=x["body"].as_str().unwrap_or("");
-        if !clean_excerpt(body,1).is_empty(){
-            if x["kind"]=="skill"{skill+=1}else{memory+=1}
-        }
         if body.len()>256000||count>=1500||bytes+body.len()>16_000_000{return false}
         count+=1;
         bytes+=body.len();true
     });
     let mut result=json!({"skipped":scan.skipped+scan.limited+all-count,
-        "available":{"memory":memory,"skill":skill,"limited":scan.limited}});
+        "available":{"memory":memory,"skill":skill,"limited":scan.limited,"excluded":excluded}});
+    for x in &mut scan.items{if let Some(o)=x.as_object_mut(){o.remove("thread");}}
     result["items"]=Value::Array(scan.items);
     result
 }
 pub fn discover()->Result<Value,String>{
     Ok(raw_projection(scan_local()))
-}
-
-// Explicit opt-in. Only public assistant answers, never user turns, tools or reasoning.
-fn answer(v:&Value)->Option<String>{
-    let (item,block)=if v["type"]=="response_item" && v["payload"]["type"]=="message" {
-        let a=&v["payload"];
-        if a["phase"].as_str().is_some_and(|s|s!="final_answer"){return None}
-        (a,"output_text")
-    }else if v["type"]=="assistant" && v["isSidechain"]!=true{
-        (&v["message"],"text")
-    }else{return None};
-    if item["role"]!="assistant"{return None}
-    let parts=item["content"].as_array()?;
-    if parts.iter().any(|b|b["type"]=="tool_use"){return None}
-    let text=parts.iter().filter(|b|b["type"]==block).filter_map(|b|b["text"].as_str()).collect::<Vec<_>>().join("\n");
-    if text.len()<48 || looks_private(&text) || text.contains('\0'){return None}
-    Some(text.trim().chars().take(4500).collect())
-}
-
-pub fn conversations()->Result<Value,String>{
-    use std::io::{BufRead,BufReader,Seek,SeekFrom};
-    let mut files=vec![];
-    for (key,src,dir) in [("codex","Codex","sessions"),("codex","Codex","archived_sessions"),("claude","Claude Code","projects")]{
-        let Some(root)=home(key)else{continue};
-        let mut stack=vec![(root.join(dir),0)];
-        let mut visits=0;
-        while let Some((p,depth))=stack.pop(){
-            if !local(&p)||depth>4||visits>20000{continue}
-            for entry in fs::read_dir(&p).into_iter().flatten().flatten(){
-                visits+=1;
-                if visits>20000{break}
-                let f=entry.path();
-                if check_link(&f).is_err(){continue}
-                if f.is_dir() && (key=="codex"||depth==0){stack.push((f,depth+1));continue}
-                if f.extension().is_none_or(|s|s!="jsonl"){continue}
-                if let Ok(m)=entry.metadata()&&m.is_file()&&let Ok(date)=m.modified(){
-                    files.push((date,src,f,root.clone()));
-                }
-            }
-        }
-    }
-    files.sort_by_key(|f|std::cmp::Reverse(f.0));
-    let mut items=vec![];
-    for (date,src,path,root) in files.iter().take(80){
-        let Ok(mut f)=fs::File::open(path)else{continue};
-        let len=f.metadata().map(|m|m.len()).unwrap_or_default();
-        let start=len.saturating_sub(1_000_000);
-        if f.seek(SeekFrom::Start(start)).is_err(){continue}
-        let mut lines=BufReader::new(f.take(1_000_000)).split(b'\n');
-        if start>0{lines.next();}
-        let mut replies=lines.flatten().filter(|b|b.len()<128000).filter_map(|b|serde_json::from_slice::<Value>(&b).ok())
-            .filter_map(|v|answer(&v)).collect::<Vec<_>>();
-        if replies.is_empty(){continue}
-        replies.dedup();
-        let body=replies[replies.len().saturating_sub(3)..].join("\n\n---\n\n");
-        let relative=path.strip_prefix(root).unwrap_or(path).to_string_lossy();
-        let title=clean(replies.last().unwrap().lines().next().unwrap_or("对话摘录"),52);
-        let modified=date.duration_since(std::time::UNIX_EPOCH).ok().map(|d|d.as_secs()*1000);
-        items.push(json!({"key":digest(&format!("chat:{src}:{relative}")),"hash":digest(&body),
-            "title":if title.is_empty(){"对话摘录"}else{&title},"summary":extract(&body,"").1,
-            "source":src,"location":"对话摘录","category":"对话摘录","kind":"memory","body":body,"modified":modified}));
-    }
-    Ok(json!({"items":items}))
 }
 
 // Match identifier prefixes at token boundaries. Substring checks lost normal
@@ -392,15 +341,6 @@ mod tests{
         let sample="def det():\n    return 0.123456789123 * (A @ B)\n\n## 观察";
         assert_eq!(clean_excerpt(sample,200),sample);
     }
-    #[test] fn only_public_answers(){
-        let body="工艺确认。".repeat(18);
-        let mut v=json!({"type":"response_item","payload":{"type":"message","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":body}]}});
-        assert_eq!(answer(&v).unwrap(),body);
-        v["payload"]["phase"]=json!("commentary");assert!(answer(&v).is_none());
-        v["payload"]["role"]=json!("user");assert!(answer(&v).is_none());
-        let claude=json!({"type":"assistant","message":{"role":"assistant","content":[{"type":"thinking","thinking":"hidden"},{"type":"text","text":body}]}});
-        assert_eq!(answer(&claude).unwrap(),body);
-    }
     #[test]fn deeply_nested_skills_keep_their_source(){
         let dir=env::temp_dir().join(format!("nested-skills-{}",std::process::id()));
         let mut folder=dir.join("skills");
@@ -436,11 +376,12 @@ mod tests{
         fs::write(dir.join("projects/p/chat.jsonl"),"private").unwrap();
         let mut scan=Scan::default();scan.client(&dir,"Claude Code");
         assert_eq!(scan.skipped,1);assert_eq!(scan.items.len(),2);
-        assert_eq!(scan.items[0]["category"],"实验与工艺");
-        let published=validate(&json!([scan.items[0]])).unwrap();
+        let item=scan.items.iter().find(|v|v["kind"]=="skill").unwrap();
+        assert_eq!(item["category"],"实验与工艺");
+        let published=validate(&json!([item])).unwrap();
         assert!(!published.to_string().contains("location"));
         assert!(!published.to_string().contains("边界"));
-        assert!(validate(&json!([scan.items[0],scan.items[0]])).is_err());
+        assert!(validate(&json!([item,item])).is_err());
         fs::remove_dir_all(dir).unwrap();
     }
 }

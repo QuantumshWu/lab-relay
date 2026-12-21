@@ -60,7 +60,6 @@ fn run(op:&str,a:&Value)->Result<Value,String>{
       "discoverMaterials"=>materials::discover(),
       "knowledgeOpen"|"knowledgeClear"|"knowledgePublished"|"knowledgeFolder"|"knowledgePin"=>knowledge::handle(op,a),
       "studyPick"=>evidence::pick(a),
-      "conversationMemories"=>materials::conversations(),
       "assistant"=>Ok(workspace::assistant(id)?.unwrap_or(Value::Null)),
       "saveAssistant"=>{
           let kind=a["kind"].as_str().unwrap_or("");
@@ -339,7 +338,9 @@ fn main(){
         // picker, checkpoint or raw source content in the result.
         match evidence::Library::discover(&json!({"scope":"all"})){
             Ok(library)=>{
-                let mut counts=json!({"total":library.sources.len(),"limited":library.limited,"attachments":library.paths.len(),"unnamed":library.sources.values().filter(|s|s.title.contains("未命名资料")).count(),"characters":library.sources.values().filter_map(|s|s.body.as_ref()).map(|s|s.chars().count()).sum::<usize>()});
+                let mut counts=json!({"total":library.sources.len(),"limited":library.limited,"excluded":library.excluded,
+                    "attachments":library.paths.len(),"characters":library.sources.values().map(|s|s.characters).sum::<usize>(),
+                    "indexBytes":library.manifest().len(),"unnamed":library.sources.values().filter(|s|s.title.contains("未命名资料")).count()});
                 for x in library.sources.values(){
                     counts[&x.origin][&x.kind]=json!(counts[&x.origin][&x.kind].as_u64().unwrap_or(0)+1)
                 }

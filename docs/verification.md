@@ -61,15 +61,15 @@ quick.py 测试默认部署、应用表单、扫码回调、后台模型通道�
 
 完整套件使用 `npm run verify -- --ui --window --codex-local --claude-local --journey --desktop --parallel`。设置 `LABRELAY_CLAUDE_TEST` 为本机 Claude Code 可执行文件。除基础环境外需要 Pillow、ReportLab 和 openpyxl 生成合成测试材料。正式程序不依赖 Windows Python。
 
-- `tests/study.py codex --readback` 和 `tests/study.py claude` 使用真实本机客户端、隔离桌面与本地模型响应。验证沿链接阅读、拒绝未选文件、授权、访谈时暂停、完全关窗重启、阅读断点、选择性发布。附加 readback 在断网 Docker 中用 Hermes 插件回读获准章节和脚本。
+- 用 python -B tests/study.py codex --all 和 python -B tests/study.py claude 在隔离桌面通过真实客户端与模拟模型检查来源清单、对话范围、草稿保存、项目选择和发布。
 - `tests/study_docs.py` 在隔离容器阅读 163 页 PDF、无文字 PDF、Office 文件和 IPYNB。`tests/test_delivery.py` 覆盖同卡更新、竞态、附件失败、越界路径、用户隔离及补图。`tests/quick.py upgrade` 检查模板更新和个人状态保留。
 - 另行选择 `python -B tests/study_live.py --synthetic-topics` 和 `python -B tests/quick.py live-codex` 可使用已登录的 Codex 处理合成资料并消耗模型额度。后者在断网网关内生成图和采样数据，拦截飞书收发。两者都不代替真实飞书私聊验收。
 
 ## 全量工作流与跨专业复测
 
-正式 UI 的全量测试使用每个客户端各自的独立配置，种入 455 条模拟记忆和 50 项模拟技能。断言旧筛选不生效、没有文件选择器、每个来源读完、未读完的提前结束被拦截、未出现的原文不能作为校对锚点。再运行原件选读、跳过、暂停、恢复和发布回读。
+正式 UI 检查纯本地资料及可选对话两种路径。校验官方技能和模板未进入上下文，原文没有作为初始提示批量转发。覆盖一个项目下的记忆、技能选择及授权发布。
 
-`tests/team_study.py` 提供相互独立的虚构资料集，`tests/transfer.py` 的问题只在成稿后发给隔离的 Hermes 实例。作者和校对者均只看通用规则与当次资料，测试预期不会放入生成提示。使用已登录的本机 Codex 需要额度。仅在需要复测时运行以下命令，各次选用新的本地输出文件。
+`tests/team_study.py` 提供相互独立的虚构资料集，`tests/transfer.py` 的问题只在成稿后发给隔离的 Hermes 实例。配置助手使用通用规则和本轮资料，测试预期不会放入生成提示。使用已登录的本机 Codex 需要额度。仅在需要复测时运行以下命令，各次选用新的本地输出文件。
 
 ```powershell
 foreach ($profileName in 'film','simulation','sensors','versions') {

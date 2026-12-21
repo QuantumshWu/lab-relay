@@ -168,14 +168,15 @@ fn open_portal(url:&str)->bool{
     if pilot in ("study","study-claude","study-live"):
         evidence=src/"evidence.rs"
         code=evidence.read_text(encoding="utf8")
-        code=code[:code.index("pub fn pick(")]+'pub fn pick(_: &Value)->Res<Value>{Ok(json!([std::path::Path::new(env!("LABTWIN_STUDY_FOLDER")).join("Research")]))}\n'+code[code.index("#[derive(Debug)]"):]
+        code=code[:code.index("pub fn pick(")]+'pub fn pick(a: &Value)->Res<Value>{Ok(json!([std::path::Path::new(env!("LABTWIN_STUDY_FOLDER")).join(if a["export"]==true{"synthetic-chat.zip"}else{"Research"})]))}\n'+code[code.index("#[derive(Debug)]"):]
         if study_all:
             code=code[:code.index("pub fn pick(")]+'pub fn pick(_: &Value)->Res<Value>{panic!("File picker called in full study")}\n'+code[code.index("#[derive(Debug)]"):]
         evidence.write_text(code.replace(",process::Stdio",""),encoding="utf8")
     # The driver clicks real controls. Only a one-way trace is added to IPC.
     if pilot:
         core=(ROOT/"tests/journey.js").read_text(encoding="utf8").split("  try{\n    if(resumed)")[0]
-        script = "tests/study_all.js" if study_all else "tests/study_live.js" if pilot=="study-live" else "tests/study.js" if pilot in ("study","study-claude") else "tests/chooser.js" if pilot=="chooser" else "tests/quick.js" if pilot in ("quick","live","quick-claude") else "tests/pilot.js"
+        script = "tests/study_live.js" if pilot=="study-live" else "tests/study.js" if pilot in ("study","study-claude") else "tests/chooser.js" if pilot=="chooser" else "tests/quick.js" if pilot in ("quick","live","quick-claude") else "tests/pilot.js"
+        if pilot in ("study","study-claude"):core+="  const includeChats="+("false" if study_all else "true")+";\n"
         if review_size:
             assert pilot=="live" and type(review_size) is int and 0<review_size<=1500
             core+="  const reviewCount="+str(review_size)+";\n"

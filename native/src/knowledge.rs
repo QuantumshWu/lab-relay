@@ -160,6 +160,9 @@ pub fn checkpoint(dir:&Path,value:&Value)->Res<()>{
     let bytes=value.to_string();
     if bytes.len()>20_000_000{return Err("蒸馏记录过大，请缩小资料范围。".into())}
     workspace::replace(dir,&workspace::child(dir,"progress.json")?,bytes.as_bytes())?;
+    // The native client already wrote the final Markdown. The JSON snapshot
+    // is only for reopening the picker and continuing an interrupted session.
+    if value["framework"]==5{return Ok(())}
     if let Some(sources)=value["sources"].as_object(){
         let mut text=String::from("# 证据目录\n\n只记录来源和阅读范围。未读、缺失和跳过的材料不作结论依据。\n\n");
         let mut used=std::collections::BTreeMap::<String,std::collections::BTreeSet<String>>::new();
@@ -234,6 +237,19 @@ pub fn copy_draft(source:&str,target:&str)->Res<()>{
     let state=load(&workspace::child(&src,"Drafts")?)?;
     let dir=workspace::child(&dst,"Drafts")?;
     create(&dir)?;
+    if state["framework"]==5{
+        let from=workspace::child(&src,"Drafts")?;
+        for e in fs::read_dir(&from).map_err(|_|IO)?.flatten(){
+            let name=e.file_name().to_string_lossy().into_owned();
+            let lower=name.to_lowercase();
+            if lower=="twin.md"||lower.starts_with("twin-")&&lower.ends_with(".md"){
+                let file=workspace::child(&from,&name)?;
+                if file.is_file()&&file.metadata().map_err(|_|IO)?.len()<=12_000_000{
+                    workspace::replace(&dir,&workspace::child(&dir,&name)?,&fs::read(file).map_err(|_|IO)?)?;
+                }
+            }
+        }
+    }
     let from=workspace::child(&crate::data()?,&format!("study/{source}/sources.json"))?;
     if from.is_file(){
         let cache=crate::evidence::cache(target)?;
@@ -293,8 +309,10 @@ pub fn handle(op:&str,a:&Value)->Res<Value>{
         }
         if saved["revision"]!=0{saved["paths"]=crate::evidence::saved_paths(a["id"].as_str().unwrap())?["paths"].clone();}
         saved["topics"]=materials::validate(&review_copy(&saved))?;
-        export(&dir,&saved["topics"])?;
-        index(&dir,&saved["topics"],&saved)?;
+        if saved["framework"]!=5{
+            export(&dir,&saved["topics"])?;
+            index(&dir,&saved["topics"],&saved)?;
+        }
         return Ok(saved)
     }
     if op=="knowledgeClear"{

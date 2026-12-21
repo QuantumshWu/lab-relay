@@ -66,5 +66,5 @@ def correction():
                 data=json.loads((work/"progress.json").read_text(encoding="utf8"))
                 print("Finished:",data.get("finished"),"stats:",data.get("stats"),flush=True)
                 assert data.get("finished") and data["stats"]["questions"]<=10 and "UNRELATED_TOPIC_NOT_FOR_IMPORT" not in str(data)
-                assert data["stats"]["read"]>=(6 if many else 3)
+                assert data["stats"]["chapters"]>0
 if __name__=='__main__':main()

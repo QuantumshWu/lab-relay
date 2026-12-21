@@ -1086,17 +1086,3 @@ mod tests {
         assert!(handle("status",&json!({"id":"../other"})).is_err());
     }
 }
-
-pub fn read_document(ext:&str,file:std::fs::File)->Res<String>{
-    if !matches!(ext,"pdf"|"docx"|"pptx"|"xlsx"|"ipynb"){return Err("不支持这种文档。".into())}
-    let exe=executable().ok_or(NOT_INSTALLED)?;
-    if !image_state(&exe,image::TAG)?{return Err("解析此文档需要本版公共镜像，请先准备镜像。".into())}
-    let code=crate::assets::GUIDES.iter().find(|(n,_)|*n=="reader.py").ok_or("缺少文档解析器。")?;
-    let out=captured(cli(&exe).args(["run","--rm","--pull","never","-i","--network","none","--read-only","--user","hermes",
-         "--cap-drop","ALL","--security-opt","no-new-privileges","--memory","1g","--cpus","1","--pids-limit","48",
-         "--tmpfs","/tmp:rw,noexec,nosuid,size=32m","--entrypoint","/opt/hermes/.venv/bin/python",image::TAG,
-         "-I","-B","-c",std::str::from_utf8(code.1).map_err(|_|"无法加载解析器。")?,ext]),120,Stdio::from(file),8_000_000)?;
-    if out.success()&&!out.truncated&&!out.out.trim().is_empty(){Ok(out.out)}
-    else if out.code==Some(5){Err("此 PDF 没有可提取的文字。请提供可检索 PDF 或 OCR 文本，未把空页记为已读。".into())}
-    else{Err("文档解析失败。请核对格式、加密、文件大小或提供可检索版本。".into())}
-}

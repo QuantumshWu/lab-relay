@@ -82,50 +82,6 @@ pub(crate) fn plan_tools()->&'static Vec<Value>{
         t
     }).collect())
 }
-pub(crate) fn catalogue(study:bool)->&'static Vec<Value>{
-    if !study{return tools()}
-    static STUDY:OnceLock<Vec<Value>>=OnceLock::new();
-    STUDY.get_or_init(||{
-        let text=|n:u32|json!({"type":"string","minLength":1,"maxLength":n});
-        let ids=|n:u32|json!({"type":"array","minItems":1,"maxItems":n,"items":text(60)});
-        let tool=|name:&str,desc:&str,props:Value,required:&[&str]|json!({"name":name,"description":desc,
-            "inputSchema":{"type":"object","properties":props,"required":required,"additionalProperties":false}});
-        let mut out=tools().iter().filter(|t|matches!(t["name"].as_str(),Some(
-            "show_message"|"show_progress"|"show_report"|"complete_task"))).cloned().collect::<Vec<_>>();
-        out.extend([
-            tool("study_catalog","分页查证据目录、关联文件和断点。摘要只作索引。offset 从 0 开始。",json!({
-                "offset":{"type":"integer","minimum":0,"maximum":10000},"filter":text(140)}),&[]),
-            tool("study_search","在已授权并打开的正文中搜索关键词，返回来源 ID 和上下文位置。",json!({
-                "query":text(200),"source":text(60)}),&["query"]),
-            tool("study_pending","整理阶段独立校对。查看未归类的重要材料、可核对线索和专题 key。归类后从 0 重取。",json!({
-                "offset":{"type":"integer","minimum":0,"maximum":99999}}),&[]),
-            tool("study_account","给已读但未直接引用的同类来源说明去向。merged 和 superseded 必传已有专题 key 到 topic，缺少的重要方法应先用 study_write 补全。",json!({
-                "groups":{"type":"array","minItems":1,"maxItems":20,"items":{"type":"object","properties":{
-                    "sources":ids(24),"use":{"type":"string","enum":["merged","superseded","duplicate","tool","private","outside","gap"]},
-                    "topic":text(80),"why":text(440)},"required":["sources","use","why"],"additionalProperties":false}}}),&["groups"]),
-            tool("study_topic","使用 study_pending 返回的专题 key 回读正文、引用与已核对状态。required_sources 列出待分开核对的各个来源。",json!({"key":text(80)}),&["key"]),
-            tool("study_check","按 required_sources 中的每项分别核对，若为空则任选代表性正文来源一项。用 study_topic 看完整专题、study_read 重读原文。问答呈现给本人核对。queries 是常见问法，answer 是正文能支持的具体判断，boundary 是不适用的情况。source 填正文实际引用的一个来源，anchor 原样复制该来源中能支撑结论的连续原文 5 到 140 字，仅作本机定位。若 study_topic 的 version_labels 非空，必须填 version_scope，包括当前来源的 required_versions，分清每个版本号对应的对象。",json!({
-                "key":text(80),"queries":{"type":"array","minItems":1,"maxItems":4,"items":text(110)},"answer":text(660),
-                "boundary":text(380),"version_scope":text(460),"source":text(60),"anchor":text(140)}),&["key","queries","answer","boundary","source","anchor"]),
-            tool("study_coverage","按匿名项目分组核对已读数量、专题引用和遗漏示例。可用分组 ID 筛选 study_catalog。",json!({}),&[]),
-            tool("study_next","继续读下一批本机记忆与技能，无需文件或编号。自动从断点续读，remaining 为 0 表示本机范围已读完。",json!({}),&[]),
-            tool("study_read","按编号读取获准原文，每次约 12000 字，可读多个短条目。长文使用 next 续读。",json!({
-                "sources":ids(16),"offset":{"type":"integer","minimum":0,"maximum":8000000}}),&["sources"]),
-            tool("study_propose","仅用户已选项目目录时，才可建议查阅目录中的候选 ID。全量蒸馏无需文件，不调用本工具。",json!({
-                "reason":text(900),"files":{"type":"array","minItems":1,"maxItems":12,"items":text(160)}}),&["reason","files"]),
-            tool("ask_user","向本人提一个具体的问题。给出2–5个有依据的选项，另可自行填写或跳过。累计上限10次。",json!({
-                "question":text(720),"options":{"type":"array","minItems":2,"maxItems":5,"items":text(200)}}),&["question","options"]),
-            tool("study_write","保存或替换一个专题的完整章节。sources 填已阅读的来源 ID 或已回答的问题编号。OVERVIEW 及 SOUL 为全局章节。",json!({
-                "domain":text(64),"topic":text(70),"section":{"type":"string","enum":["OVERVIEW","SOUL","CONVENTIONS","MEMORY","SKILL","THEORY","CASES","TROUBLESHOOTING","REFERENCES"]},
-                "body":text(60000),"sources":ids(80)}),&["domain","topic","section","body","sources"]),
-            tool("study_drafts","回读草稿、历史答复和进度。传 key 可取完整章节。",json!({"key":text(64)}),&[]),
-            tool("study_skip","明确记录范围外、重复或不能使用的材料及理由。不可冒充已读。",json!({
-                "sources":ids(100),"reason":text(500)}),&["sources","reason"])
-        ]);
-        out
-    })
-}
-
 // Validate the same restricted schema that we advertise at both trust boundaries.
 fn conforms(spec:&Value,v:&Value)->bool {
     let range=|n:u64,lo:&str,hi:&str|spec[lo].as_u64().unwrap_or(0)<=n && n<=spec[hi].as_u64().unwrap_or(u64::MAX);
@@ -152,7 +108,7 @@ fn sensitive(s:&str)->bool {
 }
 
 pub(crate) fn valid(name:&str,args:&Value)->bool {
-    let Some(tool)=tools().iter().chain(catalogue(true)).find(|t|t["name"]==name) else {return false};
+    let Some(tool)=tools().iter().find(|t|t["name"]==name) else {return false};
     if !conforms(&tool["inputSchema"],args) || sensitive(&args.to_string()) {return false}
     match name {
         "instance_dialog"=>match args["action"].as_str() {
@@ -435,7 +391,7 @@ fn dispatch(req:Value,session:&Session,out:&Output,pending:&Requests)->io::Resul
         // Let clients negotiate the compatible initialize/initialized handshake.
         "server/discover"=>return send(out,error(id,-32601,"Method not found")),
         "ping"=>json!({}),
-        "tools/list"=>json!({"tools":if std::env::args().any(|s|s=="--plan-tools"){plan_tools()}else{catalogue(std::env::args().any(|s|s=="--study-tools"))}}),
+        "tools/list"=>json!({"tools":if std::env::args().any(|s|s=="--plan-tools"){plan_tools()}else{tools()}}),
         "tools/call"=>{
             let name=params["name"].as_str().unwrap_or("");
             let args=&params["arguments"];

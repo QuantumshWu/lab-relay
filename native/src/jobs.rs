@@ -173,9 +173,6 @@ impl Job{
                 }
                 s.has_answer=true;json!({"answer":val})
             }
-            "studyFiles" if self.cfg["task"]=="distill"=>{
-                json!({"selected":a["selected"],"paths":a["paths"]})
-            }
             "binding"=>{
                 match a["mode"].as_str(){
                     Some("qr")=>json!({"mode":"qr"}),
@@ -230,7 +227,7 @@ impl Job{
         let mut s=self.lock();
         if s.running{
             s.cancel=true;s.ui["status"]=json!("stopping");s.ui["pending"]=Value::Null;
-            s.push("stop",if self.cfg["task"]=="distill"{"正在保存草稿、阅读进度和访谈。"}else{"已停止接收新指令。正在结束助手，已启动的本机操作需要核对最终状态。"});
+            s.push("stop",if self.cfg["task"]=="distill"{"正在保存已有草稿和访谈。"}else{"已停止接收新指令。正在结束助手，已启动的本机操作需要核对最终状态。"});
             s.persist();self.wake.notify_all();
         }
         Ok(s.ui.clone())
@@ -272,10 +269,8 @@ impl Job{
             }
         }
         if self.cfg["task"]=="distill"{
-            if !bridge::catalogue(true).iter().any(|t|t["name"]==op){return Err("蒸馏任务只允许访问本轮证据与写入草稿。".into())}
-            if op.starts_with("study_")||matches!(op,"ask_user"|"complete_task"){
-                drop(s);return study::dispatch(self,op,&a)
-            }
+            if op!="ask_user"{return Err("蒸馏不使用部署工具。".into())}
+            drop(s);return study::interview(self,&a)
         }
         if op!="show_qrcode" && workspace::looks_private(&a.to_string()){
             return Err("内容可能含敏感凭据，请脱敏后再试。".into())
@@ -756,7 +751,7 @@ pub fn whole_library_draft(id:&str,kind:&str,guide:&str)->Res<bool>{
         "settings":{"effort":"medium"},"instructions":guide}))?;
     cfg["unattended"]=json!(true);
     let mut draft=crate::knowledge::handle("knowledgeOpen",&json!({"id":id}))?;
-    if draft["unstructured"]==true{
+    if draft["unstructured"]==true||draft["revision"]!=0&&draft["framework"]!=5{
         draft=crate::knowledge::handle("knowledgeClear",&json!({"id":id,"revision":draft["revision"]}))?;
     }
     cfg["revision"]=draft["revision"].clone();

@@ -5,15 +5,15 @@ import {Preferences,Review,type Saved} from "./personal.js"
 import {manageLocal} from "./manage.js"
 import {deploymentAudience,type Access} from "./audience.js"
 import {action,area,ask,clearNotice,diff,el,fail,info,input,link,note,row,show,space,status,words,wrap} from "./view.js"
-import {ComboBox,Dialog,Segmented,command,form,checkBox,row as setting,titleRow} from "./zlc/fluent/index.js"
+import {ComboBox,Dialog,Segmented,command,form,row as setting,titleRow} from "./zlc/fluent/index.js"
 import {privateTest,recordPrivateReceipt} from "./operations.js"
 import qr from "qrcode-generator"
 import {joinPanel,applicationPanel,type Invitation} from "./feishu.js"
 
 type Agent={kind:string;available:boolean;version:string;path:string;detail:string}
-type Question={organization?:Invitation;organizationName?:string;access?:Access;interview?:boolean;number?:number;limit?:number;files?:{id:string;name:string;size?:number}[];preview?:string;nonce:number;type:string;question:string;options?:string[];action?:string;notes?:string;old?:string;title?:string;body?:string;url?:string;users?:string[];feishuName?:string}
+type Question={organization?:Invitation;organizationName?:string;access?:Access;interview?:boolean;number?:number;limit?:number;preview?:string;nonce:number;type:string;question:string;options?:string[];action?:string;notes?:string;old?:string;title?:string;body?:string;url?:string;users?:string[];feishuName?:string}
 type ScopeCheck={total:number;granted?:number;state:string;message:string;missing?:string[];pending?:string[]}
-type Snapshot={profileDraft?:Partial<Draft>;materialsApplied?:boolean;creating?:boolean;created?:boolean;study?:{review?:{checked:number;topics:number;unassigned:number};read:number;partial:number;excluded?:number;total:number;chapters:number;questions:number};scopeCheck?:ScopeCheck;quick?:boolean;draft?:string;mode?:string;environment?:HostState;lastText?:string;run:string;rev:number;kind:string;task:string;id:string;active:boolean;status:string;
+type Snapshot={profileDraft?:Partial<Draft>;materialsApplied?:boolean;creating?:boolean;created?:boolean;study?:{cited:number;total:number;chapters:number;questions:number};scopeCheck?:ScopeCheck;quick?:boolean;draft?:string;mode?:string;environment?:HostState;lastText?:string;run:string;rev:number;kind:string;task:string;id:string;active:boolean;status:string;
  steps:{title:string;state:string;detail?:string}[];events:{seq?:number;time:number;text:string;kind:string}[];
  started:number;updated:number;notice:string;report:string;warning?:string;pending?:Question;percent?:number;currentAction?:string}
 
@@ -357,7 +357,7 @@ export class AgentPanel{
       const study=review.task
       await this.work(async()=>{
         this.studyTarget=p?.id??this.draft.id
-        const job=await api<Snapshot>("agentStart",{...this.operator.value(),...study,id:this.studyTarget,studyId:p?.id??this.draft.studyId,task:"distill",new:!p})
+        const job=await api<Snapshot>("agentStart",{...this.operator.value(),...study,focus:[p?.domain||this.draft.domain,p?.scope||this.draft.scope,this.reply.value.split("\n").find(l=>/^研究方向[：:]/.test(l))].filter(Boolean).join(" · "),id:this.studyTarget,studyId:p?.id??this.draft.studyId,task:"distill",new:!p})
         if(!p){
           const prior=this.draft.id
           this.draft.id=job.id;this.draft.studyId=job.id;this.storeDraft(this.draft)
@@ -365,7 +365,7 @@ export class AgentPanel{
             this.selections.set(job.id,this.selections.get(prior)!);this.selections.delete(prior)
           }
         }
-        this.message("你",(study.scope==="all"?"蒸馏全部本机记忆和技能":(study.revision?"继续蒸馏":"开始蒸馏")+" · "+(study.query||"自选范围"))+(study.instructions?"\n"+study.instructions:""))
+        this.message("你","蒸馏个人研究经验"+(study.query?" · "+study.query:"")+(study.chats?" · 含本机对话":"")+(study.exports.length?" · 含选定的对话导出":"")+(study.instructions?"\n"+study.instructions:""))
         this.beforeStudy=this.reply.value;this.reply.value="";this.reply.rows=2;this.lastEvent=0
         this.apply(job)
       })
@@ -556,30 +556,6 @@ export class AgentPanel{
       void editor.refresh()
       return
     }
-    if(q.type==="studyFiles"){
-      const chosen=new Set<string>(),paths=new Set<string>()
-      const files=wrap("vbox")
-      const extra=note("")
-      const allow=action("仅允许学习",()=>this.send(q,{selected:[...chosen],paths:[...paths]}),"primary")
-      const validate=()=>{allow.disabled=!chosen.size&&!paths.size}
-      validate()
-      for(const f of q.files??[]){
-        if(f.id){
-          files.append(checkBox(f.name+(f.size?" · "+Math.ceil(f.size/1024)+" KB":""),checked=>{
-            if(checked)chosen.add(f.id);else chosen.delete(f.id)
-            validate()
-          }))
-        }else files.append(note(f.name+" · 笔记提到，尚未定位"))
-      }
-      this.content.append(files,row(action("选择其他原件",async()=>{
-        const list=await api<string[]>("studyPick",{folder:false})
-        for(const v of list)paths.add(v)
-        validate()
-        extra.textContent=[...paths].map(x=>x.split(/[\\/]/).at(-1)).join("、")
-      }),extra),note("允许学习的文件会先在本机提取文字，再交给本次助手。原文件不会自动发布。"))
-      foot(action("不补文件，继续蒸馏",()=>this.send(q,{selected:[],paths:[]})),allow)
-      return
-    }
     if(q.type==="binding"){
       const remember=()=>{
         this.screen("复用已有应用")
@@ -678,7 +654,7 @@ export class AgentPanel{
       }
       if(!active){
         this.message("LabTwin",j.status==="cancelled"?"已暂停，已保存的章节和访谈可以继续使用。":j.notice||"本轮蒸馏已结束。")
-        if(j.report&&j.report!==j.notice)this.message(assistant,j.report)
+        if(j.report&&j.report!==j.notice&&j.report!==j.lastText)this.message(assistant,j.report)
         this.reply.value=this.beforeStudy;this.beforeStudy=""
         this.content.append(row(action(j.status==="completed"?"查看并选择成果":"继续整理",()=>this.selectMemory()),action("打开成果",()=>api("knowledgeFolder",{id:j.id}))))
         this.idle()
@@ -688,8 +664,7 @@ export class AgentPanel{
       if(j.draft)this.live.append(note(assistant),words(j.draft))
       if(j.study){
         const s=j.study
-        if(s.review)this.live.append(note("已核对 "+s.review.checked+"/"+s.review.topics+" 个专题 · 还有 "+s.review.unassigned+" 份资料待归类"))
-        else this.live.append(note("已读 "+s.read+"/"+s.total+" 份"+(s.partial?" · 部分阅读 "+s.partial+" 份":"")+(s.excluded?" · 已略过 "+s.excluded+" 份":"")+" · 已存 "+s.chapters+" 章"+(j.pending?"":" · 访谈 "+s.questions+"/10")))
+        this.live.append(note("候选 "+s.total+" 份 · 已保存 "+s.chapters+" 章"+(s.cited?" · 引用 "+s.cited+" 份":"")+(s.questions?" · 访谈 "+s.questions+"/10":"")))
       }
     }
     if(!active){

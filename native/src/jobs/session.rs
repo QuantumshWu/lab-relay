@@ -48,7 +48,8 @@ fn label(s:&str,n:usize)->String{crate::output::clean(s).chars().take(n).collect
 
 fn text_input(text:&str)->Value{json!([{"type":"text","text":text,"text_elements":[]}])}
 fn dynamics(study:bool,planning:bool)->Vec<Value>{
-    let tools=if planning{bridge::plan_tools()}else{bridge::catalogue(study)};
+    if study{return vec![]}
+    let tools=if planning{bridge::plan_tools()}else{bridge::tools()};
     tools.iter().map(|t|json!({"type":"function","name":format!("labrelay_{}",field(t,"name")),
         "description":t["description"],"inputSchema":t["inputSchema"],"deferLoading":false})).collect()
 }
@@ -60,7 +61,7 @@ fn initial_request()->Value{
 fn thread_request(cwd:&std::path::Path,p:&Value)->Value{
     let mut req=json!({"id":2,"method":"thread/start","params":{"cwd":cwd,"ephemeral":true ,"dynamicTools":dynamics(p["study"]==true,p["planning"]==true)}});
     crate::preferences::codex(&mut req["params"],p);
-    if p["study"]==true||p["planning"]==true{
+    if p["planning"]==true{
         req["params"]["approvalPolicy"]=json!("never");
         req["params"]["sandbox"]=json!("read-only");
         req["params"]["config"]["project_doc_max_bytes"]=json!(0);
@@ -86,7 +87,7 @@ fn gui_result(job:&Session,params:&Value)->Value {
 }
 
 fn approval(job:&Session,question:&str,preview:&str)->bool{
-    if job.cfg["task"]=="distill"{return false}
+    if job.cfg["unattended"]==true{return false}
     // Approval is never inferred from a chat answer. Show the exact request
     // locally (not in the transcript) or refuse if it cannot be safely shown.
     if preview.trim().is_empty()||preview.len()>96*1024||workspace::looks_private(preview) {
@@ -257,6 +258,13 @@ impl Progress{
     fn text(&mut self,job:&Job,text:&str){
         self.draft.clear();
         if text.trim().is_empty(){return}
+        if job.cfg["task"]=="distill"{
+            super::study::answer(job,text);
+            if text.lines().any(|s|s.starts_with("# ")&&s.contains(['|','｜']))&&text.contains("## "){
+                self.last="已收到项目草稿，正在整理可供选择的章节。".to_owned();
+                self.seen_text=true;job.message(&self.last);return
+            }
+        }
         self.last=label(text,6000);self.seen_text=true;job.message(&self.last)
     }
     fn codex_item(&mut self,job:&Job,item:&Value,end:bool){
@@ -331,6 +339,10 @@ fn next_turn(job:&Session,progress:&mut Progress)->Res<Option<String>>{
         progress.last.clear();progress.seen_text=false;progress.draft.clear();
         return Ok(Some(text))
     }
+    if job.cfg["task"]=="distill"&&(!summary.ends_with(['?','？'])||job.cfg["unattended"]==true){
+        s.ui["summary"]=json!(summary);
+        return Ok(None)
+    }
     if !progress.seen_text{
         return Err("助手没有返回可读的结果，请查看活动记录后重试。".into())
     }
@@ -385,6 +397,7 @@ fn protocol(job:&Session,child:&mut Child,work:&std::path::Path,initial:&str)->R
     let mut next_id=10u64;
     let mut steer=std::collections::HashMap::new();
     let mut ended_waiting_for_steer:Option<Instant>=None;
+    let mut last_study=Instant::now();
     let mut stage=0u32;
     let mut initialized=false;
     let mut active=false;
@@ -397,6 +410,9 @@ fn protocol(job:&Session,child:&mut Child,work:&std::path::Path,initial:&str)->R
     else{io.send(&claude_input(initial))?;active=true}
     current_stage(job,if codex{"已启动本机 Codex，正在读取当前配置。"}else{"已启动本机 Claude Code，等待会话就绪。"});
     loop{
+        if job.cfg["task"]=="distill"&&last_study.elapsed()>Duration::from_secs(2){
+            super::study::tick(job);last_study=Instant::now();
+        }
         let (cancel,completed,waiting)={let s=job.lock();(s.cancel,s.completed.is_some(),!s.ui["pending"].is_null()||s.acting)};
         if cancel{
             if codex&&!turn_id.is_empty(){let _=io.send(&json!({"id":999999,"method":"turn/interrupt","params":{"threadId":thread_id,"turnId":turn_id}}));}
@@ -537,7 +553,10 @@ fn protocol(job:&Session,child:&mut Child,work:&std::path::Path,initial:&str)->R
                     let hint=format!("Codex · {} · 本机权限 {access} · 审批 {approval}",label(&field(response,"model"),90));
                     job.lock().ui["mode"]=json!(hint);
                     job.log("cli",&hint);
-                    io.send(&json!({"id":3,"method":"turn/start","params":{"threadId":thread_id,"input":text_input(initial)}}))?;
+                    let prompt=if job.cfg["task"]=="distill"&&matches!(mode.as_str(),"readOnly"|"read-only"){
+                        format!("{initial}\n本轮客户端只读。请直接用本机工具查阅清单中的原件，在最终答复中完整输出上述 Markdown。窗口负责保存，不要尝试写入或申请提权。")
+                    }else{initial.to_owned()};
+                    io.send(&json!({"id":3,"method":"turn/start","params":{"threadId":thread_id,"input":text_input(&prompt)}}))?;
                 }
                 _ if id==3||pending_turn==Some(id)=>{
                     turn_id=field(&response["turn"],"id");pending_turn=None;active=true
@@ -549,7 +568,7 @@ fn protocol(job:&Session,child:&mut Child,work:&std::path::Path,initial:&str)->R
 }
 
 pub(super) fn run(job:&Session,work:&std::path::Path,initial:&str)->Res<()>{
-    let ui=if job.cfg["kind"]=="claude"{
+    let ui=if job.cfg["kind"]=="claude"&&job.cfg["task"]!="distill"{
         let j=job.clone();
         Some(bridge::listen(move|op,v|j.dispatch(op,v))?)
     }else{None};

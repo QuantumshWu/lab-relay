@@ -39,7 +39,6 @@ span.sep{width:var(--edge);background:var(--divider);height:var(--font-line);mar
 .stepnum{color:var(--ink-accent);background:var(--accent-tint);display:inline-flex;align-items:center;justify-content:center;border-radius:var(--radius);min-width:var(--control);height:var(--control);font-variant-numeric:tabular-nums}
 .dialog .copy{max-width:36em}
 .btnwide{min-width:5.6em}
-.mode .segment{flex:1}
 .active-row{background:var(--accent-tint);padding:var(--row-gap);border-radius:var(--radius)}
 @media(max-width:850px){.columns,.columns.even{grid-template-columns:minmax(0,1fr)}}
 @media(max-height:600px){#app{padding:var(--window-pad-half)}}
@@ -48,7 +47,6 @@ span.sep{width:var(--edge);background:var(--divider);height:var(--font-line);mar
 #app .course-strip {flex-shrink:0}
 .dialog .dialog-content>.note-long{max-width:34em}
 .dialog .dialog-content>.ruled{margin:var(--card-pad) 0;max-width:39em}
-button:focus-visible,.tab:focus-visible{outline:var(--edge) solid var(--accent-strong);outline-offset:calc(-1 * var(--edge))}
 .manual{display:flex;flex-direction:column;gap:var(--card-pad);max-width:70em}
 .manual h3{font-size:1em;font-weight:var(--heading-weight);color:var(--ink-accent);margin:var(--card-pad) 0 0}
 .manual .action-row{border-bottom:var(--edge) solid var(--divider);padding-bottom:var(--row-gap)}
@@ -174,7 +172,7 @@ h1.step-title{margin:0;font-size:inherit}
 .import-dialog .review-list .topics{max-height:35vh;min-height:0;overflow:auto}
 .import-dialog .review-list .topics:empty{display:none}
 .import-dialog .review-list .topics .list-row{display:flex;flex-direction:column;gap:var(--row-gap)}
-.conversation .controls button{white-space:normal;height:auto;min-height:var(--control);max-width:100%;overflow-wrap:anywhere}
+.conversation .controls>button{white-space:normal;height:auto;min-height:var(--control);max-width:100%;overflow-wrap:anywhere}
 .dialog-content.detail-dialog .copy{max-width:100%}
 .dialog-content.detail-dialog .vbox{flex:none;gap:.15em}
 
