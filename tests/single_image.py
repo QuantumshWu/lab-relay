@@ -1,7 +1,7 @@
 """Exercise an EXE copied to an empty directory, including real offline XeLaTeX.
 
 Does not change any robot or delete existing data. On a clean Docker host this
-downloads the pinned public runtime. Pass --cold to require an empty r7 cache.
+downloads the pinned public runtime. Pass --cold to require an empty r9 cache.
 """
 from pathlib import Path
 import argparse

@@ -1,0 +1,108 @@
+//! Fresh Docker boundary per shell job. Only this host module selects the
+//! image, UID, mounts, network and command. User programs travel on stdin.
+use super::{cli,executable,captured,hidden,inspect_runtime,image,workspace,Target,Res,NOT_INSTALLED,FOREIGN};
+use serde_json::{Value,json};
+use std::{io::Write,process::Stdio,thread};
+
+fn key(input:&Value)->Option<&str>{
+    input.as_str().filter(|s|s.len()==64 && s.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)))
+}
+fn owner(input:&Value,pinned:Option<&str>)->bool{
+    input["private"]==true && key(&input["actor"]).is_some_and(|s|Some(s)==pinned)
+}
+fn member(input:&Value)->Res<u64>{
+    input["uid"].as_u64().filter(|v|(20000..=59999).contains(v))
+        .ok_or_else(||"无效的工作目录身份。".into())
+}
+fn volume(project:&str,role:&str,sub:&str,dest:&str,read_only:bool)->String{
+    let flag=if read_only{",readonly"}else{""};
+    format!("type=volume,source={project}_{role},destination={dest},volume-subpath={sub},volume-nocopy{flag}")
+}
+
+pub(crate) fn run_job(id:&str,req:&Value)->Res<Value>{
+    let scope=key(&req["scope"]).ok_or("工作目录编号无效。")?;
+    let uid=member(req)?;
+    let seconds=req["timeout"].as_u64().filter(|n|(1..=3600).contains(n)).ok_or("超时参数错误。")?;
+    let program=req["command"].as_str().filter(|s|!s.trim().is_empty()&&s.len()<=262144&&!s.contains('\0'))
+        .ok_or("请输入不超过 256 KB 的命令。")?;
+    workspace::verify_runtime(id)?;
+    let target=Target{root:workspace::path_for(id)?,exe:executable().ok_or(NOT_INSTALLED)?,project:format!("labrelay-{id}")};
+    let _lease=super::job_lease(&target.root,false)?;
+    let pin=workspace::owner_key(&target.root)?;
+    let privileged=owner(req,pin.as_deref());
+    let image_id=inspect_runtime(&target.exe,image::TAG)?.ok_or("统一镜像不存在。")?;
+    let project=target.containers()?;
+    let work=project.work.filter(|c|c.state=="running").ok_or("工作目录服务尚未就绪。")?;
+    let gateway=project.gateway.filter(|c|c.state=="running").ok_or("网关尚未就绪。")?;
+    let fmt=r#"[{{json .Image}},{{json .HostConfig.NetworkMode}},{{json .Mounts}}]"#;
+    let check=hidden(cli(&target.exe).args(["container","inspect","--format",fmt,&work.id,&gateway.id]),20)?;
+    if !check.success()||check.truncated{return Err(FOREIGN.into())}
+    let mut offline=false;
+    let mut lines=check.out.lines();
+    for work_service in [true,false]{
+        let details:Value=serde_json::from_str(lines.next().ok_or(FOREIGN)?).map_err(|_|FOREIGN)?;
+        let cfg=image::channel()?;
+        if details[0]!=cfg.digest&&details[0]!=cfg.config{return Err(FOREIGN.into())}
+        offline|=details[1]=="none";
+        for (role,dest) in [("workspace","/workspace"),("work-link","/run/lab-work")]{
+            if !work_service&&role=="workspace"{continue}
+            if !details[2].as_array().is_some_and(|mounts|mounts.iter().any(|m|
+                m["Destination"]==dest&&m["Type"]=="volume"&&m["Name"]==format!("{}_{role}",target.project))){
+                return Err(FOREIGN.into())
+            }
+        }
+    }
+    let refs=workspace::child(&target.root,"resources")?;
+    let source=refs.to_str().filter(|s|!s.contains(['"','\r','\n'])).ok_or(FOREIGN)?;
+    if !refs.is_dir(){return Err(FOREIGN.into())}
+    // --mount uses CSV fields. Quote the whole source field to prevent a
+    // comma in a local folder name from being interpreted as another option.
+    let bind=format!(r#"type=bind,"source={source}",destination=/references,readonly"#);
+    let project=&target.project;
+    let mut cmd=cli(&target.exe);
+    cmd.args(["run","--rm","-i","--init","--pull","never","--user","0:0",
+        "--network",if offline{"none"}else{"bridge"},"--security-opt=no-new-privileges",
+        "--cap-drop=NET_RAW","--memory=2g","--cpus=2","--pids-limit=256",
+        "--tmpfs","/opt/data:rw,nosuid,nodev,size=16m","--workdir","/workspace",
+        "--label",&format!("io.labtwin.job={project}"),
+        "--env",&format!("LABTWIN_JOB_UID={}",if privileged{0}else{uid}),
+        "--mount",&volume(project,"workspace",&format!(".labtwin-spaces/{scope}/work"),"/workspace",false),
+        "--mount",&volume(project,"workspace",".labtwin-system/state","/.labtwin",!privileged),
+        "--mount",&volume(project,"work-link",".labtwin-python","/.labtwin-python",!privileged),
+        "--mount",&bind]);
+    if privileged{
+        cmd.args(["--env",&format!("LABTWIN_OWNER_KEY={}",pin.as_deref().ok_or(FOREIGN)?),
+          "--mount",&volume(project,"workspace",".labtwin-system/home","/root",false),
+          "--mount",&volume(project,"work-link",".labtwin-hermes","/.labtwin-source",false)]);
+    }
+    cmd.args(["--entrypoint","/usr/bin/timeout",&image_id,"-k","5",&(seconds+180).to_string(),
+              "/usr/bin/python3","-IBS","/opt/labrelay/root/runner.py"]);
+    let data=json!({"timeout":seconds,"command":program}).to_string();
+    let (r,mut w)=std::io::pipe().map_err(|_|"无法准备任务输入。")?;
+    thread::spawn(move||{let _=w.write_all(data.as_bytes());});
+    let result=captured(&mut cmd,seconds+210,Stdio::from(r),900_000)?;
+    if !result.success()||result.truncated{
+        return Err("独立容器未正常结束。请确认 Docker 支持子目录挂载并检查工作卷空间，勿重复提交有副作用的任务。".into())
+    }
+    let mut response:Value=serde_json::from_str(result.out.trim()).map_err(|_|"计算容器未返回有效结果。")?;
+    if !response.is_object(){return Err("执行结果格式错误。".into())}
+    response["owner"]=json!(privileged);
+    Ok(response)
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test] fn role_is_pinned_and_not_job_selected(){
+        let id="a".repeat(64);
+        let mut request=json!({"uid":20007,"actor":id,"private":true,"root":true,"admin":true});
+        assert_eq!(member(&request).unwrap(),20007);
+        assert!(owner(&request,Some(&id)));
+        assert!(!owner(&request,None));
+        assert!(!owner(&request,Some(&"b".repeat(64))));
+        request["private"]=json!(false);
+        assert!(!owner(&request,Some(&id)));
+        request["uid"]=json!(0);assert!(member(&request).is_err());
+        for bad in ["../path","z",",dst=/etc","/var/run/docker.sock"]{assert!(key(&json!(bad)).is_none())}
+    }
+}

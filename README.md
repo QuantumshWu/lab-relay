@@ -1,4 +1,4 @@
-# LabTwin 1.3.1
+# LabTwin 1.4.0
 
 **[下载 LabTwin.exe · Windows x64](https://github.com/QuantumshWu/lab-relay/releases/latest/download/LabTwin.exe)**　[快速入门](docs/start.md) · [版本与校验值](VERIFICATION.md)
 
@@ -19,7 +19,11 @@ GitHub 公开版不含机构邀请。拿到实验室内部版的同学可以在�
 
 ## 在飞书中运行命令
 
-直接发送 `!run python -c "print(37*271)"`，或让机器人用自然语言完成计算。前者不经过模型，后者由 Hermes 调用已选的本机客户端生成判断或工具请求。Linux 命令在本机器人独立的工作容器中运行，每个用户和会话使用独立的工作目录、Linux 身份与 Python 环境。可用 !bg 提交后台命令。详见[多人使用和科研报告](docs/research.md)。宿主机、Docker 控制端和飞书网关不作为命令执行目标。
+只有机器人所有者私聊时，Agent 才以容器内 root 运行。普通成员和所有群聊使用普通用户身份，可调用已安装的计算工具、编辑自己的工作文件。Windows 端配置助手的「本机权限」单独生效。
+
+所有者可以说「安装需要的系统包和 Python 包，再跑一次」，或要求修改并测试 Hermes 的 Python 源码。系统修改随任务结束保存。通过测试后可在私聊发送 `!hermes apply`，再用 `!hermes reload` 重新加载，使用 `!hermes status` 核对。冲突、重载和回退见[运行说明](docs/runtime.md)。
+
+直接发送 `!run python -c "print(37*271)"`，或让机器人用自然语言完成计算。前者不经过模型，后者由 Hermes 调用已选的本机客户端生成判断或工具请求。每次执行在独立的 Linux 容器中进行，按使用者和会话挂入相应工作目录。可用 !bg 提交后台命令。详见[多人使用和科研报告](docs/research.md)。宿主机、Docker 控制端和飞书网关不作为命令执行目标。
 
 ## 使用条件
 

@@ -20,6 +20,10 @@
 
 用 `python -B tests/single_image.py dist/public/LabTwin.exe` 验证独立目录中的 EXE、固定镜像摘要、重复使用和中文排版。干净的 Docker 环境可加 `--cold`，该选项检查没有预装本版镜像或离线包。工具不会删除已有镜像。运行后应能得到一页短文和七页报告，且 Docker 镜像列表保持不变。`python -B tests/quick.py qr` 会在隔离的扫码测试中关闭主窗口，调用 Hermes 的 `lab_report` 工具，检查 PDF 和源码包。
 
+## 所有者与公共镜像升级
+
+`python -B tests/quick.py qr` 在隔离桌面验证飞书接入、所有者私聊写入和重载真实 Hermes 模块、普通成员与群聊拒绝、源码回退。身份和飞书收发使用合成数据。用 `python -B tests/root_upgrade.py <镜像标签> --apt` 创建一次性测试卷，安装 Debian hello 和本地测试 wheel，再切换到上游内容不同的测试镜像，核对程序、包记录、模块载入、冲突及工作文件。用 `python -B tests/registry_upgrade.py <旧镜像摘要引用> <新镜像摘要引用>` 验证两份公开镜像之间的实际升级。用 `python -B tests/legacy_upgrade.py <旧版引用> <新版引用>` 核对旧版会话的私有包、命令及新增共享依赖。这些测试不使用真实机器人或个人配置。
+
 ## 维护者本地回归
 
 在 Windows x64 使用 Node.js、PowerShell 7、Rust 工具链及 WebView2。Python 需 PyYAML、python-dotenv、Pillow、PyMuPDF、Playwright 和 Chromium。窗口测试使用单独的桌面与临时目录。完整旅程测试复用相邻 Zou_lab_control_v3 的编译工具，或通过 ZLC_V3_TOOLS 指定等价目录。

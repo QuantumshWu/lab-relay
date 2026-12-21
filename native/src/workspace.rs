@@ -553,6 +553,37 @@ fn parse_settings(raw:&str) -> Res<(bool, Vec<String>)> {
     Ok((ready,users))
 }
 
+// The first binding establishes a single owner. Keep the pin outside all
+// container mounts. A later grant, list reorder, group or tenant is never an
+// ownership transfer. Missing, conflicting and ambiguous owners fail closed.
+fn principal_key(app:&str,user:&str)->String{
+    use sha2::{Digest,Sha256};
+    format!("{:x}",Sha256::digest(format!("LabTwin-owner-v1\0{app}\0{user}").as_bytes()))
+}
+fn owner_in(dir:&Path,initialize:bool)->Res<Option<(String,String)>>{
+    let file=child(dir,".labtwin-owner")?;
+    if !initialize && !file.try_exists().map_err(io_error)?{return Ok(None)}
+    let secret=read(&child(dir,SECRET)?)?;
+    let (ready,users)=parse_settings(&secret)?;
+    if !ready{return Ok(None)}
+    let app=secret.lines().filter_map(assignment).find(|(k,_)|*k=="FEISHU_APP_ID").map(|(_,v)|v).unwrap_or("");
+    if app.is_empty(){return Ok(None)}
+    if initialize && !file.try_exists().map_err(io_error)?{
+        // Only the single base account from QR registration or the local
+        // initial-owner picker. Additional members live in a separate file.
+        let pin=if users.len()==1{principal_key(app,&users[0])}else{"unassigned".into()};
+        write_new(&file,pin.as_bytes())?;
+    }
+    let pin=read(&file)?;
+    Ok(users.into_iter().find(|u|principal_key(app,u)==pin).map(|u|(u,pin)))
+}
+pub(crate) fn owner_key(dir:&Path)->Res<Option<String>>{
+    Ok(owner_in(dir,false)?.map(|(_,key)|key))
+}
+pub(crate) fn initialize_owner(dir:&Path)->Res<()>{
+    owner_in(dir,true).map(|_|())
+}
+
 /// GUI-only grants. The scanner's original explicit allowlist stays intact.
 pub fn audience_portal(id:&str,admin:bool)->Res<String>{
     let dir=path_for(id)?;
@@ -597,7 +628,11 @@ fn audience_inner(op:&str,args:&Value,setup:bool)->Res<Value>{
     let data:Value=serde_json::from_str(&raw).map_err(|_|"成员配置损坏，未覆盖。")?;
     let app=secret.lines().filter_map(assignment).find(|(k,_)|*k=="FEISHU_APP_ID").map(|(_,v)|v).unwrap_or("");
     let revision=format!("{:x}",Sha256::digest(json!([id,app,base,raw]).to_string().as_bytes()));
-    if op=="audienceGet"{return Ok(json!({"base":base,"revision":revision,"users":data["users"],"groups":data["groups"],"tenant":data["tenant"],"configured":file.is_file()}))}
+    if op=="audienceGet"{
+        let owner=owner_in(&dir,false)?.map(|(u,_)|u).or_else(||
+            (setup&&base.len()==1&&!dir.join(".labtwin-owner").exists()).then(||base[0].clone()));
+        return Ok(json!({"base":base,"owner":owner,"revision":revision,"users":data["users"],"groups":data["groups"],"tenant":data["tenant"],"configured":file.is_file()}))
+    }
     if op!="audienceSave"||args["revision"]!=revision{return Err("名单已变化，请重新打开成员设置。".into())}
     let mut output=json!({});
     for (key,prefix) in [("users","ou_"),("groups","oc_")]{
@@ -647,6 +682,9 @@ fn access(dir:&Path,args:&Value) -> Res<()> {
     let file = child(dir,SECRET)?;
     let before = read(&file)?;
     let (_,current_users) = parse_settings(&before)?;
+    if let Some((owner,_))=owner_in(dir,false)? && !users.contains(&owner.as_str()){
+        return Err("成员名单不能更换或移除机器人所有者。".into())
+    }
     if args.get("previousUsers").is_some_and(|v|v!=&json!(current_users)) {
         return Err("名单已被其他窗口修改，请刷新后重新核对。".into());
     }

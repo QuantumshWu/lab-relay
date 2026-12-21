@@ -3,7 +3,7 @@ python -B tests/windows_runtime.py dist/public/LabTwin.exe
 A preloaded public image is required. Only fresh QA projects can be removed.
 """
 from pathlib import Path
-import hashlib,json,os,shutil,subprocess,sys,tempfile,time,uuid
+import base64,hashlib,json,os,shutil,subprocess,sys,tempfile,time,uuid
 ROOT=Path(__file__).resolve().parents[1]
 BIN=Path(sys.argv[1]).resolve() if __name__=="__main__" and len(sys.argv)>1 else ROOT/"dist/public/LabTwin.exe"
 DOCKER=next(f for f in (Path(os.environ["LOCALAPPDATA"])/"Programs/DockerDesktop/resources/bin/docker.exe",
@@ -81,18 +81,31 @@ class Instance:
     def work(self,save=False):
         cid=self.compose("ps","-q","work").strip()
         require(cid and docker("inspect",cid,"--format","{{.HostConfig.NetworkMode}}").strip()=="none","Work network must be sealed")
+        scope=hashlib.sha256(b"same-qa-session").hexdigest()
+        def ask(payload):
+            client=("import socket,sys; s=socket.socket(socket.AF_UNIX); s.settimeout(25); "
+                    "s.connect('/run/lab-work/command.sock'); s.sendall(sys.argv[1].encode()+b'\\n'); "
+                    "print(s.makefile().readline())")
+            return json.loads(docker("exec","--user","hermes",self.cid,PY,"-B","-c",client,json.dumps(dict(payload,scope=scope))))
+        require("error" in ask({"command":"id"}),"Workspace allocator unexpectedly accepted shell input")
+        uid=ask({"prepare":True})["uid"]
+        require(20000<=uid<=59999,"Member scope did not receive a non-root uid")
         command="test ! -e /opt/data/.env && test ! -e /var/run/docker.sock && test -x /workspace/.venv/bin/pip && "
         command+='test "$(cat /references/selected.txt)" = '+self.name+' && ! (touch /references/probe 2>/dev/null) && '
         if save:command+="printf '%s' "+self.name+" > /workspace/test-marker && "
-        # Workspaces are per conversation. Test the real gateway -> worker
-        # interface with the same synthetic session on two different robots.
-        payload=json.dumps({"scope":hashlib.sha256(b"same-qa-session").hexdigest(),
-                            "command":command+"cat /workspace/test-marker","timeout":30})
-        client=("import socket,sys; s=socket.socket(socket.AF_UNIX); s.settimeout(105); "
-                "s.connect('/run/lab-work/command.sock'); s.sendall(sys.argv[1].encode()+b'\\n'); "
-                "print(s.makefile().readline())")
-        data=json.loads(docker("exec","--user","hermes",self.cid,PY,"-B","-c",client,payload))
-        require(data.get("status")==0 and data["output"].strip()==self.name,"Mixed work data")
+        payload=json.dumps({"command":command+"cat /workspace/test-marker","timeout":30})
+        def private(role,sub,dest,ro=False):
+            return ["--mount",f"type=volume,source={self.name}_{role},destination={dest},volume-subpath={sub},volume-nocopy"+(",readonly" if ro else "")]
+        args=["run","--rm","--pull","never","--network","none","-i","--user","0:0",
+              "-e","LABTWIN_JOB_UID="+str(uid),"--security-opt=no-new-privileges",
+              *private("workspace",f".labtwin-spaces/{scope}/work","/workspace"),
+              *private("workspace",".labtwin-system/state","/.labtwin",True),
+              *private("work-link",".labtwin-python","/.labtwin-python",True),
+              "--mount",f"type=bind,source={self.root/'resources'},destination=/references,readonly",
+              "--entrypoint","/usr/bin/python3",TAG,"-IBS","/opt/labrelay/root/runner.py"]
+        data=json.loads(subprocess.check_output([DOCKER,*ENGINE,*args],input=payload.encode(),timeout=120))
+        require(data.get("status")==0 and data.get("uid")==uid and data["output"].strip()==self.name,"Mixed work data")
+        require(ask({"file":"test-marker"})["data"]==base64.b64encode(self.name.encode()).decode(),"Artifact mismatch")
     def close(self):
         if self.created:
             self.compose("down","--timeout","10","-v")

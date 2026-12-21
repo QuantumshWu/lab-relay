@@ -61,7 +61,7 @@ export async function manageLocal(selected:string,onRemoved:(id:string)=>Promise
         plan.name+"（"+plan.id+"）",
         "将永久删除本机配置、飞书凭据、会话、实例内知识历史"+(plan.hasBackups?"和实例内备份":"")+"。",
         ...(plan.containers||plan.volumes||plan.networks?[
-          (plan.running?"将先停止服务。":"")+"同时移除 "+plan.containers+" 个容器、"+plan.volumes+" 个数据卷和 "+plan.networks+" 个专用网络。工作卷中的文件会丢失。"
+          (plan.running?"将先停止服务。":"")+"同时移除 "+plan.containers+" 个容器、"+plan.volumes+" 个数据卷和 "+plan.networks+" 个专用网络。工作文件、已安装的包和 Hermes 修改会一并删除。"
         ]:[]),
         "保留 Knowledge 目录、原始资料、公共镜像和飞书云端应用。"
       ]

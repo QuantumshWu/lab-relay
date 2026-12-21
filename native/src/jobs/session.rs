@@ -528,7 +528,13 @@ fn protocol(job:&Session,child:&mut Child,work:&std::path::Path,initial:&str)->R
                     if thread_id.is_empty(){return Err("Codex 未返回有效会话。".into())}
                     let mode=label(&field(&response["sandbox"],"type"),72);
                     let approval=label(response["approvalPolicy"].as_str().unwrap_or("custom"),72);
-                    let hint=format!("Codex · {} · 沙箱 {mode} · 审批 {approval}",label(&field(response,"model"),90));
+                    let access=match mode.as_str(){
+                        "readOnly"|"read-only"=>"仅查看本机资料",
+                        "workspaceWrite"|"workspace-write"=>"本机工作区可写",
+                        "dangerFullAccess"|"danger-full-access"=>"本机完全访问",
+                        _=>mode.as_str()
+                    };
+                    let hint=format!("Codex · {} · 本机权限 {access} · 审批 {approval}",label(&field(response,"model"),90));
                     job.lock().ui["mode"]=json!(hint);
                     job.log("cli",&hint);
                     io.send(&json!({"id":3,"method":"turn/start","params":{"threadId":thread_id,"input":text_input(initial)}}))?;

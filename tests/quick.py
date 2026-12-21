@@ -151,6 +151,12 @@ def test(method,review=None):
             else:assert server.command==0 and server.returned==0
             if not live:print("PASS: both approved Hermes entries retrieved on demand, unselected item excluded, Feishu identity resolved")
             print(f"PASS: closed GUI -> Feishu event -> Hermes -> local {kind} -> Docker work Python -> 10027 -> correct Feishu reply target")
+            if method=="qr":
+                shutil.copyfile(ROOT/"tests/owner_flow.py",root/"state/owner_flow.py")
+                verdict=docker("exec","-u","hermes","-e","HOME=/opt/data","-e","HERMES_MANAGED_DIR=/opt/lab/managed",
+                    "-e","LABRELAY_TEST_ONLY=sealed-fixture",service,PY,"-B","-u","/opt/data/owner_flow.py",timeout=440)
+                print("\n".join(x for x in verdict.splitlines() if x.startswith("PASS:")),flush=True)
+                assert "actual gateway process" in verdict and "retained the owner's working revision" in verdict
         finally:
             win.close_desk(desktop)
             if (root/"compose.yaml").is_file():

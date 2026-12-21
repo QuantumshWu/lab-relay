@@ -117,14 +117,15 @@ class GuardTest(unittest.TestCase):
         compose = yaml.safe_load((RUNTIME / "compose.yaml").read_text(encoding="utf-8"))
         self.assertEqual(set(compose["services"]), {"hermes","work"})
         service = compose["services"]["hermes"]
-        self.assertEqual(service["image"], "ghcr.io/quantumshwu/labrelay-hermes-feishu:1.0.4-2.0.1-r7")
+        self.assertEqual(service["image"], "ghcr.io/quantumshwu/labrelay-hermes-feishu:1.0.4-2.0.1-r9")
         self.assertEqual(service["pull_policy"], "never")
         recipe = (RUNTIME.parent/"image"/"Dockerfile").read_text()
-        self.assertRegex(recipe, r"^FROM nousresearch/hermes-agent:v1\.0\.4@sha256:[0-9a-f]{64}")
+        self.assertRegex(recipe, r"^FROM ghcr\.io/quantumshwu/labrelay-hermes-feishu@sha256:[0-9a-f]{64}")
         self.assertIn("ADD overlay.tar.gz /",recipe)
         self.assertEqual(service["command"], ["/opt/hermes/.venv/bin/python", "/opt/lab/policy/guard.py"])
         self.assertTrue(service["init"])
-        for key in ("ports", "network_mode", "privileged", "container_name", "entrypoint", "env_file"):
+        self.assertEqual(service["entrypoint"], ["/usr/bin/python3","-IBS","/opt/labrelay/root/boot.py"])
+        for key in ("ports", "network_mode", "privileged", "container_name", "env_file"):
             self.assertNotIn(key, service)
         self.assertEqual([v["source"] for v in service["volumes"] if not v.get("read_only")], ["./state"])
         for volume in service["volumes"]:

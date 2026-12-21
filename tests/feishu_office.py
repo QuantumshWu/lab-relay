@@ -1,5 +1,5 @@
 """No account, credential, network call or real user; test semantic write receipts."""
-import importlib.util,json,os,sys,tempfile,unittest
+import importlib.util,io,json,os,sys,tempfile,unittest
 from pathlib import Path
 from unittest.mock import patch,Mock
 from types import SimpleNamespace as N
@@ -91,9 +91,14 @@ class TestOffice(unittest.TestCase):
         with patch.object(f,"api",return_value={"scopes":[{"scope_name":"im:message.group_msg","grant_status":1},{"scope_name":"docx:document:create","grant_status":2}]}):
             self.assertIn("docx:document:create",f.scopes()["missing"])
     def test_file_bridge(self):
-        with tempfile.TemporaryDirectory() as d, patch.object(worker,"WORK",Path(d)):
-            self.assertEqual(worker.transfer({"file":"demo.txt","put":"b2s="})["bytes"],2)
-            self.assertEqual(worker.transfer({"file":"demo.txt"})["data"],"b2s=")
-            with self.assertRaises(ValueError):worker.transfer({"file":"../other"})
-            with self.assertRaises(FileExistsError):worker.transfer({"file":"demo.txt","put":"b2s="})
+        # Validate the platform-independent framing here. Real openat/O_NOFOLLOW,
+        # ownership and duplicate writes run in the Linux workspace suite.
+        with patch.object(f.socket,"AF_UNIX",1,create=True),patch.object(f.socket,"socket") as create:
+            conn=create.return_value.__enter__.return_value
+            conn.makefile.side_effect=[io.BytesIO(b'{"bytes":2}\n'),io.BytesIO(b'{"data":"b2s="}\n')]
+            self.assertEqual(f.work_file("demo.txt",b"ok",ctx=self.ctx)["bytes"],2)
+            self.assertEqual(json.loads(conn.sendall.call_args.args[0]),
+                {"file":"demo.txt","scope":f.workspace_id(self.ctx),"put":"b2s="})
+            self.assertEqual(f.work_file("demo.txt",ctx=self.ctx),b"ok")
+        with self.assertRaises(ValueError):worker.transfer({"file":"../other"},Path("."),20000)
 if __name__=="__main__":unittest.main(verbosity=2)

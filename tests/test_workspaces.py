@@ -118,24 +118,35 @@ class WorkerIntegration(unittest.TestCase):
         cls.child.wait(5)
         cls.child.stdout.close()
 
-    def shell(self,ctx,command,**extra):
-        result=json.loads(plugin.run({"command":command,**extra},ctx=ctx))
-        self.assertEqual(result.get("status"),0,result)
-        return result
+    def allocate(self,ctx,command=False):
+        body={"scope":actions.workspace_id(ctx),"prepare":True}
+        if command:body["command"]="id"
+        with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as client:
+            client.connect(actions.WORK_SOCKET)
+            client.sendall((json.dumps(body)+"\n").encode())
+            return json.loads(client.makefile("rb").readline())
 
     def test_legacy_and_isolation(self):
         self.assertEqual(self.legacy.read_text(),"legacy")
         self.assertEqual(self.legacy.stat().st_mode&0o777,0o640)
-        alice=self.shell(ALICE,"id -u; echo alpha >/workspace/data.txt; chmod 777 . data.txt; echo chart >$LABTWIN_OUTPUT_DIR/x.csv")
-        self.assertEqual(actions.work_file(alice["artifacts"][0],ctx=ALICE),b"chart\n")
+        self.assertIn("error",self.allocate(ALICE,True))
+        alice=self.allocate(ALICE)["uid"]
+        bob=self.allocate(BOB)["uid"]
+        self.assertTrue(alice>=20000 and bob>=20000 and alice!=bob)
+        actions.work_file("data.txt",b"alpha\n",ctx=ALICE)
+        with self.assertRaises(actions.Problem):actions.work_file("data.txt",b"overwrite",ctx=ALICE)
         self.assertEqual(actions.work_file("data.txt",ctx=ALICE),b"alpha\n")
         key=actions.workspace_id(ALICE)
         path="/workspace/.labtwin-spaces/"+key+"/work/data.txt"
-        bob=self.shell(BOB,"set -e; id -u; ! test -r "+path+" || exit 4; ! test -w /run/lab-work/command.sock || exit 5; "
-                       "echo beta >data.txt; ln -s "+path+" linked.txt")
-        self.assertNotEqual(alice["output"].strip(),bob["output"].strip())
+        Path(path).chmod(0o777)
+        actions.work_file("data.txt",b"beta\n",ctx=BOB)
+        folder=Path("/workspace/.labtwin-spaces")/actions.workspace_id(BOB)/"work"
+        (folder/"linked.txt").symlink_to(path)
+        (folder/"linked-dir").symlink_to(Path(path).parent)
+        (folder/"fifo").unlink(missing_ok=True)
+        os.mkfifo(folder/"fifo")
         self.assertEqual(actions.work_file("data.txt",ctx=BOB),b"beta\n")
-        for name in (path,"linked.txt","../data.txt","/etc/passwd",alice["artifacts"][0]):
+        for name in (path,"linked.txt","../data.txt","/etc/passwd","linked-dir/data.txt","fifo"):
             with self.assertRaises(actions.Problem):actions.work_file(name,ctx=BOB)
         with self.assertRaises(actions.Problem):actions.work_file("data.txt",ctx=ALICE,task="new-task")
         token=actions.work_file("data.txt",ctx=ALICE,share=True)["token"]
@@ -147,20 +158,10 @@ class WorkerIntegration(unittest.TestCase):
         self.assertEqual(actions.work_file("data.txt",ctx=BOB),b"beta\n")
         self.assertEqual(actions.work_file("data.txt",ctx=ALICE),b"alpha\n")
 
-    def test_background_keeps_user_and_task_files_separate(self):
-        with patch.object(actions,"api",return_value={}):
-            actions.work_file("input.csv",b"42",ctx=ALICE)
-            data={"op":"background","command":"cat input.csv > result.csv; echo result > $LABTWIN_OUTPUT_DIR/bg.txt",
-                  "inputs":["input.csv"]}
-            task=actions.request(data,ALICE)["started"]
-            for _ in range(400):
-                if actions._job_status(ALICE,task).get("delivered"):break
-                time.sleep(.1)
-            result=actions._job_status(ALICE,task)
-            self.assertEqual(result["state"],"已完成",result)
-            self.assertEqual(actions.work_file("result.csv",ctx=ALICE,task=task),b"42")
-            self.assertEqual(actions.work_file(result["artifacts"][0],ctx=ALICE,task=task),b"result\n")
-            with self.assertRaises(actions.Problem):actions.work_file("result.csv",ctx=ALICE)
-            with self.assertRaises(actions.Problem):actions.work_file("result.csv",ctx=BOB,task=task)
+    def test_user_and_task_files_separate(self):
+        actions.work_file("result.csv",b"42",ctx=ALICE,task="test-task")
+        self.assertEqual(actions.work_file("result.csv",ctx=ALICE,task="test-task"),b"42")
+        with self.assertRaises(actions.Problem):actions.work_file("result.csv",ctx=ALICE)
+        with self.assertRaises(actions.Problem):actions.work_file("result.csv",ctx=BOB,task="test-task")
 
 if __name__=="__main__":unittest.main(verbosity=2)

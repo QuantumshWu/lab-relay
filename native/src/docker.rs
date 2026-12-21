@@ -14,6 +14,8 @@ use std::os::windows::process::CommandExt;
 
 type Res<T> = Result<T, String>;
 #[path="tex.rs"] pub(crate) mod tex;
+#[path="runner.rs"] mod runner;
+pub(crate) use runner::run_job;
 const HOST: &str = "npipe:////./pipe/docker_engine";
 const LIMIT: usize = 512 * 1024;
 const NOT_INSTALLED: &str = "未在默认位置找到 Docker Desktop。请安装或检查 Windows 安装位置。";
@@ -316,9 +318,23 @@ struct Target {
     project: String,
 }
 
+// Jobs may run concurrently, but template replacement must not overlap the
+// final commit of a package or source snapshot. The OS releases on exit.
+fn job_lease(root:&Path,maintenance:bool)->Res<std::fs::File>{
+    let lease=std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false)
+        .open(workspace::child(root,".workers.lock")?).map_err(|_|"无法核对计算任务状态。")?;
+    if maintenance{
+        lease.try_lock().map_err(|_|"机器人仍在计算或保存环境，任务结束后可续办更新。")?;
+    }else{
+        lease.try_lock_shared().map_err(|_|"正在更新机器人，稍后再试。")?;
+    }
+    Ok(lease)
+}
+
 impl Target {
     fn compose(&self) -> Command {
         let mut cmd = cli(&self.exe);
+        if let Ok(Some(key))=workspace::owner_key(&self.root){cmd.env("LABTWIN_OWNER_KEY",key);}
         cmd.current_dir(&self.root).args(["compose","--project-name",&self.project,
             "--env-file",".env","-f","compose.yaml"]);
         cmd
@@ -858,9 +874,13 @@ pub fn handle(op:&str, args:&Value) -> Res<Value> {
     let exe=executable().ok_or(NOT_INSTALLED)?;
     engine(&exe)?;
     let target=Target{exe,root,project:format!("labrelay-{id}")};
+    let _jobs=if matches!(op,"start"|"launch"|"stop"){Some(job_lease(&target.root,true)?)}else{None};
     let project=target.containers()?;
     let current=project.gateway;
-    if matches!(op,"start"|"launch"){workspace::stage_materials(id)?;}
+    if matches!(op,"start"|"launch"){
+        workspace::stage_materials(id)?;
+        workspace::initialize_owner(&target.root)?;
+    }
     let detail=match op {
         "status" => {
             let mut v=state(current.as_ref());

@@ -86,6 +86,43 @@ fn revision_chain_is_per_instance_and_has_no_silent_overwrites() {
 }
 
 #[test]
+fn owner_pin_survives_reordering_and_never_follows_another_app(){
+    let t=TestHome::new();
+    t.create("owner-qa");
+    let p=t.0.join("owner-qa");
+    let set=|app:&str,ids:&str|fs::write(p.join(SECRET),format!("FEISHU_APP_ID={app}\nFEISHU_APP_SECRET=synthetic\nFEISHU_ALLOWED_USERS={ids}\n")).unwrap();
+    set("cli_fixture","ou_primary");
+    assert_eq!(owner_key(&p).unwrap(),None);
+    initialize_owner(&p).unwrap();
+    let key=principal_key("cli_fixture","ou_primary");
+    assert_eq!(owner_key(&p).unwrap(),Some(key.clone()));
+    set("cli_fixture","ou_guest,ou_primary");
+    initialize_owner(&p).unwrap();
+    assert_eq!(owner_key(&p).unwrap(),Some(key.clone()));
+    assert!(access(&p,&json!({"users":["ou_guest"]})).is_err());
+    set("cli_other","ou_primary");
+    initialize_owner(&p).unwrap();
+    assert_eq!(owner_key(&p).unwrap(),None);
+    set("cli_fixture","ou_guest");
+    initialize_owner(&p).unwrap();
+    assert_eq!(owner_key(&p).unwrap(),None);
+    set("cli_fixture","ou_primary");
+    assert_eq!(owner_key(&p).unwrap(),Some(key));
+}
+
+#[test]
+fn ambiguous_legacy_members_cannot_become_owner_by_reordering(){
+    let t=TestHome::new();
+    t.create("ambiguous");
+    let p=t.0.join("ambiguous");
+    for users in ["ou_guest,ou_owner","ou_guest"]{
+        fs::write(p.join(SECRET),format!("FEISHU_APP_ID=cli_test\nFEISHU_APP_SECRET=mock\nFEISHU_ALLOWED_USERS={users}\n")).unwrap();
+        initialize_owner(&p).unwrap();
+        assert_eq!(owner_key(&p).unwrap(),None);
+    }
+}
+
+#[test]
 fn access_is_preserved_locally_and_never_exported() {
     let t = TestHome::new();
     t.create("test");

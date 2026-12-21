@@ -453,7 +453,7 @@ export class AgentPanel{
     if(quick&&!current&&!draft)return
     const pending=quick?this.selections.get(this.selected||this.draft.id):undefined
     const replaceRuntime=quick&&current?.runtimeCurrent===false
-    if(replaceRuntime&&!await ask("应用新版 · "+current!.name,"本机准备好镜像后会重启这个机器人，进行中的问答可能中断。保留已发布知识、个人配置及工作文件，重新核对飞书权限。","更新并启动"))return
+    if(replaceRuntime&&!await ask("应用新版 · "+current!.name,"镜像准备好后会重启这台机器人，问答会短暂中断。保留知识、配置、工作文件、已安装的包和 Hermes 修改。源码冲突时保留本地稿，先用公共版本。","更新并启动"))return
     const args={...this.operator.value(),robot:this.robot.value(),operator:!quick,chat:!quick&&!test,replaceRuntime,
       task:test?"connect":planning?"plan":"deploy",prepare:quick||!!current,new:quick&&!current,resume:this.resume&&!test,
       ...(current?{id:current.id}:draft??this.formDraft()),instructions,

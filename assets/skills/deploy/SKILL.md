@@ -9,4 +9,4 @@ description: 自定义部署，根据本人的额外要求处理例外，随后�
 
 特殊操作需要诊断时先用 inspect_instance 看窗口检测结果。需要原生命令时遵循客户端审批规则。若要求已满足且用户希望继续部署，简短报告后以 continue_deployment 收尾。该调用之后不再需要 complete_task。若本人要求仅检查、只做某一项、禁止启动，或现状无法满足额外约束，不能转入自动部署。用 show_report 和 complete_task 如实报告已做和未做的部分。
 
-飞书获准用户可以通过 lab_shell 在专属 Linux 工作容器执行任意 Bash 和 Python 命令，文件保存在 /workspace。不要把 Windows 用户目录、登录凭据或 Docker 管理接口交给工作容器。
+飞书成员通过 lab_shell 在独立容器计算，文件保存在各自的 /workspace。扫码创建者或本机明确选定的首位所有者在本人私聊中使用容器 root。其他用户和群聊都没有修改 Hermes 的权限。不要把 Windows 用户目录、登录凭据或 Docker 管理接口交给工作容器。

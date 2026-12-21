@@ -4,7 +4,7 @@ import {checkBox,Dialog,ruledList,Segmented,setChecked,switchButton} from "./zlc
 
 type Kind="users"|"groups"
 type Names={id:string;name:string}
-export type Access={base:string[];tenant:string;revision:string}&Record<Kind,string[]>
+export type Access={base:string[];owner?:string;tenant:string;revision:string}&Record<Kind,string[]>
 type Scope={known:boolean;direct:number;departments:number;contactGroups:number;includesRoot:boolean;onlyBound:boolean}
 type Directory={tenant:string;organization:string;partial:boolean;scope?:Scope;issues?:{part:string;reason:string}[]}&Record<Kind,Names[]>
 
@@ -183,7 +183,7 @@ function audienceEditor(initial:Access,id:string,name:string,load:(query?:string
     if(!saving)save.textContent=!setup?"保存":!changedSelection&&base.size===1&&!chosen.groups.size&&!chosen.users.size&&!tenant?"仅自己使用，继续":"确认并继续"
     save.disabled=saving||(setup?!base.size&&!chosen.users.size:!changedSelection)
     const primary=[...chosen.users][0]
-    primaryHint.textContent=setup&&!base.size?(primary?"首位成员为 "+(names.get(primary)||primary)+"，将固定在基础名单。":"请先选一位基础成员。"):""
+    primaryHint.textContent=setup&&!base.size?(primary?"所有者为 "+(names.get(primary)||primary)+"。只有本人私聊时可用 root 并修改 Hermes。":"请先选中机器人所有者，再添加使用成员。"):""
     reload.disabled=loading||checking
     lookup.hidden=kind!=="users"||!search.value.trim()||!!manual().length
     lookup.disabled=loading||checking||search.value.trim().length>80
@@ -231,7 +231,7 @@ function audienceEditor(initial:Access,id:string,name:string,load:(query?:string
         setChecked(box,fixed||chosen[kind].has(key))
         box.disabled=fixed
         box.title=label===key?key:label+" · "+key
-        const detail=[(counts.get(label)??0)>1?key.slice(-8):"",fixed?"已绑定 · 固定":user&&candidates.has(key)?"组织搜索 · 请核对账号":""].filter(Boolean)
+        const detail=[(counts.get(label)??0)>1?key.slice(-8):"",fixed?(initial.owner===key?"所有者 · 私聊可维护":"已绑定 · 固定"):user&&candidates.has(key)?"组织搜索 · 请核对账号":""].filter(Boolean)
         list.append(wrap("list-row",row(box,space(),note(detail.join(" · ")))))
       }
       if(end<visible.length){
@@ -284,7 +284,8 @@ function audienceEditor(initial:Access,id:string,name:string,load:(query?:string
     }
     if(groups.length)changes.push("群授权只在该群 @ 机器人时生效，群内可能包含外部成员。")
     if(tenant)changes.push("仅对能在飞书里访问此应用的机构成员生效，不会扩大飞书可用范围。")
-    changes.push("获准成员可以查询已发布的知识并在工作容器中执行命令。")
+    if(setup&&!base.size&&users[0])changes.push("所有者为 "+(names.get(users[0])||users[0])+"，本人私聊可使用容器 root 并修改 Hermes。")
+    changes.push("普通成员可以问答和计算，不能修改机器人。")
     const changedAccess=tenant!==initial.tenant||changed("users")||changed("groups")
     if(changedAccess&&!await ask("确认使用范围",name?["「"+name+"」",...changes].join("\n"):changes.join("\n"),setup?"确认并继续":"确认保存"))return
     saving=true;save.disabled=root.inert=true
