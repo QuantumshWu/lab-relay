@@ -178,7 +178,7 @@ def convert(body):
         content = flatten(item.get("content"))
         for tool in item.get("tool_calls") or []:
             function = tool.get("function") or {}
-            if function.get("name") in ("lab_shell", "lab_reference", "lab_feishu", "lab_delegate", "lab_report"):
+            if function.get("name") in ("lab_shell", "lab_reference", "lab_feishu", "lab_delegate", "lab_host", "lab_instrument", "lab_report"):
                 content += "\n" + function["name"] + " " + function.get("arguments", "")
         if content:
             messages.append({"role":role,"content":content})
@@ -187,10 +187,17 @@ def convert(body):
     tools = {f.get("name"): f for t in body.get("tools") or [] if (f := t.get("function"))}
     if body.get("tool_choice") == "none":
         tools.clear()
+    learn=body.get("labtwin_learn") is True
+    if learn and tools:raise ValueError("Learning cannot invoke tools")
+    coder=body.get("labtwin_coder")
+    if coder is not None and (coder not in ("codex","claude") or body.get("labtwin_research") is not True
+                              or set(tools)!={"lab_shell"}):
+        raise ValueError("Invalid coding tool")
     question=next((m["content"] for m in reversed(messages) if m["role"]=="user"),"")
     extended=bool(body.get("labtwin_research") is True or
                   "lab_report" in tools and re.search(r"pdf|[xluae]*latex|lab_report|排版|报告|讲义|推导|文稿|论文",question,re.I))
-    return {"type":"completion","messages":messages,"long_turn":extended,
+    return {"type":"completion","messages":messages,"long_turn":extended,"learn":learn,
+            "host":"lab_host" in tools, "instrument":"lab_instrument" in tools, "coder":coder,
             "shell":"lab_shell" in tools, "reference":"lab_reference" in tools,
             "delegate":"lab_delegate" in tools, "report":"lab_report" in tools,
             "feishu":tools.get("lab_feishu",{}).get("description","")[:4000]}
@@ -273,16 +280,32 @@ def needs_plot(request,reply,ctx):
         and not re.search(r"请提供|请补充|还需|缺少|缺失|无法|失败|请上传|请确认|[?？]\s*$",reply["value"]))
 
 
+class CodingError(Exception):
+    pass
+
+
 def completion(body):
     request = convert(body)
     latest = request["messages"][-1]
+    if request["reference"] and not request["learn"] and not request["coder"]:
+        try:
+            import learning
+            question=next((m["content"] for m in reversed(request["messages"]) if m["role"]=="user"),"")
+            knowledge=learning.context(question)
+            if knowledge:request["messages"].insert(0,{"role":"tool","content":knowledge})
+        except Exception:
+            # An unavailable notebook must not interrupt normal messages.
+            pass
     if latest["role"]=="user" and latest["content"].startswith(("!run ","!run\n","!run\r\n")):
         # A timed-out plugin must never be replayed as an LLM-generated tool call.
         return {"role":"assistant","content":"未能确认本次执行结果。请核对工作文件，避免重复执行。"}, "stop"
     try:
         reply = exchange(request)
     except TimeoutError:
+        if request["coder"]:raise CodingError("编程助手等待超时，请先检查已有结果。")
         return {"role":"assistant","content":"本轮模型等待超时。请让我根据已有结果继续，避免重复执行任务。"},"stop"
+    if request["coder"] and reply.get("action")=="error":
+        raise CodingError("编程助手当前不可用，请核对登录与额度。不要重复有副作用的任务。")
     if reply.get("action")=="error" and "超时" in str(reply.get("message","")):
         # A transport-level 502 causes an immediate non-streaming replay of
         # the entire draft, followed by multiple automatic retries.
@@ -300,12 +323,16 @@ def completion(body):
             "Do not repeat any side effects or invent experimental data. If inputs are missing "
             "explain what is needed. Do not claim that an image was sent."}
         corrected=exchange({**request,"messages":[*request["messages"],supplement]})
-        if corrected.get("action") in ("answer","shell","delegate","report") and isinstance(corrected.get("value"),str) and corrected["value"].strip():
+        if corrected.get("action") in ("answer","shell","codex","claude","report") and isinstance(corrected.get("value"),str) and corrected["value"].strip():
             reply=corrected
         if needs_plot(request,reply,ctx):
             reply["value"]="本次未能生成可发送的图片。\n\n"+reply["value"]
     action = reply.get("action")
-    fields = {"delegate":"task", "report":"source", "feishu":"request", "reference":"id", "shell":"command"}
+    if action in ("codex","claude") and request["delegate"]:
+        arguments=json.dumps({"agent":action,"task":reply["value"]},ensure_ascii=False)
+        return {"role":"assistant","content":None,"tool_calls":[{"type":"function","id":"call_"+uuid.uuid4().hex,
+                "function":{"name":"lab_delegate","arguments":arguments}}]}, "tool_calls"
+    fields = {"host":"command", "instrument":"request", "report":"source", "feishu":"request", "reference":"id", "shell":"command"}
     if action in fields and request[action]:
         arguments = json.dumps({fields[action]:reply["value"]}, ensure_ascii=False)
         call = {"type":"function","id":"call_"+uuid.uuid4().hex,
@@ -350,8 +377,11 @@ class Handler(BaseHTTPRequestHandler):
                                    else {"error":{"message":"Request too large."}},413)
             body=json.loads(self.rfile.read(n))
             if job:
-                if (not isinstance(body,dict) or set(body)!={"command","scope","uid","actor","private","timeout"}
-                    or type(body["uid"]) is not int or not 20000<=body["uid"]<=59999
+                if not isinstance(body,dict):return self.result({"error":"无效的工作请求。"},400)
+                host=body.get("target") in ("windows","instrument")
+                fields={"command","scope","actor","private","timeout","target" if host else "uid"}
+                if (set(body)!=fields or (host and body["timeout"]!=180)
+                    or (not host and (type(body["uid"]) is not int or not 20000<=body["uid"]<=59999))
                     or type(body["timeout"]) is not int or not 1<=body["timeout"]<=3600
                     or type(body["private"]) is not bool or not isinstance(body["command"],str)
                     or not 0<len(body["command"].encode())<=256*1024
@@ -382,6 +412,8 @@ class Handler(BaseHTTPRequestHandler):
                 data=part(msg)+part({},finish)+"data: [DONE]\n\n"
                 return self.result(data.encode(),mime="text/event-stream")
             self.result({**fields,"choices":[{"index":0,"message":msg,"finish_reason":finish}]})
+        except CodingError as exc:
+            return self.result({"labtwin_error":str(exc)})
         except Exception as exc:
             if isinstance(exc,Busy):
                 code,message=429,"LabTwin 工作队列已满，请稍后重试。"
@@ -399,6 +431,7 @@ class Server(ThreadingHTTPServer):
 
 def serve(port=18761):
     global bridge
+    sys.path.append("/opt/hermes/plugins/lab_shell")
     with Server(("127.0.0.1",port),Handler) as http:
         send_frame({"type":"ready","version":2})
         config=json.loads(sys.stdin.buffer.readline(1024))

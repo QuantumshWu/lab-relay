@@ -165,7 +165,7 @@ def service_action(changes,ticket,result):
     revision=secrets.token_hex(12)
     layer.write_json(active,{"revision":revision,"owner":os.environ["LABTWIN_OWNER_KEY"],"release":changes.release,"files":source},0o644)
     result["hermes"].update(revision=revision,staged=len(source))
-    result["output"]+="\n已保存 "+str(len(source))+" 个正式源码改动。下次启动生效，管理员可私聊发送 !hermes reload 立即载入。"
+    result["output"]+="\n已保存 "+str(len(source))+" 个正式源码改动。下次启动生效，Owner 级成员可发送 !hermes reload 立即载入。"
 
 
 def run(task):

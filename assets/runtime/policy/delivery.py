@@ -59,6 +59,10 @@ class Turn:
     result: Any = None
     loop: Any = None
     adapter: Any = None
+    question: str = ""
+    person: str = ""
+    channel: str = ""
+    checks: str = ""
 
 
 def summary(text):
@@ -78,6 +82,9 @@ def begin(event):
     thread=getattr(src,"thread_id",None)
     meta={"thread_id":thread,"reply_to_message_id":mid} if thread else {}
     turn=Turn(chat,mid,uid,summary(getattr(event,"text","")),meta)
+    turn.question=str(getattr(event,"text","") or "")
+    turn.person=str(getattr(src,"user_name","") or "")
+    turn.channel="dm" if getattr(src,"chat_type","") in ("dm","p2p") else "group"
     with GUARD:
         return TURNS.setdefault((chat,mid),turn)
 
@@ -532,7 +539,15 @@ def install(cls):
         async def normal(text):
             return await send(self,chat_id,text,reply_to=reply_to,metadata=metadata)
         if not turn or turn.chat!=chat_id:return await normal(content)
-        return await deliver(self,turn,content,normal)
+        result=await deliver(self,turn,content,normal)
+        if __package__ and getattr(result,"success",False) and turn.question:
+            try:
+                from . import learning
+                learning.enqueue(turn.mid,turn.actor,turn.channel,turn.question,
+                                 str(content or ""),turn.checks,turn.person)
+                turn.question=""
+            except Exception:log.warning("Twin review unavailable for this turn")
+        return result
 
     cls.send_final_ledgered=send_final
     cls.send=reply

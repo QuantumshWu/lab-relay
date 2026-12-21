@@ -10,7 +10,7 @@ import threading
 import time
 from collections import OrderedDict
 
-FILE=Path("/opt/data/labtwin-audience.json")
+FILE=Path("/opt/labtwin-access/members.json")
 VERIFIED=OrderedDict()
 LOCK=threading.Lock()
 
@@ -19,17 +19,19 @@ def valid(value,prefix):
 
 def policy():
     try:
-        if FILE.is_symlink() or FILE.stat().st_size>180000:return {}
+        if FILE.is_symlink() or FILE.stat().st_size>1000000:return {}
         data=json.loads(FILE.read_text("utf8"))
-        if not isinstance(data,dict) or not all(isinstance(data.get(k),list) for k in ("users","groups")):return {}
+        if not isinstance(data,dict) or not all(isinstance(data.get(k,[]),list) for k in ("users","groups","operators","admins","blocked")):return {}
+        if data.get("issuer") and data["issuer"]!=os.getenv("LABTWIN_OWNER_KEY"):return {}
         return data
     except (ValueError,OSError):return {}
 
 def permitted(uid,chat_id="",chat_type="",tenant_key=None):
     if not valid(uid,"ou_"):return False
-    if uid in {x.strip() for x in os.getenv("FEISHU_ALLOWED_USERS","").split(",")}:return True
     rules=policy()
-    if uid in rules.get("users",[]):return True
+    if uid in rules.get("blocked",[]):return False
+    if uid in {x.strip() for x in os.getenv("FEISHU_ALLOWED_USERS","").split(",")}:return True
+    if any(uid in rules.get(k,[]) for k in ("users","operators","admins")):return True
     if not valid(chat_id,"oc_"):return False
     if chat_type in ("group","thread","channel") and chat_id in rules.get("groups",[]):return True
     tenant=rules.get("tenant")

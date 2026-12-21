@@ -43,6 +43,10 @@ def run(args, **kwargs):
                 uid=json.loads(stream.readline(4096))["uid"]
         result=research.post("job",{"command":args["command"],"scope":scope,"actor":actor,
             "private":private,"uid":uid,"timeout":seconds},seconds+330)
+        if staging and result.get("status")==0 and not result.get("timed_out"):
+            turn=delivery.find(ctx)
+            if turn and isinstance(result.get("output"),str):
+                turn.checks=(turn.checks+"\n"+result["output"][:1200]).strip()[-1200:]
         if staging and result.get("artifacts"):
             result["delivery"]=delivery.attach(ctx,result["artifacts"],
                 lambda path:feishu_actions.work_file(path,ctx=ctx,task=task))
@@ -64,14 +68,25 @@ def on_admitted(platform="", text="", source=None, **kwargs):
     if platform!="feishu" or not isinstance(text,str) or not isinstance(source,dict):return None
     source=dict(source)
     if kwargs.get("message_id"):source["message_id"]=kwargs["message_id"]
+    if __package__ and re.fullmatch(r"!(?:共享记忆|待核实|(?:采纳|遗忘)\s+[a-f0-9]{16})",text.strip()):
+        from . import learning,audience
+        from .feishu_actions import authorized
+        if not authorized(source):return {"action":"handled"}
+        try:
+            if text.strip()!="!共享记忆" and caller(source)[0]!=os.getenv("LABTWIN_OWNER_KEY") and source["user_id"] not in audience.policy().get("admins",[]):
+                return {"action":"handled","reply":"只有 Owner 级成员可核实和管理共享知识。"}
+            return {"action":"handled","reply":learning.manage(text.strip())}
+        except Exception:
+            return {"action":"handled","reply":"共享知识暂时不可用，请稍后重试。"}
     maintenance=re.fullmatch(r"!hermes(?:\s+(status|apply|reload|rollback))?",text.strip())
     if maintenance and __package__:
         from .feishu_actions import authorized
         if not authorized(source):return {"action":"handled"}
         try:
-            who,private=caller(source)
-            if not private or who!=os.getenv("LABTWIN_OWNER_KEY"):
-                return {"action":"handled","reply":"仅机器人所有者本人私聊时可维护 Hermes。"}
+            from .audience import policy
+            who,_=caller(source)
+            if who!=os.getenv("LABTWIN_OWNER_KEY") and source.get("user_id") not in policy().get("admins",[]):
+                return {"action":"handled","reply":"只有所有者或与 Owner 同级的成员可维护 Hermes。"}
             action=maintenance[1] or "status"
             command="labtwin "+action
             result=json.loads(run({"command":command},direct=True,ctx=source))
@@ -134,6 +149,11 @@ def reference(args, **kwargs):
     """Look up an opaque ID from this instance's active Hermes catalog only."""
     try:
         key = args["id"]
+        if re.fullmatch(r"learned-[0-9a-f]{16}",key):
+            from . import learning
+            body=learning.reference(key[8:])
+            if not body:raise ValueError()
+            return json.dumps({"id":key,"body":body},ensure_ascii=False)
         if not re.fullmatch(r"v[0-9]+-[0-9]+", key):
             raise ValueError
         relative = json.loads((LIBRARY / "index.json").read_text("utf8"))[key]
@@ -160,7 +180,7 @@ def register(ctx):
             "type":"object","properties":{"request":{"type":"string","description":"Single JSON object with op and arguments."}},
             "required":["request"]}},handler=office.tool,check_fn=lambda:True,default_platforms=("feishu",))
     schema = {"name":"lab_shell",
-              "description":"Run Linux Bash with the authenticated caller's rights. Only the bot owner's private chat gets root and persistent system changes, pip/apt and Hermes administration. Other members and all groups use isolated user workspaces. Use relative paths or $LABTWIN_WORKSPACE. Save deliverables directly under $LABTWIN_OUTPUT_DIR. Optional task selects a separate job workspace. No Windows shell or gateway credentials.",
+              "description":"Run Linux Bash with the authenticated sender's rights. Owner-level callers can maintain Hermes and persist system changes. All roles apply in DMs and group mentions. Use relative paths or $LABTWIN_WORKSPACE. Save deliverables directly under $LABTWIN_OUTPUT_DIR. Optional task selects a separate job workspace. No Windows shell or gateway credentials.",
               "parameters":{"type":"object","properties":{
                   "command":{"type":"string","description":"Complete Bash program."},
                   "task":{"type":"string","description":"Optional workspace ID returned by a previous task in this same session."},
@@ -171,5 +191,5 @@ def register(ctx):
 
     ctx.register_tool(name="lab_reference",toolset="lab_shell",
                       schema={"name":"lab_reference","description":"Read one approved Hermes skill or memory by ID from the SOUL catalog.",
-                              "parameters":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}},
+                              "parameters":{"type":"object","properties":{"id":{"type":"string","description":"Published catalog ID or learned- ID from the shared notebook."}},"required":["id"]}},
                       handler=reference,check_fn=lambda: True,default_platforms=("feishu",))

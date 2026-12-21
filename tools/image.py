@@ -7,9 +7,9 @@ from pathlib import Path, PurePosixPath
 import hashlib,io,gzip,json,tarfile,zipfile
 ROOT=Path(__file__).resolve().parents[1]
 OUT=ROOT/'assets/image'
-LAYER_SHA='2e13b24a8720b81db4da23ffd4c5440025d76b51d65c88ef99437da09e13193d'
+LAYER_SHA='4e3747698bdbcf7f32ed68f6cecdfd8bd3eb0d6dd0ea84c62bb06c9fc5f15a9a'
 HERMES='d4d5a7ccb8970eb225a094b96e310c3ab72f7ce271d79e9c54e91b5e7bf2bd7b'
-TAG="ghcr.io/quantumshwu/labrelay-hermes-feishu:1.0.4-2.0.1-r9"
+TAG="ghcr.io/quantumshwu/labrelay-hermes-feishu:1.0.4-2.0.1-r10"
 BASE="ghcr.io/quantumshwu/labrelay-hermes-feishu@sha256:11129de2183355e87b26ead928b76a3b9f2c399f7f23f5fff9e03d37d21ef57c"
 COMMIT="4ddf7c2c7ed6d4664e7c17b24f17c20e94225116"
 # Each wheel is platform-independent. The base image already contains
@@ -95,7 +95,7 @@ def managed_files():
         data['opt/labrelay/'+name]=(OUT/name).read_bytes()
     for name,out in {'delivery.py':'delivery.py','feishu_actions.py':'feishu_actions.py','lab_shell.py':'__init__.py',
                      'lab_shell.yaml':'plugin.yaml','feishu_link.py':'feishu_link.py',
-                     'research.py':'research.py','audience.py':'audience.py'}.items():
+                     'research.py':'research.py','audience.py':'audience.py','learning.py':'learning.py'}.items():
         data['opt/hermes/plugins/lab_shell/'+out]=(ROOT/'assets/runtime/policy'/name).read_bytes()
     data['opt/labrelay/tex/compile.sh']=(ROOT/'assets/tex/compile.sh').read_bytes()
     data['opt/hermes/plugins/lab_shell/labtwin.sty']=(ROOT/'assets/tex/labtwin.sty').read_bytes()

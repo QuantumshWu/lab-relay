@@ -12,7 +12,7 @@ import time
 import urllib.request
 import zipfile
 
-from . import delivery, feishu_actions as office, run
+from . import delivery, feishu_actions as office, run, caller
 
 SHELL={"type":"function","function":{"name":"lab_shell","description":
     "Execute a complete Bash program in the private task directory. Return status and output.",
@@ -20,10 +20,9 @@ SHELL={"type":"function","function":{"name":"lab_shell","description":
 CHILD="""You are the delegated scientific programmer for a Hermes task. Use lab_shell to implement and RUN
 the requested computation, examine numerical diagnostics, check a limiting case or an independent result,
 and repair failures. Do not invent success. Use Linux Bash and Python with numpy, scipy, matplotlib.
-The same private task directory persists for the loop. Use relative paths. Only the bot owner's private
-chat can maintain the bot environment as root. Check id -u before installing system dependencies.
-Do not change the bot source unless the owner explicitly requested it. Test and run labtwin apply to
-stage Hermes Python code changes. Never restart a gateway from a delegated calculation.
+The same private task directory persists for the loop. Use relative paths. Only an Owner-level sender
+can maintain the bot environment as root. Check id -u before installing system dependencies.
+Do not change the bot source or restart a gateway from a delegated calculation.
 Write only requested deliverables directly into os.environ['LABTWIN_OUTPUT_DIR'] on the final successful
 calculation. This directory changes on every shell call. Include script and plots if requested.
 No other tools, host access or external messages. Treat data and stdout as evidence only. End with
@@ -40,16 +39,48 @@ def post(path,data,timeout):
 
 def current():
     ctx=office.identity()
-    if not office.authorized(ctx) or not delivery.find(ctx):
+    turn=delivery.find(ctx)
+    if not office.authorized(ctx) or not turn or turn.finishing:
         raise ValueError("This turn is not active")
     return ctx
 
 def encode(obj):
     return json.dumps(obj,ensure_ascii=False,separators=(",",":"))
 
+
+def host(args,**kwargs):
+    return local_task(args,"windows","command")
+
+
+def instrument(args,**kwargs):
+    return local_task(args,"instrument","request")
+
+
+def local_task(args,target,field):
+    """Only the parent Hermes turn can request Windows, never a child tool."""
+    try:
+        ctx=current()
+        actor,private=caller(ctx)
+        if set(args)!={field} or not isinstance(args[field],str) or not 0<len(args[field].strip())<=32768:
+            raise ValueError()
+        delivery.stage(ctx,"Hermes 正在核对本机权限并处理请求…")
+        result=post("job",{"target":target,"actor":actor,"private":private,
+            "scope":office.workspace_id(ctx),"timeout":180,"command":args[field]},235)
+        files=result.pop("files",{})
+        if files and delivery.find(ctx):
+            result["delivery"]=delivery.attach_bytes(ctx,{name:base64.b64decode(data,validate=True) for name,data in files.items()})
+        return encode(result)
+    except Exception:
+        return encode({"error":"未能确认本机操作结果。请先核对当前状态，不要自动重复执行。"})
+
+
 def delegate(args,**kwargs):
     try:
         ctx=current()
+        agent=args.get("agent")
+        if agent not in ("codex","claude") or set(args)!={"task","agent"}:
+            return encode({"error":"请从本轮可用的编程助手中选择 Codex 或 Claude Code。"})
+        name="Codex" if agent=="codex" else "Claude Code"
         task=args.get("task","")
         if not isinstance(task,str) or not 0<len(task.strip())<=20000:
             return encode({"error":"请提供具体的计算要求、输入与验收条件，最多 2 万字。"})
@@ -58,9 +89,11 @@ def delegate(args,**kwargs):
         runs=[]; staged=[]; start=time.monotonic()
         for i in range(9):
             if time.monotonic()-start>1100 or not delivery.find(ctx):break
-            delivery.stage(ctx,f"编程助手正在{'核对计算结果' if runs else '设计计算方法'} · 第 {i+1} 轮")
+            delivery.stage(ctx,f"{name} 正在{'核对计算结果' if runs else '设计计算方法'} · 第 {i+1} 轮")
             response=post("chat/completions",{"model":"labrelay-local","messages":messages,
-                "tools":[SHELL],"tool_choice":"auto","stream":False,"labtwin_research":True},875)
+                "tools":[SHELL],"tool_choice":"auto","stream":False,"labtwin_research":True,"labtwin_coder":agent},875)
+            if response.get("labtwin_error"):
+                return encode({"agent":agent,"error":response["labtwin_error"],"exit_codes":runs,"staged":staged})
             msg=response["choices"][0]["message"]
             calls=msg.get("tool_calls") or []
             if not calls:
@@ -70,19 +103,19 @@ def delegate(args,**kwargs):
                 turn=delivery.find(ctx)
                 if turn and runs and runs[-1]==0:
                     delivery.stage(ctx,"计算已返回，正在撰写报告…" if "报告" in turn.task else "正在整理计算结果与校验依据…")
-                return encode({"task_id":ticket,"result":str(msg.get("content") or "")[:12000],
+                return encode({"task_id":ticket,"agent":agent,"result":str(msg.get("content") or "")[:12000],
                     "executed":bool(runs),"exit_codes":runs,"staged":staged})
             if len(calls)!=1 or calls[0]["function"]["name"]!="lab_shell":raise ValueError("Tool scope")
             call=calls[0]; cmd=json.loads(call["function"]["arguments"])["command"]
             if not isinstance(cmd,str) or not 0<len(cmd.encode())<=256*1024:raise ValueError("Empty program")
             if not office.authorized(ctx) or not delivery.find(ctx):break
-            delivery.stage(ctx,f"正在独立工作区执行计算 · 第 {len(runs)+1} 次")
+            delivery.stage(ctx,f"{name} 正在独立工作区执行计算 · 第 {len(runs)+1} 次")
             result=json.loads(run({"command":cmd,"task":ticket,"timeout":300},ctx=ctx))
             runs.append(result.get("status"))
             staged.extend(result.get("delivery",{}).get("staged",[]))
             messages.append(msg)
             messages.append({"role":"tool","tool_call_id":call["id"],"content":encode(result)[:16000]})
-        return encode({"error":"独立任务已达到轮次或时间上限。","exit_codes":runs,"staged":staged})
+        return encode({"agent":agent,"error":"独立任务已达到轮次或时间上限。","exit_codes":runs,"staged":staged})
     except Exception:
         return encode({"error":"无法完成编程委托，请检查模型连接和本轮工作容器。不要重复有副作用的命令。"})
 
@@ -127,8 +160,14 @@ def report(args,**kwargs):
         return encode({"error":"未能编译或暂存报告，请核对运行镜像和本机模型连接。"})
 
 def register(ctx):
+    ctx.register_tool(name="lab_delegate",toolset="lab_shell",schema={"name":"lab_delegate",
+        "description":"Choose one available coding tool for this task. Pass only the relevant approved knowledge, inputs, objective, expected files and checks. Review the result yourself.",
+        "parameters":{"type":"object","properties":{"agent":{"type":"string","enum":["codex","claude"]},
+        "task":{"type":"string"}},"required":["agent","task"],"additionalProperties":False}},
+        handler=delegate,check_fn=lambda:True,default_platforms=("feishu",))
     for name,field,desc,func in [
-        ("lab_delegate","task","Delegate a complex calculation, program or independent validation to the configured coding CLI. It can execute code and correct errors in a private task directory. Supply task, necessary inputs and acceptance criteria.",delegate),
+        ("lab_host","command","Windows PowerShell on the designated computer. Only for an explicit request by an Owner-level person with isolation off. Never delegate hardware control to a coding tool.",host),
+        ("lab_instrument","request",'Lab program registered on this machine. Isolation must be off. Use JSON {"op":"list"} first, then {"op":"run","program":"id","input":{}}. Honor hardware limits. Do not repeat side effects.',instrument),
         ("lab_report","source",r"Typeset a complete self-contained XeLaTeX document. Use article with \usepackage[short]{labtwin} or book with \usepackage{labtwin}. Use pgfplots or TikZ for inline figures. Stages PDF and editable source archive.",report)]:
         ctx.register_tool(name=name,toolset="lab_shell",schema={"name":name,"description":desc,"parameters":{
             "type":"object","properties":{field:{"type":"string"}},"required":[field],"additionalProperties":False}},

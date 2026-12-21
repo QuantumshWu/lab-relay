@@ -596,12 +596,25 @@ def tool(args,**kwargs):
 
 
 def capture_group(adapter,sender,msg):
-    """Collect unaddressed human text as bounded, volatile context only."""
-    if getattr(msg,"chat_type","")!="group" or getattr(sender,"sender_type","")!="user":return
+    """Observe incoming events without admitting another bot to the agent."""
+    kind=getattr(sender,"sender_type","")
+    group=getattr(msg,"chat_type","")=="group"
+    bot=kind in ("bot","app")
+    if not bot and (not group or kind!="user"):return
     chat=getattr(msg,"chat_id","")
-    if not chat or adapter._mentions_self(msg):return
+    if not chat:return
+    mentioned=group and adapter._mentions_self(msg)
+    if (bot and group and not mentioned) or (not bot and mentioned):return
     uid=getattr(getattr(sender,"sender_id",None),"open_id",None)
     if not uid or uid==getattr(adapter,"_bot_open_id",None):return
+    if __package__:
+        from . import audience,learning
+        tenant=getattr(sender,"tenant_key","") or ""
+        if bot:
+            grants=audience.policy()
+            if not getattr(adapter,"_bot_open_id",None) or uid in grants.get("blocked",[]):return
+            if not ((tenant and tenant==grants.get("tenant")) or chat in grants.get("groups",[])):return
+        elif not audience.permitted(uid,chat,"group",tenant):return
     kind=getattr(msg,"message_type","")
     data=json.loads(getattr(msg,"content","") or "{}")
     if kind=="text":text=data.get("text","")
@@ -609,6 +622,9 @@ def capture_group(adapter,sender,msg):
         text=" ".join(cell.get("text","") for row in data.get("content",[]) for cell in row if isinstance(cell,dict))
     else:text="["+kind+"]"
     if not isinstance(text,str) or not text.strip():return
+    if __package__:
+        learning.enqueue(getattr(msg,"message_id",""),uid,"bot" if bot else "group",text)
+    if bot:return
     with LOCK:
         queue=ROOMS.setdefault(chat,deque(maxlen=60))
         ROOMS.move_to_end(chat)
