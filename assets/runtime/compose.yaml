@@ -1,7 +1,7 @@
 # One project directory per expert. Started by LabRelay with the local Docker engine.
 services:
   hermes:
-    image: ghcr.io/quantumshwu/labrelay-hermes-feishu:1.0.4-2.0.1-r7
+    image: ghcr.io/quantumshwu/labrelay-hermes-feishu:1.0.4-2.0.1-r8
     pull_policy: never
     depends_on:
       work:
@@ -9,9 +9,11 @@ services:
     # The official entrypoint's --init path still seeds data and drops to hermes.
     # It skips s6's persisted autostart so our check runs before any gateway.
     init: true
+    entrypoint: ["/usr/bin/python3", "-IBS", "/opt/labrelay/root/boot.py"]
     command: ["/opt/hermes/.venv/bin/python", "/opt/lab/policy/guard.py"]
     environment:
       HERMES_HOME: /opt/data
+      LABTWIN_OWNER_KEY: "${LABTWIN_OWNER_KEY:-}"
       # Only the gateway needs the Feishu account. Work has its own storage.
       GATEWAY_ALLOW_ALL_USERS: "false"
       FEISHU_ALLOW_ALL_USERS: "false"
@@ -99,7 +101,7 @@ services:
       driver: json-file
       options: {max-size: "5m", max-file: "2"}
   work:
-    image: ghcr.io/quantumshwu/labrelay-hermes-feishu:1.0.4-2.0.1-r7
+    image: ghcr.io/quantumshwu/labrelay-hermes-feishu:1.0.4-2.0.1-r8
     pull_policy: never
     init: true
     entrypoint: ["/opt/hermes/.venv/bin/python", "-I", "-B", "-u", "/opt/lab/worker.py"]

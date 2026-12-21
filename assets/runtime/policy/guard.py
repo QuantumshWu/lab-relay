@@ -174,6 +174,13 @@ def check_files(home, managed):
 def check_runtime():
     require(os.geteuid() != 0 and os.environ.get("HERMES_HOME") == str(HOME), 24)
     os.environ["HERMES_MANAGED_DIR"] = str(MANAGED)
+    if os.environ.get("LABTWIN_CUSTOM_HERMES")=="1":
+        # The owner can install extra Python packages for a custom gateway.
+        # Never load this path during registration or the pristine fallback.
+        extra=Path("/run/lab-work/.labtwin-python/lib")/f"python{sys.version_info.major}.{sys.version_info.minor}"/"site-packages"
+        if extra.is_dir():
+            sys.path.append(str(extra))
+            os.environ["PYTHONPATH"]=os.pathsep.join(filter(None,(os.getenv("PYTHONPATH"),str(extra))))
     sys.path.insert(0, str(CORE))
     users, soul = check_files(HOME, MANAGED)
     # Eagerly seed the plugin's activation keys before the first discovery pass.

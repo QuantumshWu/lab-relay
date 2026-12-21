@@ -7,9 +7,10 @@ from pathlib import Path, PurePosixPath
 import hashlib,io,gzip,json,tarfile,zipfile
 ROOT=Path(__file__).resolve().parents[1]
 OUT=ROOT/'assets/image'
-LAYER_SHA='153c367835fe4d8ff79a60b7d725aa466bc09210773fedb6714e406744c75cab'
+LAYER_SHA='3a241996700b100ab2c63f33dde93b8ccea1157e872d0b6b9d3b4ee8b86b3052'
 HERMES='d4d5a7ccb8970eb225a094b96e310c3ab72f7ce271d79e9c54e91b5e7bf2bd7b'
-TAG="ghcr.io/quantumshwu/labrelay-hermes-feishu:1.0.4-2.0.1-r7"
+TAG="ghcr.io/quantumshwu/labrelay-hermes-feishu:1.0.4-2.0.1-r8"
+BASE="ghcr.io/quantumshwu/labrelay-hermes-feishu@sha256:11129de2183355e87b26ead928b76a3b9f2c399f7f23f5fff9e03d37d21ef57c"
 COMMIT="4ddf7c2c7ed6d4664e7c17b24f17c20e94225116"
 # Each wheel is platform-independent. The base image already contains
 # requests, Crypto, httpx, websockets, pypng, and qrcode 7.4.2.
@@ -32,7 +33,7 @@ def safe(path):
     p=PurePosixPath(path)
     if p.is_absolute() or '..' in p.parts or '\\' in path or ':' in path:raise ValueError("Unexpected archive entry")
     return p.as_posix()
-def overlay(cache):
+def original_dependencies(cache):
     # Verify the files by content, not a branch name or archive metadata.
     data={}
     with zipfile.ZipFile(cache/'plugin.zip') as z:
@@ -75,14 +76,21 @@ def office(data,cli,scientific_cache=None):
     with tarfile.open(cli) as src:
         data['usr/local/bin/lark-cli']=src.extractfile('lark-cli').read()
         data['opt/labrelay/LICENSE-lark-cli']=src.extractfile('LICENSE').read()
-    data.update(managed_files())
-    raw,packed=pack(data)
+    return data
+
+def overlay(cache=None):
+    # r7 already pins the vendor runtime, science stack and TeX packages.
+    # Only reviewed public software files are admitted to the incremental build.
+    raw,packed=pack(managed_files())
     if sha(raw)!=LAYER_SHA:
         raise ValueError('Runtime layer content changed. Review the managed files before updating the pin: '+sha(raw))
     return raw,packed
 
 def managed_files():
     data={}
+    for name in ("layer.py","runner.py","boot.py"):
+        data["opt/labrelay/root/"+name]=(ROOT/"assets/runner"/name).read_bytes()
+    data["usr/local/bin/labtwin"]=(ROOT/"assets/runner/labtwin").read_bytes()
     for name in ('feishu-scopes.json','FEISHU.md'):
         data['opt/labrelay/'+name]=(OUT/name).read_bytes()
     for name,out in {'delivery.py':'delivery.py','feishu_actions.py':'feishu_actions.py','lab_shell.py':'__init__.py',
@@ -99,7 +107,7 @@ def managed_files():
 def pack(data):
     raw=io.BytesIO()
     with tarfile.open(fileobj=raw,mode='w',format=tarfile.PAX_FORMAT) as t:
-        for name,b in sorted(data.items()):t.addfile(info(name,len(b),0o755 if name=="usr/local/bin/lark-cli" else 0o644),io.BytesIO(b))
+        for name,b in sorted(data.items()):t.addfile(info(name,len(b),0o755 if name in ("usr/local/bin/lark-cli","usr/local/bin/labtwin") else 0o644),io.BytesIO(b))
     raw=raw.getvalue()
     packed=gzip.compress(raw,compresslevel=6,mtime=0)
     return raw,packed

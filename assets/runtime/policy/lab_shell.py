@@ -1,5 +1,6 @@
 """Hermes plugin. The gateway can submit a command, but never executes one here."""
 import asyncio
+import hashlib
 import json
 import os
 import re
@@ -7,13 +8,25 @@ from pathlib import Path
 import socket
 
 
+def caller(ctx):
+    # Never accept an actor, scope, chat type or owner flag from a tool call.
+    app=os.getenv("FEISHU_APP_ID","")
+    uid=ctx.get("user_id") or ""
+    if (not re.fullmatch(r"cli_[a-zA-Z0-9_-]{1,120}",app) or
+        not re.fullmatch(r"ou_[a-zA-Z0-9_-]{1,125}",uid) or ctx.get("is_bot")):
+        raise ValueError("No authenticated Feishu principal")
+    key=hashlib.sha256(("LabTwin-owner-v1\0"+app+"\0"+uid).encode()).hexdigest()
+    return key,ctx.get("chat_type") in ("dm","p2p")
+
+
 def run(args, **kwargs):
-    from . import delivery, feishu_actions
+    from . import delivery, feishu_actions, research
     try:
         ctx=kwargs.get("ctx")
         if ctx is None:ctx=feishu_actions.identity()
         task=args.get("task")
         scope=feishu_actions.workspace_id(ctx,task)
+        actor,private=caller(ctx)
     except Exception:
         return json.dumps({"error":"Missing authorized Feishu session."})
     staging=not kwargs.get("background") and delivery.find(ctx) is not None
@@ -22,19 +35,20 @@ def run(args, **kwargs):
     seconds = min(3600, max(1, timeout)) if isinstance(timeout, int) else 180
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
-            client.settimeout(seconds+85)
+            client.settimeout(25)
             client.connect("/run/lab-work/command.sock")
-            request = {"command":args["command"],"timeout":seconds,"scope":scope,
-                       "collect":True}
+            request={"scope":scope,"prepare":True}
             client.sendall((json.dumps(request,ensure_ascii=False)+"\n").encode("utf8"))
             with client.makefile("rb") as stream:
-                result = json.loads(stream.readline(600000))
-            if staging and result.get("artifacts"):
-                result["delivery"]=delivery.attach(ctx,result["artifacts"],
-                    lambda path:feishu_actions.work_file(path,ctx=ctx,task=task))
-            return json.dumps(result, ensure_ascii=False)
+                uid=json.loads(stream.readline(4096))["uid"]
+        result=research.post("job",{"command":args["command"],"scope":scope,"actor":actor,
+            "private":private,"uid":uid,"timeout":seconds},seconds+330)
+        if staging and result.get("artifacts"):
+            result["delivery"]=delivery.attach(ctx,result["artifacts"],
+                lambda path:feishu_actions.work_file(path,ctx=ctx,task=task))
+        return json.dumps(result, ensure_ascii=False)
     except Exception:
-        return json.dumps({"error":"LabRelay work container unavailable. Check its service."})
+        return json.dumps({"error":"未收到独立容器的完整执行结果。请检查本机通道和工作卷，避免重复执行。"},ensure_ascii=False)
 
 
 async def async_admitted(**kwargs):
@@ -50,6 +64,26 @@ def on_admitted(platform="", text="", source=None, **kwargs):
     if platform!="feishu" or not isinstance(text,str) or not isinstance(source,dict):return None
     source=dict(source)
     if kwargs.get("message_id"):source["message_id"]=kwargs["message_id"]
+    maintenance=re.fullmatch(r"!hermes(?:\s+(status|apply|reload|rollback))?",text.strip())
+    if maintenance and __package__:
+        from .feishu_actions import authorized
+        if not authorized(source):return {"action":"handled"}
+        try:
+            who,private=caller(source)
+            if not private or who!=os.getenv("LABTWIN_OWNER_KEY"):
+                return {"action":"handled","reply":"仅机器人所有者本人私聊时可维护 Hermes。"}
+            action=maintenance[1] or "status"
+            command="labtwin "+action
+            result=json.loads(run({"command":command},direct=True,ctx=source))
+            detail=result.get("error") or result.get("output") or "操作未完成。"
+            if action=="status":
+                status=Path("/run/labtwin/gateway-status.json")
+                if status.is_file():
+                    data=json.loads(status.read_bytes())
+                    detail+="\n当前网关："+str(data["state"])+"，生效源码 "+str(data["count"])+" 个。"
+            return {"action":"handled","reply":detail.strip()[:5000]}
+        except Exception:
+            return {"action":"handled","reply":"未能核实所有者身份或网关状态。"}
     if text.strip() in ("飞书自检","!feishu"):
         from .feishu_actions import scopes,authorized,Problem
         if not authorized(source):return {"action":"handled"}
@@ -126,7 +160,7 @@ def register(ctx):
             "type":"object","properties":{"request":{"type":"string","description":"Single JSON object with op and arguments."}},
             "required":["request"]}},handler=office.tool,check_fn=lambda:True,default_platforms=("feishu",))
     schema = {"name":"lab_shell",
-              "description":"Execute Bash in a persistent, private Feishu conversation directory. Use relative paths or $LABTWIN_WORKSPACE. Save plots and deliverables directly under $LABTWIN_OUTPUT_DIR. Use background for lengthy scripts. Optional task selects that conversation's separate job workspace. No Windows host or gateway credentials.",
+              "description":"Run Linux Bash with the authenticated caller's rights. Only the bot owner's private chat gets root and persistent system changes, pip/apt and Hermes administration. Other members and all groups use isolated user workspaces. Use relative paths or $LABTWIN_WORKSPACE. Save deliverables directly under $LABTWIN_OUTPUT_DIR. Optional task selects a separate job workspace. No Windows shell or gateway credentials.",
               "parameters":{"type":"object","properties":{
                   "command":{"type":"string","description":"Complete Bash program."},
                   "task":{"type":"string","description":"Optional workspace ID returned by a previous task in this same session."},

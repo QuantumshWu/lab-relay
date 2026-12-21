@@ -71,17 +71,15 @@ def prepare(cache,context):
     if context.exists():raise ValueError("Need an empty build context")
     context.mkdir()
     recipe=(image.OUT/"Dockerfile").read_bytes()
-    if not recipe.startswith(("FROM nousresearch/hermes-agent:v1.0.4@sha256:"+image.HERMES+"\n").encode()):
+    if not recipe.startswith(("FROM "+image.BASE+"\n").encode()):
         raise ValueError("Base image does not match the approved reference")
     if image.LAYER_SHA.encode() not in recipe or image.TAG.rsplit(":",1)[1].encode() not in recipe:
         raise ValueError("Review the image tag or runtime label")
-    dependencies(cache)
     raw,packed=image.overlay(cache)
     if hashlib.sha256(raw).hexdigest()!=image.LAYER_SHA:raise ValueError("Runtime layer digest mismatch")
     (context/"Dockerfile").write_bytes(recipe)
     (context/"overlay.tar.gz").write_bytes(packed)
     del raw,packed
-    debs(cache/"debian",context/"packages")
 
 
 def validate(tag):
@@ -102,6 +100,10 @@ def validate(tag):
         test ! -S /var/run/docker.sock
         test -f /opt/hermes/plugins/lab_shell/research.py
         test -f /opt/hermes/plugins/feishu/plugin.yaml
+        test -s /opt/labrelay/stock.db
+        test -x /usr/local/bin/labtwin
+        test -f /opt/labrelay/root/runner.py
+        test -f /opt/labrelay/root/boot.py
         printf '%s\\n' '{style}  /opt/hermes/plugins/lab_shell/labtwin.sty' '{script}  /opt/labrelay/tex/compile.sh' | sha256sum -c -
         HOME=/tmp PYTHONPATH=/opt/labtwin/science /opt/hermes/.venv/bin/python -B -c 'import lark_oapi, numpy, scipy, matplotlib'
     """],check=True,timeout=120)

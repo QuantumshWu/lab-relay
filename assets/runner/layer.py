@@ -1,0 +1,378 @@
+"""Persist a conversation's private filesystem delta on a Docker volume.
+
+Nothing here runs on Windows. The command container starts from a clean pinned
+image every time. Only its own storage is writable; no Docker API is required.
+No tar extraction, command history replay or shell interpolation on restore.
+"""
+import base64
+import errno
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import sqlite3
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import zlib
+
+STATE=Path("/.labtwin")
+STOCK=Path("/opt/labrelay/stock.db")
+CORE="/opt/hermes/"
+MAX_TEXT=2*1024*1024
+DPKG=("/var/lib/dpkg/status","/var/lib/apt/extended_states")
+SKIP=("/proc","/sys","/dev","/run","/tmp","/var/tmp","/var/run","/var/lock","/var/log",
+      "/var/cache/apt/archives","/workspace","/root","/.labtwin","/.labtwin-source",
+      "/opt/data","/opt/labrelay","/.labtwin-python","/references","/etc/hosts","/etc/hostname","/etc/resolv.conf",
+      "/.dockerenv","/etc/mtab","/etc/machine-id","/var/lib/dpkg/status-old",
+      "/var/lib/dpkg/available-old","/var/lib/dpkg/lock","/var/lib/dpkg/lock-frontend",
+      "/var/lib/apt/lists/lock","/var/lib/apt/lists/partial")
+HEX=re.compile("[a-f0-9]{64}")
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def eligible_source(path):
+    """Only ordinary Hermes Python modules can be activated in the gateway."""
+    if not path.startswith(CORE) or not path.endswith(".py"):return False
+    parts=path[len(CORE):].split("/")
+    return (path.isprintable() and len(path)<512 and
+        all(re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*",p) for p in parts) and
+        not {"__pycache__","node_modules","uv-cache","docker"}.intersection(parts) and
+        not path.startswith((CORE+"tools/python-", CORE+"plugins/lab_shell/")))
+
+
+def valid(path):
+    return (isinstance(path,str) and len(path)>1 and path.startswith("/") and "\0" not in path
+            and not any(p in ("",".","..") for p in path[1:].split("/"))
+            and not any(path==p or path.startswith(p+"/") for p in SKIP))
+
+
+def regular(path):
+    fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):raise ValueError("Expected a regular file")
+        return os.fdopen(fd,"rb")
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def catalog():
+    # Use NUL delimiters even for filenames containing whitespace/newlines.
+    # ctime + inode catch edits which preserve the original size and mtime.
+    root=["/usr/bin/find","/","-xdev","("]
+    for name in SKIP:
+        root+=["-path",name,"-o"]
+    root=root[:-1]+[")","-prune","-o","-mindepth","1","-printf",
+                    r"%p\0%y %m %U %G %i %s %T@ %C@\0"]
+    raw=subprocess.check_output(root,stderr=subprocess.DEVNULL,env={"LC_ALL":"C"}).split(b"\0")
+    items={}
+    for i in range(0,len(raw)-1,2):
+        path=os.fsdecode(raw[i])
+        val=raw[i+1]
+        if val.startswith(b"d "):val=b" ".join(val.split(b" ",4)[:4])
+        if val[:1] in (b"d",b"f",b"l"):items[path]=val
+    return items
+
+
+def index(image_version):
+    """Build once, in a clean public image. Keep hashes and text for merging."""
+    STOCK.unlink(missing_ok=True)
+    db=sqlite3.connect(STOCK)
+    db.executescript("""PRAGMA journal_mode=off;
+        CREATE TABLE release(version TEXT);
+        CREATE TABLE stock(path BLOB PRIMARY KEY,fingerprint TEXT,original BLOB) WITHOUT ROWID;""")
+    db.execute("INSERT INTO release VALUES(?)",(image_version,))
+    count=0
+    for path,value in catalog().items():
+        kind=value[:1]
+        original=None
+        if kind==b"f":
+            with regular(path) as src:
+                fingerprint=hashlib.file_digest(src,"sha256").hexdigest()
+                if (eligible_source(path) or path.startswith("/etc/") or path in DPKG) and src.tell()<=MAX_TEXT:
+                    src.seek(0)
+                    contents=src.read()
+                    if b"\0" not in contents:original=zlib.compress(contents,3)
+        elif kind==b"l":
+            fingerprint="link:"+digest(os.fsencode(os.readlink(path)))
+        else:fingerprint="directory"
+        db.execute("INSERT INTO stock VALUES(?,?,?)",(os.fsencode(path),fingerprint,original))
+        count+=1
+    db.commit()
+    db.close()
+    print("Indexed public filesystem",image_version,count,flush=True)
+
+
+def stock():
+    return sqlite3.connect("file:"+str(STOCK)+"?mode=ro&immutable=1",uri=True)
+
+
+def origin(db,path):
+    row=db.execute("SELECT fingerprint,original FROM stock WHERE path=?",(os.fsencode(path),)).fetchone()
+    return (row[0],zlib.decompress(row[1]) if row[1] is not None else None) if row else ("missing",None)
+
+
+def atomic(path,data,mode=0o600):
+    fd,file=tempfile.mkstemp(dir=path.parent,prefix=".pending-")
+    try:
+        with os.fdopen(fd,"wb") as stream:
+            stream.write(data)
+            os.fchmod(stream.fileno(),mode)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(file,path)
+        directory=os.open(path.parent,os.O_DIRECTORY|os.O_RDONLY)
+        try:os.fsync(directory)
+        finally:os.close(directory)
+    finally:
+        try:os.unlink(file)
+        except FileNotFoundError:pass
+
+
+def write_json(path,value,mode=0o600):
+    atomic(path,json.dumps(value,separators=(",",":"),sort_keys=True).encode(),mode)
+
+
+def read_json(path,limit=64*1024*1024):
+    with regular(path) as f:
+        data=f.read(limit+1)
+    if len(data)>limit:raise ValueError("Oversize snapshot")
+    return json.loads(data)
+
+
+def merge_packages(base,local,upstream):
+    """Debian control files are records, not a monolithic local override."""
+    def paragraphs(data):
+        out={}
+        for body in data.split(b"\n\n"):
+            if not body.strip():continue
+            pkg=re.search(rb"(?m)^Package: (.+)$",body)
+            arch=re.search(rb"(?m)^Architecture: (.+)$",body)
+            if not pkg:raise ValueError("Bad package index")
+            k=(pkg[1],arch[1] if arch else b"")
+            if k in out:raise ValueError("Duplicate package key")
+            out[k]=body.strip()
+        return out
+    b,l,u=map(paragraphs,(base,local,upstream))
+    conflicts=[]
+    for key in b.keys()|l.keys():
+        if b.get(key)==l.get(key):continue
+        if u.get(key)!=b.get(key) and u.get(key)!=l.get(key):
+            conflicts.append(b":".join(key).decode("ascii","replace"))
+        if key in l:u[key]=l[key]
+        else:u.pop(key,None)
+    return b"".join(u[k]+b"\n\n" for k in sorted(u)),conflicts
+
+
+def merge_text(base,local,upstream):
+    """Never emit conflict markers as runnable source code."""
+    if local==upstream or upstream==base:return local
+    if local==base:return upstream
+    if any(data is None or len(data)>MAX_TEXT or b"\0" in data for data in (base,local,upstream)):return None
+    with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+        for name,value in zip(("ours","old","new"),(local,base,upstream)):
+            (Path(tmp)/name).write_bytes(value)
+        result=subprocess.run(["/usr/bin/git","merge-file","-p","ours","old","new"],
+                              cwd=tmp,env={"PATH":"/usr/bin:/bin","HOME":tmp,"GIT_CONFIG_NOSYSTEM":"1"},
+                              capture_output=True,timeout=15)
+        return result.stdout if result.returncode==0 else None
+
+
+def check_parents(path,create=False):
+    # Only operate on literal image paths, never follow a parent symlink.
+    p=Path(path)
+    for folder in reversed(p.parents):
+        try:mode=folder.lstat().st_mode
+        except FileNotFoundError:
+            if not create:return False
+            folder.mkdir(mode=0o755)
+            continue
+        if not stat.S_ISDIR(mode):raise ValueError("Unexpected path parent")
+    return True
+
+
+def fingerprint(entry):
+    if entry["kind"]=="file":return entry["hash"]
+    if entry["kind"]=="link":return "link:"+digest(os.fsencode(entry["link"]))
+    return entry["kind"]
+
+
+class Changes:
+    def __init__(self,root=STATE,readonly=False):
+        self.root=root
+        self.readonly=readonly
+        self.shadow=Path(tempfile.mkdtemp(dir="/tmp")) if readonly else None
+        self.files=root/"objects"
+        if not readonly:self.files.mkdir(mode=0o700,exist_ok=True)
+        self.db=stock()
+        self.release=self.db.execute("SELECT version FROM release").fetchone()[0]
+        self.path=root/"current.json"
+        self.guard=None if readonly else (root/"lock").open("a")
+        # Readers use the last atomically published manifest and immutable
+        # objects. A lengthy owner computation must not stall ordinary users.
+        end=time.monotonic()+25
+        while self.guard is not None:
+            try:
+                fcntl.flock(self.guard,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic()>=end:raise
+                time.sleep(.2)
+        try:self.data=read_json(self.path)
+        except FileNotFoundError:self.data={"format":1,"release":self.release,"tree":{},"conflicts":{}}
+        if self.data.get("format")!=1:raise ValueError("Unsupported checkpoint")
+        self.tree=self.data["tree"]
+        self.conflicts=self.data["conflicts"]
+        self.old=self.data["release"]
+
+    def blob(self,key):
+        if not isinstance(key,str) or not HEX.fullmatch(key):raise ValueError("Invalid object id")
+        if self.shadow and not (self.files/key).is_file():return self.shadow/key
+        return self.files/key
+
+    def store(self,body):
+        key=digest(body)
+        if not self.blob(key).exists():atomic(self.blob(key),body)
+        return key
+
+    def capture(self,path):
+        try:st=os.lstat(path)
+        except FileNotFoundError:return {"kind":"missing"}
+        record={"mode":stat.S_IMODE(st.st_mode),"uid":st.st_uid,"gid":st.st_gid,"mtime":st.st_mtime_ns}
+        if stat.S_ISLNK(st.st_mode):
+            record.update(kind="link",link=os.readlink(path))
+        elif stat.S_ISDIR(st.st_mode):record["kind"]="directory"
+        elif stat.S_ISREG(st.st_mode):
+            with regular(path) as src:
+                key=hashlib.file_digest(src,"sha256").hexdigest()
+                dest=self.blob(key)
+                if not dest.exists():
+                    src.seek(0)
+                    with tempfile.NamedTemporaryFile(dir=self.files,delete=False) as staged:
+                        shutil.copyfileobj(src,staged,1024*1024)
+                        staged.flush()
+                        os.fsync(staged.fileno())
+                    os.replace(staged.name,dest)
+                record.update(kind="file",hash=key)
+        else:raise ValueError("Unsupported file type")
+        if record["kind"]!="link":
+            attrs={k:base64.b64encode(os.getxattr(path,k)).decode()
+                   for k in os.listxattr(path) if k.startswith("user.") or k=="security.capability"}
+            if attrs:record["attrs"]=attrs
+        return record
+
+    def change(self,path):
+        if not valid(path):raise ValueError("Invalid path")
+        entry=self.capture(path)
+        original,text=origin(self.db,path)
+        if entry["kind"]=="missing" and original=="missing":
+            self.tree.pop(path,None)
+        else:
+            entry["base"]=original
+            if text is not None:entry["origin"]=self.store(text)
+            self.tree[path]=entry
+        # A deliberate edit of a conflicting path resolves that one conflict.
+        self.conflicts.pop(path,None)
+
+    def rebase(self):
+        if self.old==self.release:return
+        if not self.readonly:
+            backup=self.root/"versions"
+            backup.mkdir(exist_ok=True,mode=0o700)
+            write_json(backup/(str(time.time_ns())+".json"),self.data)
+        for path,item in list(self.tree.items()):
+            if not valid(path):raise ValueError("Invalid checkpoint path")
+            upstream,text=origin(self.db,path)
+            if upstream==item["base"]:continue
+            mine=fingerprint(item)
+            if mine==upstream or (mine==item["base"] and item["kind"]=="file"):
+                # If the maintainer also adopted our edit, follow upstream.
+                self.tree.pop(path)
+                self.conflicts.pop(path,None)
+                continue
+            merged=None
+            reason="文件同时变更，保留本地版"
+            previous=item.get("origin")
+            if previous and text is not None and item["kind"]=="file" and self.blob(mine).stat().st_size<=MAX_TEXT:
+                base=self.blob(previous).read_bytes()
+                local=self.blob(mine).read_bytes()
+                if path in DPKG:
+                    merged,packages=merge_packages(base,local,text)
+                    if packages:reason="软件包版本冲突："+", ".join(packages[:12])
+                    else:reason=""
+                else:
+                    merged=merge_text(base,local,text)
+                    if merged is not None:reason=""
+            if merged is not None:item["hash"]=self.store(merged)
+            if reason:
+                self.conflicts[path]={"reason":reason,"previous":item["base"],"upstream":upstream}
+            item["base"]=upstream
+            if text is None:item.pop("origin",None)
+            else:item["origin"]=self.store(text)
+        self.data["release"]=self.release
+
+    def restore(self):
+        self.rebase()
+        if self.readonly:
+            # A member uses the published gateway. Do not inject unpublished
+            # owner Python drafts into the member's separate calculation.
+            self.tree={k:v for k,v in self.tree.items() if not eligible_source(k)}
+        # Tombstones are applied deepest first, directories shallowest first.
+        gone=sorted((p for p,r in self.tree.items() if r["kind"]=="missing"),key=lambda p:-p.count("/"))
+        for path in gone:
+            if not valid(path):raise ValueError("Invalid checkpoint path")
+            if not check_parents(path):continue
+            try:
+                if stat.S_ISDIR(os.lstat(path).st_mode):os.rmdir(path)
+                else:os.unlink(path)
+            except FileNotFoundError:pass
+            except OSError as exc:
+                if exc.errno!=errno.ENOTEMPTY:raise
+                self.conflicts[path]={"reason":"新版目录非空，保留新增文件"}
+        for path,item in sorted(self.tree.items(),key=lambda x:x[0].count("/")):
+            kind=item["kind"]
+            if kind=="missing":continue
+            if not valid(path):raise ValueError("Invalid checkpoint entry")
+            check_parents(path,True)
+            try:directory=stat.S_ISDIR(os.lstat(path).st_mode)
+            except FileNotFoundError:directory=False
+            if directory and kind!="directory":os.rmdir(path)
+            if not directory:
+                try:os.unlink(path)
+                except FileNotFoundError:pass
+            if kind=="directory":
+                if not directory:os.mkdir(path)
+            elif kind=="link":os.symlink(item["link"],path)
+            elif kind=="file":
+                with regular(self.blob(item["hash"])) as src,open(path,"xb") as dst:
+                    shutil.copyfileobj(src,dst,1024*1024)
+            else:raise ValueError("Unsupported checkpoint entry")
+            protect=self.readonly and (path=="/opt/hermes" or path.startswith(CORE))
+            os.chown(path,0 if protect else item["uid"],0 if protect else item["gid"],follow_symlinks=False)
+            if kind!="link":
+                os.chmod(path,item["mode"] & ~0o022 if protect else item["mode"])
+                for key,val in item.get("attrs",{}).items():
+                    if key.startswith("user.") or key=="security.capability":
+                        os.setxattr(path,key,base64.b64decode(val,validate=True))
+            os.utime(path,ns=(item["mtime"],item["mtime"]),follow_symlinks=False)
+
+    def save(self,before):
+        after=catalog()
+        changed=[p for p in before.keys()|after.keys() if before.get(p)!=after.get(p)]
+        if self.readonly:raise PermissionError
+        for path in changed:self.change(path)
+        if changed or self.old!=self.release or not self.path.exists():
+            if self.path.exists():atomic(self.root/"previous.json",self.path.read_bytes())
+            write_json(self.path,self.data)
+        return changed
+
+
+if __name__=="__main__" and len(sys.argv)==3 and sys.argv[1]=="--index":
+    index(sys.argv[2])

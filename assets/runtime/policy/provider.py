@@ -1,7 +1,7 @@
 """A per-container, loopback-only Hermes model endpoint.
 
 The sole upstream transport is the Windows owner's 'docker exec -i' pipe.
-Frames carry a generated request ID and either a model turn or a report.
+Frames carry a request ID and a model turn, report or container task.
 The client cannot supply executable names, host options or request IDs.
 """
 from __future__ import annotations
@@ -54,23 +54,27 @@ class Bridge:
         self.changed = threading.Condition()
         self.waiting = deque()
         self.compile_waiting = deque()
+        self.job_waiting = deque()
         self.pending = {}
-        self.outgoing = queue.Queue(maxsize=width+1)
+        self.outgoing = queue.Queue(maxsize=width+5)
         self.closed = False
 
     def exchange(self, payload):
         key = uuid.uuid4().hex
         answer = queue.Queue(maxsize=1)
         frame = {**payload, "request_id": key}
-        report = payload["type"] == "compile"
-        waiting = self.compile_waiting if report else self.waiting
-        width = 1 if report else self.width
-        timeout = self.compile_timeout if report else (790 if payload.get("long_turn") else self.reply_timeout)
+        lane = payload["type"]
+        if lane=="job":
+            waiting,width,timeout=self.job_waiting,4,payload["timeout"]+245
+        elif lane=="compile":
+            waiting,width,timeout=self.compile_waiting,1,self.compile_timeout
+        else:
+            waiting,width,timeout=self.waiting,self.width,790 if payload.get("long_turn") else self.reply_timeout
         def ready():
             # PDF compilation runs in a separate short-lived container. It must
             # never take a model slot or block the head of the model queue.
             return self.closed or (waiting[0] == key and
-                                   sum(r == report for r,_ in self.pending.values()) < width)
+                                   sum(r == lane for r,_ in self.pending.values()) < width)
         if len(json.dumps(frame, ensure_ascii=False, separators=(",", ":")).encode())+1 > LIMIT:
             raise ValueError("frame size")
         with self.changed:
@@ -87,7 +91,7 @@ class Bridge:
                     self.outgoing.put_nowait(frame)
                 except queue.Full:
                     raise Busy() from None
-                self.pending[key] = (report,answer)
+                self.pending[key] = (lane,answer)
             finally:
                 waiting.remove(key)
                 self.changed.notify_all()
@@ -335,7 +339,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         compile_report = self.path=="/v1/compile"
-        if not compile_report and self.path!="/v1/chat/completions":
+        job = self.path=="/v1/job"
+        if not (compile_report or job) and self.path!="/v1/chat/completions":
             return self.result({},404)
         try:
             self.connection.settimeout(20)
@@ -344,6 +349,15 @@ class Handler(BaseHTTPRequestHandler):
                 return self.result({"ok":False,"error":"Request too large."} if compile_report
                                    else {"error":{"message":"Request too large."}},413)
             body=json.loads(self.rfile.read(n))
+            if job:
+                if (not isinstance(body,dict) or set(body)!={"command","scope","uid","actor","private","timeout"}
+                    or type(body["uid"]) is not int or not 20000<=body["uid"]<=59999
+                    or type(body["timeout"]) is not int or not 1<=body["timeout"]<=3600
+                    or type(body["private"]) is not bool or not isinstance(body["command"],str)
+                    or not 0<len(body["command"].encode())<=256*1024
+                    or not all(isinstance(body[k],str) and re.fullmatch("[a-f0-9]{64}",body[k]) for k in ("actor","scope"))):
+                    return self.result({"error":"无效的工作请求。"},400)
+                return self.result(exchange({**body,"type":"job"}))
             if compile_report:
                 source=body.get("source") if isinstance(body,dict) else None
                 if not isinstance(source,str) or not source.strip() or len(source.encode())>MAX_SOURCE:

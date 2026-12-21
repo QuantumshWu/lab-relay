@@ -1,0 +1,9 @@
+#!/bin/sh
+set -eu
+: "${LABTWIN_REQUEST:?Use this command inside a LabTwin calculation}"
+case "${1:-status}" in
+  status) ;;
+  apply|rollback|reload) test "${LABTWIN_HERMES_ADMIN:-0}" = 1 || { echo "仅机器人所有者私聊时可维护 Hermes。" >&2;exit 1; } ;;
+  *) echo "Usage: labtwin [status|apply|rollback|reload]" >&2;exit 2 ;;
+esac
+printf '%s\n' "${1:-status}" > "$LABTWIN_REQUEST"
