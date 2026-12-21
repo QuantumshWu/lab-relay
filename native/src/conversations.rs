@@ -4,7 +4,7 @@ use crate::{evidence::{self,Source},materials,workspace};
 use serde_json::{json,Value};
 use std::{collections::{BTreeMap,BTreeSet,HashMap},fs,io::{BufRead,BufReader,Read,Seek,SeekFrom,Write},
     path::{Path,PathBuf},process::Stdio,sync::{Mutex,OnceLock},time::UNIX_EPOCH};
-pub(crate) mod desktop;
+pub(crate) mod imports;
 type Res<T>=Result<T,String>;
 const CHANGED:&str="会话文件有更新或已移动，请重新选择。";
 const EXPORT:&str="未能读取聊天导出。请选择含 conversations*.json 的 ZIP、JSON 或单个会话 JSONL。";
@@ -17,11 +17,14 @@ struct Entry{
 }
 impl Entry{
     fn id(&self)->String{
+        if self.origin=="ChatGPT"&&let Some(id)=&self.identity{
+            return evidence::digest(format!("chatgpt\n{id}").as_bytes())
+        }
         evidence::digest(format!("chat-v1\n{}\n{:?}\n{}",self.path.to_string_lossy().to_lowercase(),self.part,self.version).as_bytes())
     }
     fn summary(&self)->Value{
         json!({"id":self.id(),"title":self.title,"source":self.origin,"project":self.project,
-            "modified":self.modified,"archived":self.archived,"desktop":self.origin=="ChatGPT 桌面","compressed":compressed(&self.path)})
+            "modified":self.modified,"archived":self.archived,"compressed":compressed(&self.path)})
     }
 }
 static CATALOG:OnceLock<Mutex<BTreeMap<String,Entry>>>=OnceLock::new();
@@ -466,6 +469,11 @@ fn messages(v:&Value,mut accept:impl FnMut(bool,&str)){
     }
 }
 
+fn identity(v:&Value)->Option<String>{
+    ["conversation_id","id"].into_iter().filter_map(|k|v[k].as_str())
+        .find(|s|!s.is_empty()&&s.len()<=160&&s.bytes().all(|c|c.is_ascii_alphanumeric()||matches!(c,b'-'|b'_')))
+        .map(str::to_owned)
+}
 fn exported(p:&Path)->Res<Vec<Entry>>{
     if !evidence::chat_file(p){return Err(EXPORT.into())}
     let (version,_)=version(p)?;
@@ -473,12 +481,11 @@ fn exported(p:&Path)->Res<Vec<Entry>>{
     read_export(p,|i,v|{
         let mut name=value(v,"title");
         if name.is_empty(){name=value(v,"name")}
-        if name.is_empty(){messages(v,|user,s|if name.is_empty()&&user{name=title(s)})}
         if name.is_empty(){name=format!("未命名对话 {}",i+1)}
         let date=last_activity(v).unwrap_or(0);
         entries.push(Entry{path:p.to_owned(),origin:if v["mapping"].is_object(){"ChatGPT"}else{"Claude"}.into(),
             title:name,modified:date,version:version.clone(),project:value(v,"project_name"),
-            archived:v["is_archived"]==true,part:Some(i),identity:v["conversation_id"].as_str().or_else(||v["id"].as_str()).map(str::to_owned)});
+            archived:v["is_archived"]==true,part:Some(i),identity:identity(v)});
         Ok(())
     })?;
     Ok(entries)
@@ -488,29 +495,15 @@ pub fn list(args:&Value)->Res<Value>{
     let mut skipped=0;
     let mut found=if args["local"]==true{local(&mut skipped)}else{vec![]};
     let mut errors=vec![];
-    if let Some(paths)=args["exports"].as_array(){
-        if paths.len()>4096{return Err("一次最多选择 4096 个文件。".into())}
-        for file in paths{
-            let path=Path::new(file.as_str().ok_or(EXPORT)?);
-            let result=if transcript(path){
-                if !compressed(path)&&let Ok(entries)=exported(path){Ok(entries)}
-                else{local_entry(path.to_owned(),"本机对话",false,&Threads::new()).map(|x|x.into_iter().collect())}
-            }else{exported(path)};
-            match result{
-                Ok(rows)=>found.extend(rows),
-                Err(error)=>{skipped+=1;if !errors.contains(&error){errors.push(error)}}
-            }
-        }
-    }
-    if found.is_empty()&&!errors.is_empty(){return Err(errors.join(" "))}
-    if args["desktop"]==true&&let Err(e)=desktop::extend(&mut found){
-        errors.push(format!("ChatGPT 目录暂时无法读取，请重新同步。{e}"))
-    }
+    let (rows,remembered)=imports::list(args,&mut errors,&mut skipped)?;
+    found.extend(rows);
+    if found.is_empty()&&!errors.is_empty()&&args["local"]!=true{return Err(errors.join(" "))}
     found.sort_by(|a,b|b.modified.cmp(&a.modified).then_with(||compressed(&a.path).cmp(&compressed(&b.path))).then(a.title.cmp(&b.title)));
     let mut items=vec![];
     let mut ids=BTreeSet::new();
     let mut identities=BTreeSet::new();
     let mut index=cache().lock().map_err(|_|CHANGED)?;
+    index.retain(|_,e|e.origin!="ChatGPT");
     for entry in found{
         let id=entry.id();
         if !ids.insert(id.clone()){continue}
@@ -520,11 +513,11 @@ pub fn list(args:&Value)->Res<Value>{
             !identities.insert((entry.origin.clone(),key.clone())){continue}
         items.push(entry.summary());index.insert(id,entry);
     }
-    Ok(json!({"items":items,"skipped":skipped,"errors":errors}))
+    Ok(json!({"items":items,"skipped":skipped,"errors":errors,"remembered":remembered}))
 }
 
 pub fn counts()->Res<Value>{
-    let result=list(&json!({"local":true,"desktop":true}))?;
+    let result=list(&json!({"local":true}))?;
     let mut totals=BTreeMap::new();
     for c in result["items"].as_array().into_iter().flatten(){
         let k=c["source"].as_str().unwrap_or("other");
@@ -579,16 +572,6 @@ impl Selected{
                 let key=key.as_str().ok_or(CHANGED)?;
                 if !unique.insert(key){continue}
                 let entry=records.get(key).ok_or(CHANGED)?;
-                if entry.origin==desktop::NAME{
-                    // A desktop thread is a reference, not a local transcript.
-                    // The study agent resolves it with its own authorized tools.
-                    let thread=entry.identity.as_ref().ok_or(CHANGED)?;
-                    let id=format!("s{}",&evidence::digest(format!("chatgpt\n{thread}").as_bytes())[..16]);
-                    let mut source=entry.source(id.clone(),PathBuf::new());
-                    source.note=thread.clone();
-                    sources.insert(id,source);
-                    continue
-                }
                 if !checks.contains_key(&entry.path){checks.insert(entry.path.clone(),version(&entry.path)?.0);}
                 if checks.get(&entry.path)!=Some(&entry.version){return Err(CHANGED.into())}
                 // The picker token is versioned for consent. A growing local
@@ -620,8 +603,13 @@ impl Selected{
         for (path,mut parts) in archives{
             read_export(&path,|i,v|{
                 if let Some((id,entry))=parts.remove(&i){
+                    if entry.origin=="ChatGPT"&&entry.identity!=identity(v){return Err(CHANGED.into())}
                     let tmp=self.single(&id,v)?;
-                    sources.insert(id.clone(),entry.source(id,tmp));
+                    let mut source=entry.source(id.clone(),tmp);
+                    if source.origin=="ChatGPT"{
+                        source.hash=evidence::digest(&fs::read(&source.path).map_err(|_|CHANGED)?);
+                    }
+                    sources.insert(id,source);
                 }
                 Ok(())
             })?;

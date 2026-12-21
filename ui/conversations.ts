@@ -2,9 +2,8 @@ import {api} from "./api.js"
 import {action,ask,input,note,row,space,wrap} from "./view.js"
 import {checkBox,ComboBox,Dialog,ruledList,setChecked} from "./zlc/fluent/index.js"
 
-export type Conversation={id:string;title:string;source:string;project:string;modified:number;archived:boolean;desktop?:boolean;compressed?:boolean}
-type Catalog={items:Conversation[];skipped?:number;errors?:string[]}
-type Progress={state:string;prompt?:string;opened?:boolean;count?:number;partial?:number}
+export type Conversation={id:string;title:string;source:string;project:string;modified:number;archived:boolean;compressed?:boolean}
+type Catalog={items:Conversation[];skipped?:number;errors?:string[];remembered?:number}
 export type Chats={selected:Set<string>;files:string[]}
 export function emptyChats():Chats{return {selected:new Set(),files:[]}}
 
@@ -15,9 +14,9 @@ function date(t:number){
   return d.getFullYear()+"-"+pad(d.getMonth()+1)+"-"+pad(d.getDate())+" "+pad(d.getHours())+":"+pad(d.getMinutes())
 }
 function normalized(text:string){return text.normalize("NFKC").trim().toLowerCase()}
-const origin=(c:Conversation)=>c.desktop?"ChatGPT":c.source
+const origin=(c:Conversation)=>c.source
 
-// The picker is shared by local transcripts, desktop ChatGPT and user-chosen
+// The picker is shared by local transcripts and user-authorized ChatGPT
 // exports. Confirming is a synchronous local selection, never a data transfer.
 export async function chooseChats(previous:Chats):Promise<Chats|undefined>{
   const d=new Dialog("选择对话")
@@ -32,26 +31,26 @@ export async function chooseChats(previous:Chats):Promise<Chats|undefined>{
   notice.setAttribute("aria-live","polite")
   const selected=new Set(previous.selected),files=new Set(previous.files)
   const entries=new Map<string,Conversation>()
-  let source="",busy=false,visible:Conversation[]=[],at=0,operation=0
+  let source="",busy=false,visible:Conversation[]=[],at=0,remembered=0
   const clear=action("清空",()=>{selected.clear();render()},"quiet")
   const bulk=action("全选筛选结果",()=>{
     const remove=visible.every(c=>selected.has(c.id))
     for(const c of visible){if(remove)selected.delete(c.id);else selected.add(c.id)}
     render()
   },"quiet")
-  const reload=action("刷新",()=>load(),"quiet")
+  const reload=action("刷新",()=>load(source,[],true),"quiet")
   const add=action("添加导出包",()=>addFiles(),"quiet","ChatGPT、Claude 导出的 ZIP 或 JSON，也可选本地 JSONL 和 JSONL.ZST")
-  const desktop=action("同步 ChatGPT",()=>syncDesktop())
-  const forget=action("清除本机目录",async()=>{
-    if(!await ask("清除 ChatGPT 标题目录","只清除此 Windows 账户中 LabTwin 缓存的 ChatGPT 标题目录。原对话与机器人资料不变。","清除"))return
-    await api("desktopForget");await load()
-  },"quiet","仅清除 LabTwin 的 ChatGPT 标题缓存")
+  const folder=action("打开导入目录",()=>api("openChatImports"),"quiet","将 ChatGPT 官方 ZIP 或 conversations*.json 放在此处")
+  const forget=action("忘记已添加的文件",async()=>{
+    if(!await ask("忘记 ChatGPT 文件","清除已记住的导出包位置和上次勾选。原文件会保留，导入目录里的文件仍会自动识别。","忘记"))return
+    await api("forgetChatImports");files.clear()
+    for(const id of selected)if(entries.get(id)?.source==="ChatGPT")selected.delete(id)
+    await load()
+  },"quiet")
   forget.hidden=true
-  const waiting=wrap("vbox")
-  waiting.hidden=true
   d.addAction("取消","cancel")
   const confirm=d.addAction("确认选择","save","primary")
-  d.content.append(row(search,wrap("field-control",filter.root)),row(counts,space(),desktop,add),waiting,
+  d.content.append(row(search,wrap("field-control",filter.root)),row(counts,space(),folder,add),
     row(status,space(),bulk,clear,reload),list,notice)
   d.actions.prepend(forget,space())
   function sync(){
@@ -63,8 +62,8 @@ export async function chooseChats(previous:Chats):Promise<Chats|undefined>{
     confirm.textContent=count?"确认选择 · "+count:previous.selected.size?"移除所选对话":"确认选择"
     status.textContent=busy?"正在读取…":"已选 "+count+" 条 · 当前 "+visible.length+" 条"
     filter.disabled=busy
-    forget.hidden=busy||source!=="ChatGPT"||![...entries.values()].some(c=>c.desktop)
-    reload.disabled=add.disabled=desktop.disabled=search.disabled=busy
+    forget.hidden=busy||!remembered||source!=="ChatGPT"
+    reload.disabled=add.disabled=folder.disabled=search.disabled=busy
     list.inert=busy
   }
   function filters(){
@@ -104,19 +103,19 @@ export async function chooseChats(previous:Chats):Promise<Chats|undefined>{
     }).sort((a,b)=>b.modified-a.modified)
     list.replaceChildren();at=0
     page()
-    if(!visible.length&&!busy)list.append(note(source==="ChatGPT"?"点「同步 ChatGPT」从桌面端读取目录，或添加导出包。":entries.size?"没有匹配的对话。":"未找到本机对话，可同步 ChatGPT 或添加导出包。"))
+    if(!visible.length&&!busy)list.append(note(source==="ChatGPT"?"将 ChatGPT 官方导出包放在导入目录后点「刷新」。":entries.size?"没有匹配的对话。":"未找到本机对话，可添加导出包。"))
     list.scrollTop=0
     sync()
   }
   function setBusy(value:boolean){
     busy=value
-    if(!busy){waiting.hidden=true;waiting.replaceChildren()}
     sync()
   }
-  async function load(prefer="",extra:string[]=[]){
+  async function load(prefer="",extra:string[]=[],refresh=false){
     setBusy(true);notice.textContent=""
     try{
-      const r=await api<Catalog>("chatCatalog",{local:true,desktop:true,exports:[...new Set([...files,...extra])]})
+      const r=await api<Catalog>("chatCatalog",{local:true,refresh,remember:extra.length>0,exports:[...new Set([...files,...extra])]})
+      remembered=r.remembered??0
       if(!d.root.isConnected)return
       entries.clear()
       for(const c of r.items)entries.set(c.id,c)
@@ -126,7 +125,7 @@ export async function chooseChats(previous:Chats):Promise<Chats|undefined>{
       source=prefer;search.value=""
       const warning=[old>selected.size?"部分已选会话发生变化，请重新选择。":"",
         r.skipped?r.skipped+" 份文件未能读取。":"",...(r.errors??[])].join("")
-      notice.textContent=warning||([...entries.values()].some(c=>c.desktop)?"确认仅保存勾选。开始蒸馏时才把所选对话交给助手。":"桌面端的 ChatGPT 和 Codex 分开保存。点「同步 ChatGPT」获取对话目录。")
+      notice.textContent=warning||"ChatGPT 官方 ZIP 或 conversations*.json 放在 EXE 旁的 ChatGPT 文件夹即可。手动添加的 ChatGPT 导出包也会记住位置。"
       filters()
     }catch(e){notice.textContent=e instanceof Error?e.message:String(e)}
     finally{if(d.root.isConnected){setBusy(false);render();search.focus()}}
@@ -135,51 +134,10 @@ export async function chooseChats(previous:Chats):Promise<Chats|undefined>{
     const more=await api<string[]>("studyPick",{export:true})
     if(more.length)await load("",more)
   }
-  async function syncTitles(){
-    const current=++operation
-    setBusy(true);waiting.hidden=false;notice.textContent=""
-    const hint=note("正在打开桌面端…")
-    const stop=action("停止同步",async()=>{
-      operation++
-      await api("desktopCancel")
-      setBusy(false);notice.textContent="已停止同步。"
-    },"quiet")
-    waiting.replaceChildren(hint,row(stop))
-    let state=await api<Progress>("desktopCatalog")
-    if(state.prompt&&d.root.isConnected){
-      const text=state.prompt
-      const copy=action("复制同步请求",async()=>{
-        try{await navigator.clipboard.writeText(text);hint.textContent="在桌面应用的 Codex 新对话里粘贴并发送，完成后回到这里。"}
-        catch{const field=document.createElement("textarea");field.readOnly=true;field.value=text;waiting.append(field);field.select()}
-      },"quiet")
-      hint.textContent=state.opened?"请在弹出的 Codex 对话里按一次发送，然后回到这里。只同步标题。":
-        "请复制同步请求，在 ChatGPT 桌面应用的 Codex 对话里粘贴发送。"
-      waiting.replaceChildren(hint,row(copy,space(),stop))
-    }
-    while(current===operation&&d.root.isConnected){
-      if(state.state==="listed")return state
-      if(state.count)hint.textContent="已读取 "+state.count+" 个 ChatGPT 标题，正在继续加载…"
-      await new Promise(resolve=>setTimeout(resolve,850))
-      if(current!==operation||!d.root.isConnected)return
-      state=await api<Progress>("desktopPoll")
-    }
-  }
-  async function syncDesktop(){
-    try{
-      const result=await syncTitles()
-      if(!result||!d.root.isConnected)return
-      await load("ChatGPT")
-      notice.textContent=result.partial?"部分项目或归档无法读取。可重试同步或添加导出包。":"已同步 "+result.count+" 条桌面对话标题。确认只保存勾选。"
-    }catch(e){notice.textContent=e instanceof Error?e.message:String(e);setBusy(false)}
-  }
   search.oninput=render
   filters()
   const answer=d.open()
   void load()
-  if(await answer!=="save"){
-    operation++
-    if(!waiting.hidden)void api("desktopCancel").catch(()=>{})
-    return
-  }
+  if(await answer!=="save")return
   return {selected,files:[...files]}
 }

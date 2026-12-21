@@ -9,12 +9,19 @@ import journey,window_probe as win
 
 def main():
     many=sys.argv[1:]==["--synthetic-topics"]
-    if not many and sys.argv[1:]!=["--synthetic-codex"]:raise SystemExit("Explicit opt-in required")
+    chats=sys.argv[1:]==["--synthetic-chatgpt"]
+    if not many and not chats and sys.argv[1:]!=["--synthetic-codex"]:raise SystemExit("Explicit opt-in required")
     with tempfile.TemporaryDirectory(dir=journey.ROOT,prefix="synthetic-optics-") as temporary,test_profile() as tmp:
         root=Path(tmp);project=Path(temporary)
         os.environ["LABTWIN_STUDY_FOLDER"]=temporary
         os.environ["LABRELAY_QA_PREFIX"]="live-study-"
-        exe=journey.build(root,pilot="study-live")
+        exe=journey.build(root,pilot="study-live",study_all=chats)
+        if chats:
+            import zipfile
+            data=exe.parent/"ChatGPT"; data.mkdir(exist_ok=True)
+            cases=["模拟探测器测试，读出时必须先扣暗计数，已复测零点为 7931。","同一探测器的增益设置是 4723，要在扣暗计数以后再除。","模拟探测器的饱和阈值是 39181，超过阈值舍弃该次测量。","不应提交 UNSELECTED_SENTINEL"]
+            rows=[dict(conversation_id="probe-"+str(i),title="模拟探测记录 "+str(i),current_node="c",mapping={"c":dict(message=dict(author=dict(role="user"),content=dict(parts=[s])))}) for i,s in enumerate(cases)]
+            with zipfile.ZipFile(data/"official.zip","w") as z:z.writestr("conversations.json",json.dumps(rows))
         bot="pilot-"+root.name[-12:]
         source=root/"CLAUDE_CONFIG_DIR/projects/lab/memory"
         source.mkdir(parents=True)
@@ -67,4 +74,9 @@ def correction():
                 print("Finished:",data.get("finished"),"stats:",data.get("stats"),flush=True)
                 assert data.get("finished") and data["stats"]["questions"]<=10 and "UNRELATED_TOPIC_NOT_FOR_IMPORT" not in str(data)
                 assert data["stats"]["chapters"]>0
+                if chats:
+                    body=" ".join(row["body"] for row in data["topics"])
+                    assert all(n in body.replace(",","") for n in ("7931","4723","39181")) and "UNSELECTED_SENTINEL" not in body
+                    assert data["stats"]["chats"]==3 and data["stats"]["uncited"]==0
+                    print("PASS: signed-in local Codex read three selected exports and returned every synthetic value, with references")
 if __name__=='__main__':main()

@@ -4,8 +4,10 @@
     await click("PILOT_ASSISTANT")
     await click("保存")
     await click("选择记忆与技能")
-    await until("ready",()=>find("蒸馏全部"))
+    await until("ready",()=>find(resumed?"更新蒸馏":"蒸馏全部"))
     if(!includeChats)await until("copied-knowledge",()=>find("移入的主题")&&find("另一台电脑的成果"))
+    const long=!includeChats&&"PILOT_ASSISTANT"==="Codex"
+    if(!resumed){
     const opt="包含对话"
     if(find(opt).getAttribute("aria-checked")!=="false")throw Error("unexpected-history")
     if(includeChats){
@@ -26,8 +28,7 @@
       await click("添加导出包")
       await until("chat-file",()=>find("相位漂移复测"))
       await click("相位漂移复测")
-      await click("同步 ChatGPT")
-      await until("desktop",()=>document.querySelector(".chat-picker")?.innerText.includes("已同步 97 条"),18000)
+      await until("archive",()=>find("桌面端实验笔记"))
       await fill("搜索对话","归档的桌面")
       if(!find("归档的桌面对话"))throw Error("archived-desktop")
       await fill("搜索对话","实验笔记")
@@ -42,7 +43,6 @@
     }
     await trace("studyinput")
     await click("蒸馏全部")
-    const long=!includeChats&&"PILOT_ASSISTANT"==="Codex"
     if(long){
       const conversation=document.querySelector(".conversation")
       await until("stream",()=>conversation.innerText.includes("长文末尾已到达")&&conversation.innerText.includes("已保存 1 章"),35000)
@@ -60,17 +60,21 @@
       if(find("继续整理"))throw Error("incomplete")
       return find("查看并选择成果")
     },160000)
-    if(includeChats)await click("交给桌面 Codex")
+    if(includeChats&&"PILOT_ASSISTANT"==="Codex"){
+      await trace("closeandreopen");marker("pass");return
+    }
     await click("查看并选择成果")
+    }
     if(includeChats&&"PILOT_ASSISTANT"==="Codex"){
       await until("initial-notebook",()=>find("更新蒸馏"))
-      await click("包含对话")
-      await fill("搜索对话","桌面端实验笔记")
-      await click("桌面端实验笔记")
-      await click("确认选择 · 1")
+      await until("remembered",()=>find("改选 · 2 条"))
+      await trace("rememberedafterrestart")
       await click("更新蒸馏")
-      await until("desktop-only",()=>find("查看本机成果"),12000)
-      await click("查看本机成果")
+      await until("archive-updated",()=>find("查看并选择成果")&&document.querySelector(".conversation")?.innerText.includes("修订 1 章"),30000)
+      await click("查看并选择成果")
+      await click("更新蒸馏")
+      await until("archive-unchanged",()=>document.querySelector(".conversation")?.innerText.includes("本轮资料没有变化"))
+      await click("查看并选择成果")
     }
     if(long){
       await until("incremental",()=>find("更新蒸馏"))

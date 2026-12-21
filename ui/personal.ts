@@ -239,7 +239,7 @@ export class Review {
       allStart.textContent=query.value.trim()?"蒸馏所选范围":known?(saved.finished?"更新蒸馏":"继续蒸馏"):"蒸馏全部"
       privacy.hidden=!history
     }
-    const privacy=note("开始蒸馏时才提交勾选清单。助手读取的内容可能发送到所选模型。")
+    const privacy=note("仅蒸馏已勾选的对话。ChatGPT 勾选会在本机保留，可随时改选。")
     const begin=async()=>{
       if(allStart.disabled)return
       allStart.disabled=true
@@ -441,7 +441,7 @@ export class Review {
       ready=true
       reset.hidden=!data.revision||!!data.unstructured
       history.hidden=!data.log?.length
-      // File and chat consent applies to this invocation only.
+      // Local session selections are per-run. Only selected ChatGPT IDs persist.
       renderFiles()
       extra.open=!!(query.value||guide.value)
       const t=data.stats
@@ -449,7 +449,7 @@ export class Review {
       status.textContent=data.revision&&data.framework!==5?"新版首次整理会归档旧草稿，已发布知识不变。":data.revision?
         "已保存 "+data.topics.length+" 章"+(t?.cited?" · 本轮引用 "+t.cited+" 份资料":"")+
         (data.changes?.missing?" · "+data.changes.missing+" 份来源未找到":"")+
-        (uncited?" · "+uncited+" 条对话未引用，见记录":"")+(data.chats?" · 重新读取对话需勾选。":""):""
+        (uncited?" · "+uncited+" 条对话未引用，见记录":""):""
       sourceNote.textContent=data.framework===5&&data.finished?"默认只整理新增和变化的资料，未改动的章节保留。":sourceHint
       if(data.transfer?.imported)status.textContent+=(status.textContent?" · ":"")+"从本机文件识别 "+data.transfer.imported+" 章"
       if(data.transfer?.skipped)status.textContent+="　"+data.transfer.skipped+" 份成果文件无法读取"
@@ -457,7 +457,13 @@ export class Review {
       if(!memory&&!skill&&!data.revision&&!data.topics.length&&!this.saved.size)status.textContent="未找到个人研究资料，可选择对话或添加原件。"
       render()
     }
-    void api<Save>("knowledgeOpen",{library:true,preview:true}).then(apply).catch(e=>{status.textContent=String(e)})
+    localChats.disabled=changeChats.disabled=true
+    void Promise.all([api<Save>("knowledgeOpen",{library:true,preview:true}),api<{selected:string[]}>("chatImports")])
+      .then(([data,last])=>{
+        chats.selected=new Set(last.selected)
+        localChats.disabled=changeChats.disabled=false
+        apply(data)
+      }).catch(e=>{status.textContent=String(e)})
     ai.append(deployed,results,row(found,space(),allStart),sourceNote,row(localChats,space(),changeChats),privacy,files,status,extra,row(history,space(),folder,reset))
     page.append(ai)
     return wrap("review-list",row(tabs.root),page)

@@ -90,13 +90,24 @@ enabled=false
         import zipfile
         with zipfile.ZipFile(project/"synthetic-chat.zip","w") as z:
             def thread(title,visible):
-                return dict(title=title,current_node="a",mapping={
+                return dict(conversation_id="source-"+key(title),title=title,current_node="a",mapping={
                     "u":dict(message=dict(author=dict(role="user"),content=dict(parts=[visible]))),
                     "a":dict(parent="u",message=dict(author=dict(role="assistant"),content=dict(parts=["PUBLIC_ANSWER"]))),
                     "other":dict(parent="u",message=dict(author=dict(role="assistant"),content=dict(parts=["WRONG_BRANCH"])))})
             z.writestr("conversations-000.json",json.dumps([thread("不选的聊天","UNSELECTED_QUESTION")]))
             z.writestr("conversations-001.json",json.dumps([thread("相位漂移复测","SELECTED_QUESTION")]))
             z.writestr("attachments/test.txt","NEVER_SEND_ATTACHMENTS")
+        if not all_scope:
+            from zipfile import ZipFile
+            drop=exe.parent/"ChatGPT"
+            drop.mkdir(exist_ok=True)
+            primary=thread("桌面端实验笔记","CHATGPT_VERSION_1")
+            primary.update(conversation_id="wanted",update_time=1700000010)
+            archived=thread("归档的桌面对话","UNSELECTED_QUESTION")
+            archived.update(is_archived=True)
+            with ZipFile(drop/"old.zip","w") as z:
+                z.writestr("conversations.json",json.dumps([primary,archived]))
+            server.send_study=lambda *args:False
         server.seen=False
         server.response_text="# 光学台架 | 双镜标定\n依据："+source_id+"\n## MEMORY\n两个光阑处光点的位置用于标定。\n## SKILL\n小角度逐镜扰动，先核对机械角单位再计算灵敏度。"
         if all_scope and not claude:
@@ -136,17 +147,25 @@ enabled=false
             prompt=json.dumps(body,ensure_ascii=False)
             if 'Twin.md' not in prompt:return None
             assert all(v not in prompt for v in ("study_next","study_catalog","mcp__labrelay__","artifact-template-operating-calendar","INSTALLED_ONLY","RAW_CHAT_SHOULD_NOT_ENTER","synthetic@example","镜子小角扰动"))
+            assert not any(n in prompt for n in ("past.jsonl","claude-history.jsonl","synthetic-chat.zip","不选的聊天","归档中的接线图","探测器标定","UNSELECTED_QUESTION","read_thread","DesktopChats","CHATGPT_VERSION_"))
+            if not all_scope and not claude and server.turn:
+                assert server.turn==1 and "桌面端实验笔记" in prompt and "变化 1 份" in prompt
+                assert all(s not in prompt for s in ("相位漂移复测","detail.md","codex-history.jsonl","old.zip","new.zip"))
+                clips=[p for p in root.rglob("LabTwin-chat-*.md") if p.name in prompt]
+                assert len(clips)==1 and "CHATGPT_VERSION_2" in clips[0].read_text("utf8")
+                server.response_text="# 光学台架 | 双镜标定\n依据："+source_id+" s"+key("chatgpt\nwanted")+"\n## SKILL\n根据导出包修订，按小角度复查灵敏度。"
+                return None
             assert all((n in prompt)!=all_scope for n in ("codex-history.jsonl","LabTwin-chat-","相位漂移复测"))
-            assert not any(n in prompt for n in ("past.jsonl","claude-history.jsonl","synthetic-chat.zip","不选的聊天","归档中的接线图","探测器标定","UNSELECTED_QUESTION"))
             if not all_scope:
                 clips=list(root.rglob("LabTwin-chat-*.md"))
-                assert len(clips)==2
+                assert len(clips)==3
                 excerpt="\n".join(p.read_text(encoding="utf8") for p in clips)
                 assert "COMPRESSED_ANSWER" in excerpt and "NO_COMMAND" not in excerpt
-                assert "DESKTOP_QUESTION" not in excerpt and "DESKTOP_ANSWER" not in excerpt
-                assert all(v in prompt for v in ("threadId","wanted","桌面端实验笔记","read_thread"))
-                assert not any(v in prompt for v in ("归档的桌面对话","普通对话 0","UNSELECTED_SUMMARY","DesktopChats"))
-                assert not list(root.rglob("choice.json"))
+                assert "CHATGPT_VERSION_1" in excerpt and "桌面端实验笔记" in prompt
+                if not claude:
+                    changed={**thread("桌面端实验笔记","CHATGPT_VERSION_2"),"conversation_id":"wanted","update_time":1700000020}
+                    with ZipFile(drop/"new.zip","w") as z:
+                        z.writestr("conversations_000.json",json.dumps([archived,changed,thread("相位漂移复测","SELECTED_QUESTION")]))
                 assert "SELECTED_QUESTION" in excerpt and "PUBLIC_ANSWER" in excerpt
                 assert not any(text in excerpt for text in ("UNSELECTED_QUESTION","WRONG_BRANCH","NEVER_SEND_ATTACHMENTS"))
             assert "detail.md" in prompt
@@ -166,34 +185,32 @@ enabled=false
         desk=win.checked(win.create_desk(name,None,None,0,0x8F,None))
         threading.Thread(target=server.serve_forever,daemon=True).start()
         try:
-            with ThreadPoolExecutor(max_workers=2) as pool:
-                if not all_scope:
-                    script=journey.ROOT/"tests/desktop_chats.mjs"
-                    helper=pool.submit(subprocess.run,["node",script,root],timeout=70,check=True)
+            with ThreadPoolExecutor(max_workers=1) as pool:
                 pool.submit(exercise,desk,name,exe,root,env).result(timeout=230)
-                if not all_scope:helper.result()
+                if not all_scope and not claude:
+                    assert not list(root.rglob("LabTwin-chat-*.md"))
+                    pool.submit(journey.exercise,desk,name,exe,root,2,env).result(timeout=180)
             saved=root/"Knowledge"/"library"
             assert server.seen
             if not claude:assert len(list(saved.glob("Archive-*/keep.md")))==1
             state=json.loads((saved/"Drafts/progress.json").read_text(encoding="utf8"))
             assert sum(s["kind"]=="chat" for s in state["sources"].values())==(0 if all_scope else 4)
             assert not list(root.rglob("LabTwin-chat-*.md"))
-            assert state["finished"] and state["stats"]["chapters"]==2 and state["stats"]["cited"]==1
+            assert state["finished"] and state["stats"]["chapters"]==2 and state["stats"]["cited"]==(2 if not all_scope and not claude else 1)
             if all_scope and not claude:
                 assert server.turn==3 and not state.get("unfinished")
                 assert "长文末尾已到达" in str(state["topics"]) and "更新后先校准偏置" in str(state["topics"])
                 print("PASS: interrupted manuscript, resumed chapter, changed-file only and unchanged skip")
             assert bool(state["chats"])!=all_scope and state["framework"]==5
             if not all_scope:
-                assert not list((root/"LOCALAPPDATA/LabTwin/DesktopChats").rglob("response-*.json"))
-                assert not list(root.rglob("choice.json"))
-                tasks=list((root/"Knowledge/Requests").glob("study-*.md"))
-                assert len(tasks)==(1 if claude else 2)
-                if not claude:assert server.turn==1, "A desktop-only update should not start a second CLI session."
-                task=tasks[0].read_text("utf8")
-                assert "wanted" in task and "桌面端实验笔记" in task and "read_thread" in task
-                assert not any(x in task for x in ("普通对话 0","归档的桌面对话","RAW_CHAT_SHOULD_NOT_ENTER"))
-                print("PASS: selection returned locally, agent received selected ChatGPT ID and title only at distillation")
+                registry=json.loads((root/"LOCALAPPDATA/LabTwin/chat-imports.json").read_bytes())
+                assert len(registry["files"])==1 and len(registry["selected"])==2
+                assert "CHATGPT_VERSION" not in str(registry)
+                assert not (root/"Knowledge/Requests").exists()
+                if not claude:
+                    assert server.turn==2 and "导出包修订" in str(state["topics"])
+                    print("PASS: process restart, stable thread IDs, only changed conversation delivered, unchanged rerun skipped")
+                print("PASS: selected exports only, remembered ZIP + auto-discovery, no external handoff")
             assert "INSTALLATION_SHOULD_NOT_ENTER" not in str(state)
             assert len(list((root/"Knowledge"/bot/"Published/v1").rglob("*.md")))==2
             assert not (root/"Knowledge"/bot/"Drafts").exists()

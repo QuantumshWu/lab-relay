@@ -150,6 +150,11 @@ pub fn assert_fixture(){
         if pilot in ("live","study-live"):
             # CLI authentication can come from the installed profile in an opt-in
             # live probe. Its Memory/Skills are never part of the fixture library.
+            conversations=src/"conversations.rs"
+            if pilot=="study-live":
+                # Never enumerate the operator's own local session directories.
+                body=conversations.read_text(encoding="utf8")
+                conversations.write_text(body.replace('if args["local"]==true{local(&mut skipped)}','if false{local(&mut skipped)}'),encoding="utf8")
             scanner=src/"materials.rs"
             scanner.write_text(scanner.read_text(encoding="utf8").replace('("CODEX_HOME",".codex")','("LABTWIN_EMPTY_TEST_HOME",".codex")'),encoding="utf8")
             code=code.replace('["LABRELAY_HOME", "CODEX_HOME", "USERPROFILE"]','["LABRELAY_HOME", "USERPROFILE"]')
@@ -178,6 +183,7 @@ fn open_portal(url:&str)->bool{
         core=(ROOT/"tests/journey.js").read_text(encoding="utf8").split("  try{\n    if(resumed)")[0]
         script = "tests/study_live.js" if pilot=="study-live" else "tests/study.js" if pilot in ("study","study-claude") else "tests/chooser.js" if pilot=="chooser" else "tests/quick.js" if pilot in ("quick","live","quick-claude") else "tests/pilot.js"
         if pilot in ("study","study-claude"):core+="  const includeChats="+("false" if study_all else "true")+";\n"
+        if pilot=="study-live":core+="  const chatProof="+("true" if study_all else "false")+";\n"
         if review_size:
             assert pilot=="live" and type(review_size) is int and 0<review_size<=1500
             core+="  const reviewCount="+str(review_size)+";\n"
@@ -209,11 +215,6 @@ fn open_portal(url:&str)->bool{
     }
 ''')
     if pilot in ("study","study-claude"):
-        # Exercise the real file exchange without opening an external chat.
-        bridge=src/"conversations/desktop.rs"
-        code=bridge.read_text(encoding="utf8")
-        assert code.count("crate::open(&url).is_ok()")==1
-        bridge.write_text(code.replace('crate::open(&url).is_ok()', 'url.starts_with("codex://new?path=")').replace('crate::open(&url)', 'Ok(json!({"opened":url.starts_with("codex://new?path=")}))'),encoding="utf8")
         # In the study fixture only, stop at the real deployment commit. No
         # Docker/Bot binding in this test; check the prepared materials on disk.
         quick=src/"jobs/quick.rs"
