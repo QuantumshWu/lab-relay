@@ -22,6 +22,59 @@ export async function task<T>(label:string,job:()=>Promise<T>):Promise<T>{
   try{return await job()}finally{busy=false;view.inert=false}
 }
 export const words=(t:string,cls="copy")=>el("div",cls,t)
+export function summaryLabel(title:string){
+  const summary=el("summary","",title)
+  // The Fluent dialog supports dragging its background. A disclosure is
+  // interactive, so let the browser toggle it without starting a drag.
+  summary.addEventListener("pointerdown",e=>e.stopPropagation())
+  return summary
+}
+type LogEntry={seq?:number;time:number;kind:string;text:string}
+// A single expandable paragraph per run of local activity. Keep the
+// assistant's updates and all failures at their actual position in time.
+export function studyLog(rows:LogEntry[],names:Record<string,string>,panel:HTMLElement){
+  const items:HTMLElement[]=[]
+  const open=new Set([...panel.querySelectorAll("details[open]")].map(v=>v.getAttribute("data-group")))
+  let actions:LogEntry[]=[]
+  const clock=(v:LogEntry)=>new Date(v.time).toLocaleTimeString("zh-CN",{hour12:false})
+  const flush=()=>{
+    if(!actions.length)return
+    const first=actions[0]!
+    const last=actions.at(-1)!
+    const caption=clock(first)+" · 本机操作"
+    if(actions.length===1)items.push(wrap("vbox",note(caption),words(last.text)))
+    else{
+      const d=el("details","wizard-details")
+      const key=String(first.seq??first.time)
+      d.setAttribute("data-group",key)
+      d.open=open.has(key)
+      const labels=new Map<string,number>()
+      for(const step of actions)labels.set(step.text,(labels.get(step.text)??0)+1)
+      const recent=last.text.split(" · ")[0]
+      if(labels.size===1)items.push(wrap("vbox",note(caption),words(last.text+" × "+actions.length)))
+      else{
+        d.append(summaryLabel("完成 "+actions.length+" 次操作 · 最近"+recent))
+        for(const [label,n] of labels)d.append(words(label+(n>1?" × "+n:"")))
+        items.push(wrap("vbox",note(caption),d))
+      }
+    }
+    actions=[]
+  }
+  for(const item of rows){
+    if(!item.text.trim())continue
+    if(item.kind==="native"){
+      if(item.text.includes(" · 开始 "))continue
+      const text=item.text.includes("〔已隐藏")?"本机操作已完成（旧版未记录具体内容）":item.text
+      actions.push({...item,text});continue
+    }
+    flush()
+    const text=item.kind==="error"&&item.text.includes("〔已隐藏")?
+      "本机操作未完成"+(item.text.match(/\(-?\d+\)/)?.[0]??""):item.text
+    items.push(wrap("vbox",note(clock(item)+" · "+(names[item.kind]??"记录")),words(text)))
+  }
+  flush()
+  return items
+}
 export const note=(t:string)=>words(t,'note-long')
 export const info=(t:string,warn=false)=>words(t,warn?'info warn':'info')
 export const space=()=>el('span','spacer')

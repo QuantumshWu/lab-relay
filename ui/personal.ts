@@ -1,5 +1,6 @@
 import {api} from "./api.js"
-import {action,area,ask,el,field,input,note,row,space,words,wrap} from "./view.js"
+import {chooseChats,emptyChats} from "./conversations.js"
+import {action,area,ask,el,field,input,note,row,space,studyLog,summaryLabel,words,wrap} from "./view.js"
 import {ComboBox,Dialog,Segmented,checkBox,setChecked,form,row as setting,ruledList} from "./zlc/fluent/index.js"
 
 type Settings = {model:string;effort:string;access:string;speed:string}
@@ -163,7 +164,7 @@ export class Review {
     }
     return [...this.sources.values()].filter(v=>v.key!==x.key&&v.source===x.source&&paths.has(v.location?.toLowerCase()??""))
   }
-  task?:{scope:"all"|"custom";query:string;instructions:string;paths:string[];chats:boolean;exports:string[];revision:number}
+  task?:{scope:"all"|"custom";query:string;instructions:string;paths:string[];conversationIds:string[];revision:number}
   private originalFiles=new Set<string>()
   async includeApprovedCopies(id:string){
     if(!this.originalFiles.size)return
@@ -193,32 +194,49 @@ export class Review {
     query.setAttribute("aria-label","研究范围")
     const guide=area("","整理要求","告诉助手你最希望保留的经验、项目或约定。",3800)
     guide.rows=2
-    const paths=new Set<string>(),exports=new Set<string>()
+    const paths=new Set<string>()
+    let local=emptyChats(),imports=emptyChats()
     const files=wrap("vbox")
-    const localChats=checkBox("包含本机 Codex / Claude Code 对话",()=>refreshButton())
+    const localChats=checkBox("包含本机 Codex / Claude Code 对话",on=>{
+      if(!on){local=emptyChats();refreshButton();return}
+      setChecked(localChats,false)
+      void selectChats(true)
+    })
+    const changeChats=action("改选",()=>selectChats(true),"quiet")
+    async function selectChats(onMachine:boolean){
+      try{
+        const result=await chooseChats(onMachine?local:imports,onMachine)
+        if(result){if(onMachine)local=result;else imports=result}
+      }catch(e){status.textContent=e instanceof Error?e.message:String(e)}
+      finally{refreshButton()}
+    }
     const extra=el("details","wizard-details")
     let ready=false
-    const pick=async(folder:boolean,archive=false)=>{
-      const chosen=await api<string[]>("studyPick",{folder,export:archive})
-      for(const path of chosen)(archive?exports:paths).add(path)
+    const pick=async(folder:boolean)=>{
+      const chosen=await api<string[]>("studyPick",{folder})
+      for(const path of chosen)paths.add(path)
       renderFiles()
     }
     function renderFiles(){
       files.replaceChildren()
-      for(const path of [...paths,...exports]){
-        const remove=action("移除",()=>{paths.delete(path);exports.delete(path);renderFiles()})
+      for(const path of paths){
+        const remove=action("移除",()=>{paths.delete(path);renderFiles()})
         const name=note(path.split(/[\\/]/).pop()||path);name.title=path
         files.append(row(name,space(),remove))
       }
       refreshButton()
     }
     function refreshButton(){
-      const history=localChats.getAttribute("aria-checked")==="true"||exports.size>0
+      const history=local.selected.size+imports.selected.size
+      setChecked(localChats,!!local.selected.size)
+      changeChats.hidden=!local.selected.size
+      changeChats.textContent="改选 · "+local.selected.size+" 条"
+      exported.textContent=imports.selected.size?"导出对话 · "+imports.selected.size+" 条":"选 ChatGPT 导出包"
       allStart.disabled=!ready||!(memory||skill||history||paths.size||query.value.trim())
       allStart.textContent=query.value.trim()?"蒸馏所选范围":saved.framework===5&&saved.revision&&!saved.finished?"继续蒸馏":"蒸馏全部"
       privacy.hidden=!history
     }
-    const privacy=note("对话包含本人发言和助手答复。助手会按本机权限查阅原件，相关内容可能发送至所选模型。")
+    const privacy=note("只提供勾选的对话。所选问答可能发送至配置助手使用的模型。")
     const begin=async()=>{
       if(allStart.disabled)return
       allStart.disabled=true
@@ -227,18 +245,18 @@ export class Review {
           saved=await api<Save>("knowledgeClear",{id,studyId,revision:saved.revision})
         const term=query.value.trim()
         this.task={scope:term||paths.size?"custom":"all",query:term,
-          instructions:guide.value.trim(),paths:[...paths],exports:[...exports],
-          chats:localChats.getAttribute("aria-checked")==="true",revision:saved.revision}
+          instructions:guide.value.trim(),paths:[...paths],
+          conversationIds:[...new Set([...local.selected,...imports.selected])],revision:saved.revision}
         dialog.close("study")
       }catch(error){refreshButton();status.textContent=String(error)}
     }
     const allStart=action("蒸馏全部",begin,"primary")
     allStart.disabled=true
     query.oninput=refreshButton
-    const exported=action("选 ChatGPT 导出包",()=>pick(false,true),"quiet")
+    const exported=action("选 ChatGPT 导出包",()=>selectChats(false),"quiet")
     exported.title="可选择 ChatGPT 或 Claude 的对话 ZIP、JSON。不会自动读取云端。"
     const browse=action("添加文件",()=>pick(false))
-    extra.append(el("summary","","自选范围与补充资料（可选）"),wrap("section-body",query,guide,
+    extra.append(summaryLabel("自选范围与补充资料（可选）"),wrap("section-body",query,guide,
       row(browse,action("授权项目目录",()=>pick(true)),space()),
       note("选择目录表示允许助手直接查阅其中相关原件。发布原件仍需在成果中勾选。")))
     const folder=action("打开成果",()=>api("knowledgeFolder",{id:studyId||id}))
@@ -246,10 +264,8 @@ export class Review {
       const log=new Dialog("蒸馏记录")
       log.content.classList.add("detail-dialog")
       const names:Record<string,string>={assistant:"助手",answer:"你",question:"访谈",message:"助手",step:"进度",action:"工具",ok:"结果",wait:"等待",error:"未完成",finish:"本轮结束",native:"本机工具",plan:"计划",cli:"客户端",connected:"连接",delivery:"交接"}
-      for(const item of saved.log??[]){
-        log.content.append(wrap("vbox",note(new Date(item.time).toLocaleString("zh-CN",{hour12:false})+" · "+(names[item.kind]??"记录")),words(item.text)))
-      }
-      if(saved.report)log.content.append(words(saved.report))
+      log.content.append(...studyLog(saved.log??[],names,log.content))
+      if(saved.report&&!saved.log?.some(e=>e.text===saved.report))log.content.append(words(saved.report))
       log.addAction("关闭","ok","primary")
       await log.open()
     })
@@ -263,7 +279,7 @@ export class Review {
         if(prev){this.drafts.set(x.key,prev);this.chosen.set(x.key,prev)}
         else{this.drafts.delete(x.key);this.chosen.delete(x.key)}
       }
-      this.originalFiles.clear();paths.clear();exports.clear();setChecked(localChats,false);apply(data);changed()
+      this.originalFiles.clear();paths.clear();local=emptyChats();imports=emptyChats();apply(data);changed()
     })
     reset.hidden=true
     const sections:Record<string,string>={OVERVIEW:"研究地图",SOUL:"研究与交流习惯",MEMORY:"研究记忆",SKILL:"操作方法",
@@ -374,7 +390,7 @@ export class Review {
           setChecked(box,this.originalFiles.has(key)||!!(prev&&this.chosen.has(prev.key)))
           body.append(box)
         }
-        extras.append(el("summary","","可选，附带研究原件 · "+candidates.length),body)
+        extras.append(summaryLabel("可选，附带研究原件 · "+candidates.length),body)
         results.append(extras)
       }
       results.scrollTop=scroll
@@ -397,11 +413,11 @@ export class Review {
       const t=data.stats
       status.textContent=data.revision&&data.framework!==5?"新版首次整理会归档旧草稿，已发布知识不变。":data.revision?
         "已保存 "+data.topics.length+" 章"+(t?.cited?" · 引用 "+t.cited+" 份资料":"")+(data.chats?" · 如需继续读取对话，请重新勾选。":""):""
-      if(!memory&&!skill&&!data.revision)status.textContent="未找到个人研究资料，可勾选本机对话或添加原件。"
+      if(!memory&&!skill&&!data.revision)status.textContent="未找到个人研究资料，可选择对话或添加原件。"
       render()
     }
     void api<Save>("knowledgeOpen",{id,studyId,preview:true}).then(apply).catch(e=>{status.textContent=String(e)})
-    ai.append(row(found,space(),allStart),sourceNote,row(localChats,space(),exported),privacy,files,status,extra,results,row(history,space(),folder,reset),
+    ai.append(row(found,space(),allStart),sourceNote,row(localChats,changeChats,space(),exported),privacy,files,status,extra,results,row(history,space(),folder,reset),
       note("确认选择只保留勾选，点部署或应用更新后才生效。"))
     page.append(ai)
     return wrap("review-list",row(tabs.root),page)

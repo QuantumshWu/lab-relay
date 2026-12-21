@@ -34,6 +34,13 @@ with sync_playwright() as playwright:
       if(op==="draft")values.draft={...values.draft,id:newId,studyId:args.previous===oldId?oldId:newId}
       if(op==="agentDiscover")values.agentDiscover[1]={kind:"claude",path:"C:/fake/Claude-Data/claude_pzs8sxrjxfjjc/claude-code/2.1.352/12345678/claude.exe",available:true,version:"2.1.352"}
       if(op==="knowledgeOpen")values.knowledgeOpen={revision:4,done:{},query:"",feedback:"已保留关键计算条件。",finished:true,questions:[{}],log:[{time:12345678,kind:"question",text:"如何选择近似？"}],topics:[{key:"testsummary",hash:"1",title:"主方程求解",section:"SKILL",domain:"数值模拟",kind:"skill",body:"核对边界条件",summary:"核对边界条件",source:"AI 蒸馏"}]}
+      if(op==="knowledgeOpen")values.knowledgeOpen.log.push(
+        {kind:"native",time:12345679,text:"命令 · 开始  〔已隐藏可能含授权或身份信息的行〕"},
+        {kind:"native",time:12345680,text:"命令 · 完成 (0)  〔已隐藏可能含授权或身份信息的行〕"},
+        {kind:"native",time:12345681,text:"检索相关记录 · 光束配置"},
+        {kind:"native",time:12345682,text:"查阅资料 · 版本更正"},
+        {kind:"error",time:12345683,text:"读取文件未完成（退出码 2）"},
+        {kind:"assistant",time:12345684,text:"已核对测量与模拟结果。"})
       if(op==="knowledgeOpen"&&window.many){
         values.knowledgeOpen.topics=Array.from({length:60},(_,n)=>({key:"k"+n,hash:"h"+n,source:"AI 蒸馏",kind:"memory",title:"任务 "+n,domain:"方向 "+Math.floor(n/10),section:"MEMORY",body:"核对观测口径",summary:"示例"}))
       }
@@ -205,6 +212,13 @@ with sync_playwright() as playwright:
     click("保存")
     btn("选择记忆与技能").click()
     btn("蒸馏全部").wait_for()
+    btn("查看记录").click()
+    record=page.locator("dialog .detail-dialog").last
+    assert "完成 3 次操作" in record.inner_text()
+    assert "已隐藏" not in record.inner_text() and "退出码 2" in record.inner_text()
+    record.locator("summary").click()
+    assert "查阅资料 · 版本更正" in record.inner_text()
+    btn("关闭").last.click()
     page.set_viewport_size({"width":460,"height":360})
     assert btn("蒸馏全部").is_enabled()
     snap("study-compact")

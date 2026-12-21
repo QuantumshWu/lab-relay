@@ -9,7 +9,7 @@ pub fn digest(data:&[u8])->String{format!("{:x}",Sha256::digest(data))}
 fn label(v:&Value,k:&str)->String{v[k].as_str().unwrap_or("").trim().to_owned()}
 fn stable(s:&str)->String{digest(s.as_bytes())[..16].to_owned()}
 fn ext(p:&Path)->String{p.extension().and_then(|n|n.to_str()).unwrap_or("").to_ascii_lowercase()}
-fn allowed_path(p:&Path)->bool{
+pub(crate) fn allowed_path(p:&Path)->bool{
     let raw=p.to_string_lossy();
     if !p.is_absolute()||p.parent().is_none()||raw.starts_with(r"\\")||raw.chars().any(char::is_control)||
         raw.chars().skip(2).any(|c|c==':')||raw.split(['\\','/']).any(|s|s==".."||s=="."){return false}
@@ -71,7 +71,7 @@ pub struct Source{
 }
 
 pub struct Library{
-    pub sources:BTreeMap<String,Source>,pub paths:Vec<PathBuf>,pub limited:usize,pub excluded:usize,
+    pub sources:BTreeMap<String,Source>,pub paths:Vec<PathBuf>,pub limited:usize,pub excluded:usize,chosen:crate::conversations::Selected,
 }
 impl Library{
     fn include_file(&mut self,file:PathBuf,kind:&str,origin:&str){
@@ -83,27 +83,11 @@ impl Library{
         self.sources.insert(id.clone(),Source{id,title:name,kind:kind.to_owned(),origin:origin.to_owned(),path:file,
             hash:stamp.to_string(),characters:0,note:String::new()});
     }
-    fn chats(&mut self){
-        for (kind,dir,origin) in [("codex","sessions","Codex"),("codex","archived_sessions","Codex"),("claude","projects","Claude Code")]{
-            let Some(base)=materials::home(kind)else{continue};
-            let mut pending=vec![(base.join(dir),0)];
-            while let Some((parent,depth))=pending.pop(){
-                if !parent.is_dir()||workspace::check_link(&parent).is_err(){continue}
-                let Ok(files)=fs::read_dir(parent)else{self.limited+=1;continue};
-                for child in files.flatten(){
-                    let p=child.path();
-                    if workspace::check_link(&p).is_err(){continue}
-                    if p.is_dir()&&(kind=="codex"||depth==0){pending.push((p,depth+1))}
-                    else if p.is_file()&&ext(&p)=="jsonl"{self.include_file(p,"chat",origin)}
-                }
-            }
-        }
-    }
     pub fn discover(cfg:&Value)->Res<Self>{
         let terms=label(cfg,"query").to_lowercase().split(|c:char|c.is_whitespace()||",，、;；".contains(c))
             .filter(|x|!x.is_empty()).take(20).map(String::from).collect::<Vec<_>>();
         let (items,limited,excluded)=materials::for_study(&terms);
-        let mut out=Self{sources:BTreeMap::new(),paths:Vec::new(),limited,excluded};
+        let mut out=Self{sources:BTreeMap::new(),paths:Vec::new(),limited,excluded,chosen:Default::default()};
         for item in items{
             let loc=label(&item,"location");
             let origin=label(&item,"source");
@@ -124,14 +108,7 @@ impl Library{
             out.sources.insert(id.clone(),Source{id,title,kind,origin,path:file,
                 hash:label(&item,"hash"),characters:raw.chars().count(),note});
         }
-        if cfg["chats"]==true{out.chats()}
-        for value in cfg["exports"].as_array().into_iter().flatten(){
-            let p=PathBuf::from(value.as_str().ok_or("请重新选择导出的聊天记录。")?);
-            if !p.is_file()||!allowed_path(&p)||!matches!(ext(&p).as_str(),"zip"|"json"|"jsonl"){
-                return Err("请选择本机 ChatGPT 或 Claude 导出的 ZIP 或 JSON。".into())
-            }
-            out.include_file(p,"export","聊天导出")
-        }
+        if let Some(ids)=cfg["conversationIds"].as_array(){out.chosen.include(ids,&mut out.sources)?}
         for path in cfg["paths"].as_array().into_iter().flatten(){
             let p=PathBuf::from(path.as_str().ok_or("请选择项目原件。")?);
             if !allowed_path(&p){return Err("请重新选择可读取的项目资料。".into())}

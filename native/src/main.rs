@@ -9,6 +9,7 @@ mod preferences;
 mod materials;
 mod knowledge;
 mod evidence;
+mod conversations;
 mod docker;
 use docker::tex;
 mod cleanup;
@@ -60,6 +61,7 @@ fn run(op:&str,a:&Value)->Result<Value,String>{
       "discoverMaterials"=>materials::discover(),
       "knowledgeOpen"|"knowledgeClear"|"knowledgePublished"|"knowledgeFolder"|"knowledgePin"=>knowledge::handle(op,a),
       "studyPick"=>evidence::pick(a),
+      "chatCatalog"=>conversations::list(a),
       "assistant"=>Ok(workspace::assistant(id)?.unwrap_or(Value::Null)),
       "saveAssistant"=>{
           let kind=a["kind"].as_str().unwrap_or("");
@@ -158,6 +160,12 @@ fn boot()->Result<(),String>{
           break;
         }
         if smoke && !matches!(req["op"].as_str(),Some("manual"|"create"|"list"|"skills"|"publish"|"rollback"|"skill"|"backup"|"restore"|"access")){continue}
+        if req["op"]=="chatCatalog"{
+          // ZIP indexing can take time. Keep window messages responsive.
+          let dest=proxy.clone();
+          std::thread::spawn(move||{let _=dest.send_event(Signal::Reply(reply(&req)));});
+          continue
+        }
         if matches!(req["op"].as_str(),Some("agentDirectory"|"audienceDirectory")){
           // Keep Cancel, poll and the owner-only path available even if the
           // Feishu directory is slow. At most one lookup per window.

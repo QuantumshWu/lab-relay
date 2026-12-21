@@ -202,6 +202,15 @@ h1.step-title{margin:0;font-size:inherit}
 .audience .ruled .controls{flex-wrap:nowrap}
 .audience .note-long{font-size:.9em}
 .audience .note-long:empty,.audience button[hidden]{display:none}
+.chat-picker input{flex:1;min-width:8em}
+.chat-picker .controls{flex-wrap:wrap}
+.chat-picker .controls .field-control{flex:0 1 auto}
+.dialog .dialog-content.chat-picker>.chat-list{width:100%;max-width:none;min-height:6em;max-height:45vh;overflow:auto;margin:0}
+.chat-picker .chat-list .list-row{display:flex;flex-direction:column;align-items:stretch;gap:2px}
+.chat-picker .chat-list .check{max-width:100%;justify-content:flex-start}
+.chat-picker .chat-list .check .words{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.chat-picker .chat-list .note-long{padding-left:1.85em;font-size:.88em;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.chat-picker .note-long:empty,.import-dialog .review-list>[hidden]{display:none}
 .audience-editor>[hidden]{display:none}
 .audience-editor .member-name{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .audience-editor .member-role{flex:0 0 auto}

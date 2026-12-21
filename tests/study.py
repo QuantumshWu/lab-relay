@@ -66,19 +66,35 @@ enabled=false
             folder=home/sub
             folder.mkdir(parents=True)
             (folder/"SKILL.md").write_text("# INSTALLED_ONLY\nINSTALLATION_SHOULD_NOT_ENTER",encoding="utf8")
-        for parent,filename in [(home/'sessions/2025/01/02','codex-history.jsonl'),(home/'archived_sessions','past.jsonl'),(source.parent,'claude-history.jsonl')]:
+        for parent,filename,tid in [(home/'sessions/2025/01/02','codex-history.jsonl','qa-current'),(home/'archived_sessions','past.jsonl','qa-past')]:
             parent.mkdir(parents=True,exist_ok=True)
-            (parent/filename).write_text('{"type":"user","message":{"role":"user","content":"RAW_CHAT_SHOULD_NOT_ENTER"}}\n')
+            (parent/filename).write_text(json.dumps(dict(type="session_meta",payload=dict(id=tid,cwd="D:/lab/Project A")))+"\n"+json.dumps(dict(type="event_msg",payload=dict(type="user_message",message="RAW_CHAT_SHOULD_NOT_ENTER")))+"\n")
+        (home/"session_index.jsonl").write_text("\n".join(json.dumps({"id":i,"thread_name":n}) for i,n in [("qa-current","双镜校准笔记"),("qa-past","归档中的接线图")]))
+        (source.parent/'claude-history.jsonl').write_text(json.dumps(dict(type="user",cwd="D:/lab/Project B",message=dict(role="user",content="探测器标定")))+"\n")
         import zipfile
         with zipfile.ZipFile(project/"synthetic-chat.zip","w") as z:
-            z.writestr("conversations-000.json",'[{"title":"RAW_CHAT_SHOULD_NOT_ENTER"}]')
+            def thread(title,visible):
+                return dict(title=title,current_node="a",mapping={
+                    "u":dict(message=dict(author=dict(role="user"),content=dict(parts=[visible]))),
+                    "a":dict(parent="u",message=dict(author=dict(role="assistant"),content=dict(parts=["PUBLIC_ANSWER"]))),
+                    "other":dict(parent="u",message=dict(author=dict(role="assistant"),content=dict(parts=["WRONG_BRANCH"])))})
+            z.writestr("conversations-000.json",json.dumps([thread("不选的聊天","UNSELECTED_QUESTION")]))
+            z.writestr("conversations-001.json",json.dumps([thread("相位漂移复测","SELECTED_QUESTION")]))
+            z.writestr("attachments/test.txt","NEVER_SEND_ATTACHMENTS")
         server.seen=False
         server.response_text="# 光学台架 | 双镜标定\n依据："+source_id+"\n## MEMORY\n两个光阑处光点的位置用于标定。\n## SKILL\n小角度逐镜扰动，先核对机械角单位再计算灵敏度。"
         def respond(body,answers):
             prompt=json.dumps(body,ensure_ascii=False)
             if 'Twin.md' not in prompt:return None
             assert all(v not in prompt for v in ("study_next","study_catalog","mcp__labrelay__","artifact-template-operating-calendar","INSTALLED_ONLY","RAW_CHAT_SHOULD_NOT_ENTER","synthetic@example","镜子小角扰动"))
-            assert all((n in prompt)!=all_scope for n in ("codex-history.jsonl","past.jsonl","claude-history.jsonl","synthetic-chat.zip"))
+            assert all((n in prompt)!=all_scope for n in ("codex-history.jsonl","LabTwin-chat-","相位漂移复测"))
+            assert not any(n in prompt for n in ("past.jsonl","claude-history.jsonl","synthetic-chat.zip","不选的聊天","归档中的接线图","探测器标定","UNSELECTED_QUESTION"))
+            if not all_scope:
+                clips=list(root.rglob("LabTwin-chat-*.md"))
+                assert len(clips)==1
+                excerpt=clips[0].read_text(encoding="utf8")
+                assert "SELECTED_QUESTION" in excerpt and "PUBLIC_ANSWER" in excerpt
+                assert not any(text in excerpt for text in ("UNSELECTED_QUESTION","WRONG_BRANCH","NEVER_SEND_ATTACHMENTS"))
             assert "detail.md" in prompt
             server.seen=True
             return None
@@ -92,6 +108,8 @@ enabled=false
             assert server.seen
             if not claude:assert len(list(saved.glob("Archive-*/keep.md")))==1
             state=json.loads((saved/"Drafts/progress.json").read_text(encoding="utf8"))
+            assert sum(s["kind"]=="chat" for s in state["sources"].values())==(0 if all_scope else 2)
+            assert not list(root.rglob("LabTwin-chat-*.md"))
             assert state["finished"] and state["stats"]["chapters"]==2 and state["stats"]["cited"]==1
             assert bool(state["chats"])!=all_scope and state["framework"]==5
             assert "INSTALLATION_SHOULD_NOT_ENTER" not in str(state)

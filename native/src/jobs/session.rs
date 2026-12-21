@@ -194,6 +194,7 @@ impl Job{
         let mut st=self.lock();
         if st.running&&!st.cancel&&st.ui["lastText"]!=msg{
             st.ui["lastText"]=json!(msg);st.push("assistant",&msg);
+            if self.cfg["task"]=="distill"{st.ui["notice"]=Value::Null;}
         }
         st.ui["draft"]=Value::Null;
     }
@@ -215,6 +216,27 @@ impl Job{
         }
     }
     fn activity(&self,kind:&str,ok:Option<bool>,name:&str,exit:Option<i64>){
+        if self.cfg["task"]=="distill"{
+            let text=super::study::activity(self,kind,name);
+            let mut s=self.lock();
+            if !s.running||s.cancel{return}
+            match ok{
+                None=>{
+                    s.ui["activity"]=json!(format!("正在{text}"));
+                    s.ui["notice"]=s.ui["activity"].clone();
+                    s.touch()
+                }
+                Some(done)=>{
+                    s.ui["activity"]=Value::Null;
+                    let result=if done{text}else if exit==Some(1)&&text.starts_with("检索相关记录"){
+                        format!("{text}（未匹配或命令未成功）")
+                    }else{format!("{text}未完成{}",exit.map(|c|format!("（退出码 {c}）")).unwrap_or_default())};
+                    s.ui["notice"]=json!(if done{format!("已完成 · {result}")}else{result.clone()});
+                    s.push(if done{"native"}else{"error"},&result);
+                }
+            }
+            return
+        }
         let mut s=self.lock();
         if !s.running||s.cancel{return}
         let caption=match kind{"command"=>"命令","file"=>"文件","search"=>"查阅",_=>"工具"};
@@ -283,6 +305,13 @@ impl Progress{
                         job.log("error","Windows 客户端的沙箱未就绪。请在本机客户端核对运行环境并重新打开向导。");
                     }
                 }
+                let text=if job.cfg["task"]=="distill"&&item["commandActions"].is_array(){
+                    let mut with_actions=text;
+                    for a in item["commandActions"].as_array().into_iter().flatten(){
+                        with_actions.push_str(&format!(" {} {} {}",field(a,"type"),field(a,"path"),field(a,"name")));
+                    }
+                    with_actions
+                }else{text};
                 job.activity("command",if end{Some(code.map(|v|v==0).unwrap_or(ok==Some(true)))}else{None},&text,code);
             }
             Some("fileChange")=>{
@@ -605,6 +634,21 @@ mod tests {
         assert!(p["ephemeral"]==true&&p["cwd"]=="instance");
         assert!(p["dynamicTools"].as_array().unwrap().iter().all(|t|
             field(t,"name").starts_with("labrelay_") && field(t,"name")!="labrelay_run_action"));
+    }
+    #[test]fn study_activity_keeps_the_operation_without_echoing_credentials(){
+        let job=Job::new(json!({"task":"distill","kind":"codex"}));
+        let command=r#"Get-Content -LiteralPath 'C:\Users\Someone\notes.md' # api_key=private"#;
+        job.activity("command",None,command,None);
+        assert!(job.snapshot()["events"].as_array().unwrap().is_empty());
+        job.activity("command",Some(true),command,Some(0));
+        job.activity("command",Some(false),"Select-String -Path C:/Users/Someone/secret",Some(2));
+        let state=job.snapshot();
+        let rows=state["events"].as_array().unwrap();
+        assert_eq!(rows.len(),2);
+        assert_eq!(rows[0]["text"],"查阅资料");
+        assert_eq!(rows[1]["kind"],"error");
+        assert!(rows[1]["text"].as_str().unwrap().contains("退出码 2"));
+        for word in ["Someone","api_key","private","已隐藏","secret"]{assert!(!state.to_string().contains(word))}
     }
     #[test] fn codex_approval_is_specific_and_does_not_grant_future_calls(){
         let j=Job::new(json!({"task":"deploy","kind":"codex"}));

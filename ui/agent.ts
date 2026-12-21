@@ -4,7 +4,7 @@ import {api,type Instance,type Result} from "./api.js"
 import {Preferences,Review,type Saved} from "./personal.js"
 import {manageLocal} from "./manage.js"
 import {deploymentAudience,type Access} from "./audience.js"
-import {action,area,ask,clearNotice,diff,el,fail,info,input,link,note,row,show,space,status,words,wrap} from "./view.js"
+import {action,area,ask,clearNotice,diff,el,fail,info,input,link,note,row,show,space,status,studyLog,summaryLabel,words,wrap} from "./view.js"
 import {ComboBox,Dialog,Segmented,command,form,row as setting,titleRow} from "./zlc/fluent/index.js"
 import {privateTest,recordPrivateReceipt} from "./operations.js"
 import qr from "qrcode-generator"
@@ -14,7 +14,7 @@ type Agent={kind:string;available:boolean;version:string;path:string;detail:stri
 type Question={organization?:Invitation;organizationName?:string;access?:Access;interview?:boolean;number?:number;limit?:number;preview?:string;nonce:number;type:string;question:string;options?:string[];action?:string;notes?:string;old?:string;title?:string;body?:string;url?:string;users?:string[];feishuName?:string}
 type ScopeCheck={total:number;granted?:number;state:string;message:string;missing?:string[];pending?:string[]}
 type Snapshot={profileDraft?:Partial<Draft>;materialsApplied?:boolean;creating?:boolean;created?:boolean;study?:{cited:number;total:number;chapters:number;questions:number};scopeCheck?:ScopeCheck;quick?:boolean;draft?:string;mode?:string;environment?:HostState;lastText?:string;run:string;rev:number;kind:string;task:string;id:string;active:boolean;status:string;
- steps:{title:string;state:string;detail?:string}[];events:{seq?:number;time:number;text:string;kind:string}[];
+ activity?:string;steps:{title:string;state:string;detail?:string}[];events:{seq?:number;time:number;text:string;kind:string}[];
  started:number;updated:number;notice:string;report:string;warning?:string;pending?:Question;percent?:number;currentAction?:string}
 
 
@@ -30,7 +30,7 @@ const types:Record<string,string>={
 
 function disclosure(title:string,...content:HTMLElement[]){
   const details=el('details','wizard-details')
-  details.append(el('summary','',title),wrap("section-body",...content))
+  details.append(summaryLabel(title),wrap("section-body",...content))
   return details
 }
 function labelled(title:string,control:HTMLInputElement|HTMLTextAreaElement){
@@ -365,7 +365,7 @@ export class AgentPanel{
             this.selections.set(job.id,this.selections.get(prior)!);this.selections.delete(prior)
           }
         }
-        this.message("你","蒸馏个人研究经验"+(study.query?" · "+study.query:"")+(study.chats?" · 含本机对话":"")+(study.exports.length?" · 含选定的对话导出":"")+(study.instructions?"\n"+study.instructions:""))
+        this.message("你","蒸馏个人研究经验"+(study.query?" · "+study.query:"")+(study.conversationIds.length?" · 已选 "+study.conversationIds.length+" 条对话":"")+(study.instructions?"\n"+study.instructions:""))
         this.beforeStudy=this.reply.value;this.reply.value="";this.reply.rows=2;this.lastEvent=0
         this.apply(job)
       })
@@ -489,13 +489,16 @@ export class AgentPanel{
     const names:Record<string,string>={assistant:agentName(j.kind),answer:"你",question:"访谈",message:"助手",step:"进度",action:"工具",ok:"结果",wait:"等待",error:"未完成",finish:"本轮结束",native:"本机工具",plan:"计划",cli:"客户端",connected:"连接",delivery:"交接"}
     const items:HTMLElement[]=[]
     if(j.mode)items.push(note(j.mode))
-    for(const x of j.events){
+    if(j.task==="distill"){
+      items.push(...studyLog(j.events,names,scroll))
+      if(j.active&&j.activity)items.push(note(j.activity))
+    }else for(const x of j.events){
       if(!x.text.trim())continue
       const clock=new Date(x.time).toLocaleTimeString('zh-CN',{hour12:false})
       items.push(wrap("vbox",note(clock+" · "+(names[x.kind]??"记录")),words(x.text)))
     }
     if(j.draft)items.push(wrap("vbox",note(agentName(j.kind)+" · 正在回复"),words(j.draft)))
-    if(j.report)items.push(words(j.report))
+    if(j.report&&j.report!==j.lastText)items.push(words(j.report))
     scroll.replaceChildren(...items)
     if(follow)requestAnimationFrame(()=>{scroll.scrollTop=scroll.scrollHeight})
     else scroll.scrollTop=position

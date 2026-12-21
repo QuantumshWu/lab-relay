@@ -1,4 +1,4 @@
-# LabTwin 1.5.1
+# LabTwin 1.5.2
 
 **[下载 LabTwin.exe · Windows x64](https://github.com/QuantumshWu/lab-relay/releases/latest/download/LabTwin.exe)**　[快速入门](docs/start.md) · [版本与校验值](VERIFICATION.md)
 
