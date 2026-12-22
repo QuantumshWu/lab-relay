@@ -1,4 +1,5 @@
-import {api} from "./api.js"
+import {api,type Release} from "./api.js"
+import {checkUpdate} from "./updates.js"
 import {action,ask,note,row,space,words,wrap} from "./view.js"
 import {Dialog,Segmented,ruledList} from "./zlc/fluent/index.js"
 import {manageAudience} from "./audience.js"
@@ -33,12 +34,25 @@ export async function manageLocal(selected:string,onRemoved:(id:string)=>Promise
   )
   d.content.append(row(tabs.root,space(),refresh),portals,hint,list,feedback)
   const close=d.addAction("关闭","done")
+  let release:Release|undefined
+  const look=action("检查更新",async()=>{
+    look.disabled=true;feedback.textContent="正在检查更新…"
+    try{
+      const found=await checkUpdate()
+      feedback.textContent=found.detail
+      if(found.available)look.replaceWith(action("更新到 v"+found.version,()=>{release=found;d.close("update")},"primary"))
+    }catch(e){feedback.textContent=e instanceof Error?e.message:String(e)}
+    look.disabled=false
+  },"quiet")
+  const about=row(note("LabTwin v"+__VERSION__),look)
+  about.classList.add("about")
+  d.actions.prepend(about)
   d.root.addEventListener("cancel",e=>{if(changing){e.preventDefault();e.stopImmediatePropagation()}},true)
   const names=new Map<string,string>()
   function busy(on:boolean){
     changing=on
     close.disabled=refresh.disabled=on
-    list.inert=tabs.root.inert=on
+    list.inert=tabs.root.inert=about.inert=on
   }
   async function change(fn:()=>Promise<string>){
     if(changing)return
@@ -154,4 +168,5 @@ export async function manageLocal(selected:string,onRemoved:(id:string)=>Promise
   void load()
   await opened
   generation++
+  return release
 }

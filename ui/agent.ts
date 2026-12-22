@@ -1,6 +1,7 @@
 import type {HostState} from "./host.js"
 import {installInfo} from "./host.js"
-import {api,type Instance,type Result} from "./api.js"
+import {api,type Instance,type Release,type Result} from "./api.js"
+import {checkUpdate,installUpdate,updateRobots} from "./updates.js"
 import {Preferences,Review,type Saved} from "./personal.js"
 import {manageLocal} from "./manage.js"
 import {deploymentAudience,type Access} from "./audience.js"
@@ -140,6 +141,7 @@ export class AgentPanel{
   private counter=note("")
   private logs=action("详情",()=>this.details())
   private logPanel?:Dialog
+  private release?:Release
   private lastEvent=0
   private picker=new ComboBox(v=>void this.change(String(v??"")).catch(fail))
   constructor(private host:HTMLElement){
@@ -255,14 +257,31 @@ export class AgentPanel{
     }
     const manage=action("管理",()=>this.manage(),"quiet","管理成员、本机机器人和镜像")
     manage.classList.add("manage-local")
-    this.bar.replaceChildren(wrap("field-control target-picker",this.picker.root),manage,space(),models("operator"),models("robot"))
+    const release=this.release
+    const update=release?[action("更新到 v"+release.version,()=>this.update(release))]:[]
+    this.bar.replaceChildren(wrap("field-control target-picker",this.picker.root),manage,...update,space(),models("operator"),models("robot"))
     this.reply.placeholder="告诉 "+agentName(this.operator.kind)+" 要做什么…"
+  }
+  /** After an update first renew the robots in use. Then look for a new version now and again. */
+  async updates(replaced:boolean){
+    if(replaced)await this.work(async()=>{await updateRobots(this.bots);await this.refresh()})
+    const look=async()=>{
+      const found=await checkUpdate().catch(()=>undefined)
+      if(!found?.available||found.version===this.release?.version)return
+      this.release=found;this.top()
+    }
+    window.setInterval(()=>void look(),6*3_600_000)
+    await look()
+  }
+  private async update(release:Release){
+    if(!this.active&&!this.busy&&await this.close())await installUpdate(release)
   }
   private async manage(){
     if(this.active||this.busy)return
     this.busy=true
+    let release:Release|undefined
     try{
-      await manageLocal(this.selected,async id=>{
+      release=await manageLocal(this.selected,async id=>{
         this.selections.delete(id)
         recordPrivateReceipt(id,false)
         if(this.last?.id===id)this.last=undefined
@@ -278,6 +297,7 @@ export class AgentPanel{
       })
       await this.refresh()
     }finally{this.busy=false;this.enabled()}
+    if(release)await this.update(release)
   }
   private enabled(){
     this.submit.disabled=this.busy||!this.reply.value.trim()||this.reply.disabled

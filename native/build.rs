@@ -10,7 +10,14 @@ fn embed(path:&Path,root:&Path,src:&mut String){
         if rel.contains("__pycache__") || rel.starts_with('.') {continue}
         let ext=p.extension().unwrap_or_default().to_str().unwrap();
         assert!(matches!(ext,"js"|"html"|"css"|"md"|"yaml"|"py"|"env"),"unexpected file {rel}");
-        src.push_str(&format!("({rel:?}, include_bytes!({:?})),\n",p.canonicalize().unwrap()));
+        let mut file=p.canonicalize().unwrap();
+        if rel=="compose.yaml" {
+            // Every version differs here, so an update always renews the robots and their model process.
+            let text=fs::read_to_string(&file).unwrap();
+            file=PathBuf::from(env::var("OUT_DIR").unwrap()).join("compose.yaml");
+            fs::write(&file,format!("{}\n# LabTwin {}\n",text.trim_end(),env!("CARGO_PKG_VERSION"))).unwrap();
+        }
+        src.push_str(&format!("({rel:?}, include_bytes!({file:?})),\n"));
     }
 }
 fn main() {

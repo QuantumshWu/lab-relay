@@ -37,7 +37,7 @@ try{
     try{rmSync(work,{recursive:true,force:true,maxRetries:12,retryDelay:450})}catch{console.warn("Windows is still using the temporary WebView2 test profile.")}
   }
 }
-if(process.argv.includes('--ui'))run('python',['-B','tests/render.py'])
+if(process.argv.includes('--ui'))for(const name of ['render','update'])run('python',['-B',`tests/${name}.py`])
 if(process.argv.includes('--invite'))run('python',['-B','tests/feishu_invite.py'])
 if(process.argv.includes('--window'))run('python',['-B','tests/window_probe.py',file])
 // QA copies run on distinct private desktops and disposable Docker projects.

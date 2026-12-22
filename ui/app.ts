@@ -18,4 +18,4 @@ window.addEventListener("keydown",e=>{
 for(const name of ["dragover","drop"])document.addEventListener(name,e=>e.preventDefault())
 window.addEventListener("unhandledrejection",e=>fail(e.reason))
 if(location.hash==="#self-test")void smoke()
-else void chat.init().catch(fail)
+else void chat.init().then(()=>chat.updates(location.hash==="#updated")).catch(fail)

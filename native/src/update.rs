@@ -1,5 +1,6 @@
-//! An opt-in, read-only public release channel. Never run a downloaded binary or
-//! accept an arbitrary URL, command, destination or image name from the feed.
+//! Updates from the owner's public GitHub releases. Only a program that carries the
+//! owner's signature replaces this one. Never accept an arbitrary URL, command,
+//! destination or image name from the feed.
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -8,16 +9,20 @@ use std::io::{Read, Write};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{SystemTime, UNIX_EPOCH};
-use windows_sys::Win32::Security::Cryptography::*;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use windows_sys::Win32::{Security::Cryptography::*,
+    System::Registry::{RegGetValueW,HKEY_CURRENT_USER,RRF_RT_REG_DWORD,RRF_RT_REG_SZ}};
 
 type Res<T> = Result<T,String>;
 const VERSION:&str = env!("CARGO_PKG_VERSION");
+/// Where releases come from, and the RSA-3072 key that signs every one of them.
+const REPO:&str = "QuantumshWu/lab-relay";
+const KEY:&str = "2wIpJqRKjfzgZKFha5jU0msqHwiL-i2cRfU7WhYSKQxH9cwUc8alhTSSCe4ARJNufjqmWbTNFoPRpEIFF5k2GtmE9xO0sWBj3GotbeoOhVLjhBhs79mAto2v-r7_5yvI9sKkYV8jwyQQ4r_u4nMYbSWXLbHrXp41iX2ddkNDsOwVW-94bipll7H4DjkS8ga9kvTlGq3hJFnvzq4jL8rNCJNEwPA7W5lkqMotkocnOxU72WHqiDgU1rNLmEVpYIv3V1prvBRgrSIwnmR-n4b8CNCrg8kaOsrePgzU_zh82ItmEt1JbIp-HZObltfY1qfyLViUBvhPdLi14C0JVViilYP6EGOlja3LOqd3NTy9QPe7uCzSHv08A66bN1gSk0rGpZKhFL8Xh6Aeq73ojkk1bCBCDutuU9HITpwg7BNkIGCL1RaMayoEQ6U4V5T-NBCR2XywH6kM2fJm7g76kcclkFxtDPMBpDTkqqeFfwHj7x_erD3ySAtK16Bs8uC6HJL1";
 const MAX_EXE:u64 = 128 * 1024 * 1024;
 const MAX_META:u64 = 16 * 1024;
 const INVALID:&str = "发布清单格式或来源不正确。";
 const DISK:&str = "更新文件读写失败。请检查本机权限和可用空间。";
-const NETWORK:&str = "无法从 GitHub 取得公开发行文件。请核对仓库名称、发布状态与网络。";
+const NETWORK:&str = "连不上 GitHub 的发布页。请检查网络或代理，稍后重试。";
 
 struct Channel { repo:String, modulus:Vec<u8>, auto:bool }
 impl Channel {
@@ -60,6 +65,7 @@ impl Channel {
     }
 }
 
+fn official()->Res<Channel>{Channel::parse(&json!({"repo":REPO,"publicKey":KEY}))}
 fn stamp()->u128 {SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos()}
 fn write_new(path:&Path,bytes:&[u8])->Res<()>{
     let mut out=File::create_new(path).map_err(|_|DISK)?;
@@ -122,7 +128,7 @@ impl Release {
             return Err("发布者签名校验失败。已拒绝此版本。".into())
         }
         let installed=parts(VERSION)?;
-        if candidate<installed {return Err("此渠道版本比当前版本更早，已拒绝降级。".into())}
+        if candidate<installed {return Err(format!("GitHub 上的最新版是 v{version}，低于当前的 v{VERSION}，不会降级。"))}
         Ok(Self{version:version.to_owned(),size,hash:hash.to_owned(),newer:candidate>installed})
     }
     fn check_image(&self,bytes:&[u8])->Res<()>{
@@ -134,7 +140,26 @@ impl Release {
     }
 }
 
-// Use Windows curl only, skipping the user's curlrc. Never pass flags from IPC or
+fn proxy_url(server:&str)->Option<String>{
+    let (host,port)=server.split_once(':')?;
+    let port=port.parse::<u16>().ok().filter(|n|*n>0)?;
+    (!host.is_empty() && host.bytes().all(|b|b.is_ascii_alphanumeric() || b"-.".contains(&b)))
+        .then(||format!("http://{host}:{port}"))
+}
+fn system_proxy()->Option<String>{
+    let read=|name,kind,out:&mut [u16]|{
+        let mut size=std::mem::size_of_val(out) as u32;
+        let key=windows_sys::w!("Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings");
+        // SAFETY: the buffer and its size in bytes describe the same live slice.
+        unsafe{RegGetValueW(HKEY_CURRENT_USER,key,name,kind,std::ptr::null_mut(),out.as_mut_ptr().cast(),&mut size)==0}
+    };
+    let (mut on,mut server)=([0;2],[0;256]);
+    if !read(windows_sys::w!("ProxyEnable"),RRF_RT_REG_DWORD,&mut on) || on==[0;2] ||
+        !read(windows_sys::w!("ProxyServer"),RRF_RT_REG_SZ,&mut server) {return None}
+    proxy_url(String::from_utf16_lossy(&server).trim_end_matches('\0'))
+}
+
+// Use Windows curl only, skipping the user's curlrc. The proxy of this Windows account applies. Never pass flags from IPC or
 // publish personal data. A hard read cap applies even if Content-Length is absent.
 fn fetch(url:&str,limit:u64)->Res<Vec<u8>>{
     let system=PathBuf::from(std::env::var_os("SystemRoot").ok_or(NETWORK)?);
@@ -142,10 +167,13 @@ fn fetch(url:&str,limit:u64)->Res<Vec<u8>>{
     command.env_clear().env("SystemRoot",&system).env("WINDIR",&system)
         .current_dir(system.join("System32"))
         .args(["-q","--silent","--fail","--location","--max-redirs","4","--proto","=https",
-            "--proto-redir","=https","--connect-timeout","10","--max-time",
-            if limit<=MAX_SKILLS {"25"} else {"180"},"--max-filesize"])
+            "--proto-redir","=https","--connect-timeout","10","--speed-limit","1000","--speed-time","30","--max-time",
+            if limit<=MAX_SKILLS {"25"} else {"600"},"--max-filesize"])
         .arg(limit.to_string()).arg("--url").arg(url)
         .creation_flags(0x08000000).stdin(Stdio::null()).stderr(Stdio::null()).stdout(Stdio::piped());
+    let proxies:Vec<_>=["HTTPS_PROXY","ALL_PROXY"].into_iter()
+        .filter_map(|key|Some((key,std::env::var(key).ok().filter(|v|!v.is_empty())?))).collect();
+    if proxies.is_empty(){command.envs(system_proxy().map(|p|("HTTPS_PROXY",p)));}else{command.envs(proxies);}
     let mut process=command.spawn().map_err(|_|"无法调用系统 curl.exe，请检查 Windows 组件。")?;
     let mut data=Vec::new();
     let result=process.stdout.take().ok_or(NETWORK)?.take(limit+1).read_to_end(&mut data);
@@ -157,21 +185,58 @@ fn fetch(url:&str,limit:u64)->Res<Vec<u8>>{
     Ok(data)
 }
 
+fn moved(from:&Path,to:&Path)->bool{
+    // A virus scanner may hold a new file for a moment.
+    (0..20).any(|n|{if n>0{std::thread::sleep(Duration::from_millis(150))} fs::rename(from,to).is_ok()})
+}
+fn retired(exe:&Path)->PathBuf{exe.with_extension("replaced")}
+/// A running EXE cannot be overwritten, but it can be renamed. The next start removes the retired file.
+fn swap(exe:&Path,bytes:&[u8])->Res<()>{
+    let (fresh,old)=(exe.with_extension(format!("{}.part",stamp())),retired(exe));
+    if write_new(&fresh,bytes).is_ok() && moved(exe,&old){
+        if moved(&fresh,exe){return Ok(())}
+        moved(&old,exe);
+    }
+    let _=fs::remove_file(fresh);
+    Err(DISK.into())
+}
+/// Remove the retired file. Right after an update this also waits until the old window is closed.
+pub fn clean(updated:bool){
+    let Ok(old)=std::env::current_exe().map(|exe|retired(&exe)) else{return};
+    for n in 0..if updated{60}else{1}{
+        if n>0{std::thread::sleep(Duration::from_millis(200))}
+        if !old.exists() || fs::remove_file(&old).is_ok(){break}
+    }
+}
+fn restart(exe:&Path)->Res<()>{
+    let mut next=Command::new(exe);
+    if let Some(dir)=exe.parent(){next.current_dir(dir);}
+    next.arg("--updated").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()
+        .map(|_|()).map_err(|_|"新版已就位。请关闭窗口，再重新打开 LabTwin。".into())
+}
+
 fn check(channel:&Channel,save:bool,args:&Value,base:&Path)->Res<Value>{
     let repo = &channel.repo;
     let meta=fetch(&format!("https://github.com/{repo}/releases/latest/download/labrelay.json"),MAX_META)?;
     let release=Release::verify(channel,&serde_json::from_slice(&meta).map_err(|_|INVALID)?)?;
     let v=&release.version;
     if !release.newer {
-        return Ok(json!({"version":v,"available":false,"detail":"当前已是渠道最新版本。"}));
+        return Ok(json!({"version":v,"available":false,"detail":format!("当前 v{VERSION} 已是最新版本。")}));
     }
     if !save {
-        return Ok(json!({"version":v,"available":true,"detail":format!("发现新版本 v{v}，已验证发布者签名。")}));
+        return Ok(json!({"version":v,"available":true,"detail":format!("发现新版本 v{v}，已验证发布者签名。"),
+            "team":cfg!(labtwin_team)}));
     }
+    let _lock=super::jobs::operation_lock()?;
     if let Some(expected) = args.get("version").and_then(Value::as_str)
         && expected!=v {return Err("渠道最新版本发生变化，请重新检查。".into())}
     let bytes=fetch(&format!("https://github.com/{repo}/releases/download/v{v}/LabTwin.exe"),release.size)?;
     release.check_image(&bytes)?;
+    let exe=std::env::current_exe().map_err(|_|DISK)?;
+    if swap(&exe,&bytes).is_ok(){
+        restart(&exe)?;
+        return Ok(json!({"version":v,"installed":true}))
+    }
     let updates=base.join("updates");
     fs::create_dir_all(&updates).map_err(|_|DISK)?;
     let dir=updates.join(format!("v{}-{}",v,stamp()));
@@ -180,7 +245,7 @@ fn check(channel:&Channel,save:bool,args:&Value,base:&Path)->Res<Value>{
     let path=dir.join("LabTwin.exe");
     write_new(&tmp,&bytes)?;
     fs::rename(tmp,&path).map_err(|_|DISK)?;
-    let mut detail="签名及文件摘要已验证。请手动打开新版本，当前程序和实例保持不变。";
+    let mut detail="没有权限替换当前程序。新版已核对签名，请用打开的文件夹里的程序替换它。";
     if super::open(&dir.to_string_lossy()).is_err(){
         detail="文件已验证，无法打开资源管理器。请通过保存路径手动打开。";
     }
@@ -267,7 +332,7 @@ pub fn handle(op:&str,args:&Value)->Res<Value>{
             if path.try_exists().map_err(|_|DISK)? { fs::remove_file(path).map_err(|_|DISK)?; }
             Ok(json!({}))
         }
-        "checkUpdate"|"downloadUpdate"=>check(&Channel::load(&path)?,op=="downloadUpdate",args,&base),
+        "checkUpdate"|"installUpdate"=>check(&official()?,op=="installUpdate",args,&base),
         _=>Err("未知的更新操作。".into()),
     }
 }
@@ -304,6 +369,44 @@ mod tests {
         fs::remove_file(file.with_extension("lock")).unwrap();
         fs::remove_file(file).unwrap();
         fs::remove_dir(dir).unwrap();
+    }
+    #[test]
+    fn built_in_key_is_the_published_one(){
+        assert_eq!(official().unwrap().info()["fingerprint"],"13BE065461CCD67E0A38AD5E8F7B857E3C264F9067552FA453E68C82E3987AD0");
+    }
+    #[test]
+    fn program_is_replaced_whole_or_not_at_all(){
+        let dir=std::env::temp_dir().join(format!("lr-swap-{}-{}",std::process::id(),stamp()));
+        fs::create_dir(&dir).unwrap();
+        let exe=dir.join("LabTwin-1.0.exe");
+        let files=||fs::read_dir(&dir).unwrap().map(|e|e.unwrap().file_name().into_string().unwrap()).collect::<Vec<_>>();
+        assert!(swap(&exe,b"new").is_err());
+        assert!(files().is_empty());
+        // Windows runs this copy while it is replaced, twice.
+        fs::copy(PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/ping.exe"),&exe).unwrap();
+        let mut running=Command::new(&exe).args(["-n","30","127.0.0.1"]).stdout(Stdio::null()).creation_flags(0x08000000).spawn().unwrap();
+        swap(&exe,b"second").unwrap();
+        assert_eq!(fs::read(&exe).unwrap(),b"second");
+        assert!(running.try_wait().unwrap().is_none());
+        // The retired file is still in use, so the next replacement must leave the program as it is.
+        assert!(swap(&exe,b"third").is_err());
+        assert_eq!(fs::read(&exe).unwrap(),b"second");
+        running.kill().unwrap();running.wait().unwrap();
+        assert!(moved(&retired(&exe),&dir.join("gone")));
+        swap(&exe,b"third").unwrap();
+        assert_eq!(fs::read(&exe).unwrap(),b"third");
+        assert_eq!(fs::read(retired(&exe)).unwrap(),b"second");
+        assert_eq!(files().len(),3);
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn only_a_plain_proxy_is_used(){
+        assert_eq!(proxy_url("127.0.0.1:7897").as_deref(),Some("http://127.0.0.1:7897"));
+        assert_eq!(proxy_url("proxy.example.cn:8080").as_deref(),Some("http://proxy.example.cn:8080"));
+        for server in ["","127.0.0.1","127.0.0.1:",":7897","127.0.0.1:0","127.0.0.1:99999","http://127.0.0.1:7897",
+            "http=127.0.0.1:7897;https=127.0.0.1:7897","name@127.0.0.1:7897","[::1]:7897","a b:80"] {
+            assert_eq!(proxy_url(server),None,"{server}");
+        }
     }
     #[test]
     fn version_and_source_are_strict() {

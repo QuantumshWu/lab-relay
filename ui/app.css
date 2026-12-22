@@ -190,6 +190,7 @@ h1.step-title{margin:0;font-size:inherit}
 .local-manager .list-row .controls{flex-wrap:nowrap}
 .local-manager .list-row .controls+.controls{flex-wrap:wrap}
 .local-manager .controls[hidden]{display:none}
+.dialog-actions .about{margin-inline-end:auto}
 .local-manager .list-row .spacer{flex:none}
 .local-manager .list-row{padding-block:var(--row-gap)}
 .audience .controls input{flex:1;min-width:8em}

@@ -85,7 +85,8 @@ fn run(op:&str,a:&Value)->Result<Value,String>{
         workspace::handle(op,a)
       },
       "probe"|"status"|"setup"|"feishu"|"check"|"start"|"stop"|"logs"|"pull"=>docker::handle(op,a),
-      "channel"|"subscribe"|"checkUpdate"|"downloadUpdate"|"forget"=>update::handle(op,a),
+      "channel"|"subscribe"|"checkUpdate"|"installUpdate"|"forget"=>update::handle(op,a),
+      "updateRobot"=>update_robot(id),
       "updateSkills"=>update::skills_update(),
       "skillsRevision"=>Ok(json!({"revision":update::active_skill("deploy")?.map(|s|s.0)})),
       "manual"=>{
@@ -137,7 +138,8 @@ fn resource(_:wry::WebViewId, req:Request<Vec<u8>>)->Response<Cow<'static,[u8]>>
 enum Signal { Reply(String), Exit(i32), Caption(Value), PageReady }
 fn boot()->Result<(),String>{
     let smoke=env::args().nth(1).as_deref()==Some("--self-test");
-    if !smoke{model::restore()}
+    let updated=env::args().nth(1).as_deref()==Some("--updated");
+    if !smoke{update::clean(updated);model::restore()}
     let app_dir=if smoke {
       let p=env::temp_dir().join(format!("labrelay-smoke-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos()));
       fs::create_dir(&p).map_err(|_|"无法创建隔离测试目录。")?;
@@ -163,8 +165,8 @@ fn boot()->Result<(),String>{
           break;
         }
         if smoke && !matches!(req["op"].as_str(),Some("manual"|"create"|"list"|"skills"|"publish"|"rollback"|"skill"|"backup"|"restore"|"access")){continue}
-        if matches!(req["op"].as_str(),Some("chatCatalog"|"refreshBotName")){
-          // ZIP indexing can take time. Keep window messages responsive.
+        if matches!(req["op"].as_str(),Some("chatCatalog"|"refreshBotName"|"checkUpdate"|"installUpdate"|"updateRobot")){
+          // ZIP indexing, GitHub and Docker can take time. Keep window messages responsive.
           let dest=proxy.clone();
           std::thread::spawn(move||{let _=dest.send_event(Signal::Reply(reply(&req)));});
           continue
@@ -189,14 +191,14 @@ fn boot()->Result<(),String>{
         let _=proxy.send_event(Signal::Reply(reply(&req)));
       }
     });
-    let url=if smoke{"http://labrelay.localhost/#self-test"}else{"http://labrelay.localhost/"};
+    let url=if smoke{"http://labrelay.localhost/#self-test"}else if updated{"http://labrelay.localhost/#updated"}else{"http://labrelay.localhost/"};
     let ready_proxy=events.create_proxy();
     let view=WebViewBuilder::new_with_web_context(&mut context)
       .with_custom_protocol("labrelay".into(),resource)
       .with_on_page_load_handler(move |phase,_|{
           if matches!(phase,wry::PageLoadEvent::Finished){let _=ready_proxy.send_event(Signal::PageReady);}
       })
-      .with_navigation_handler(|s|matches!(s.as_str(),"http://labrelay.localhost/"|"http://labrelay.localhost/#self-test"|"labrelay://localhost/"|"labrelay://localhost/#self-test"))
+      .with_navigation_handler(|s|matches!(s.as_str(),"http://labrelay.localhost/"|"http://labrelay.localhost/#self-test"|"http://labrelay.localhost/#updated"|"labrelay://localhost/"|"labrelay://localhost/#self-test"|"labrelay://localhost/#updated"))
       .with_download_started_handler(|_,_|false)
       .with_new_window_req_handler(|_,_|wry::NewWindowResponse::Deny)
       .with_ipc_handler(move|msg|{
@@ -281,6 +283,16 @@ fn update_running_instance(id:&str)->Result<Value,String>{
     workspace::verify_runtime(id)?;
     docker::handle("launch",&args)?;
     Ok(json!({"changed":true,"id":id,"image":image::TAG,"version":state["knowledgeVersion"]}))
+}
+
+/// The second half of an update. A robot in use gets the files of this version, one that is stopped waits for 「应用新版」.
+fn update_robot(id:&str)->Result<Value,String>{
+    let args=json!({"id":id});
+    if docker::handle("probe",&args)?["engine"]!=true || docker::handle("status",&args)?["running"]!=true{
+        return Ok(json!({"changed":false}))
+    }
+    if !docker::image_ready()?{docker::prepare_public_image()?;}
+    update_running_instance(id)
 }
 
 fn update_draft(id:&str)->Result<Value,String>{
