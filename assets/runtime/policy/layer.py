@@ -5,6 +5,7 @@ image every time. Only its own storage is writable; no Docker API is required.
 No tar extraction, command history replay or shell interpolation on restore.
 """
 import base64
+import contextlib
 import errno
 import fcntl
 import hashlib
@@ -214,17 +215,17 @@ class Changes:
         self.db=stock()
         self.release=self.db.execute("SELECT version FROM release").fetchone()[0]
         self.path=root/"current.json"
-        self.guard=None if readonly else (root/"lock").open("a")
-        # Readers use the last atomically published manifest and immutable
-        # objects. A lengthy owner computation must not stall ordinary users.
-        end=time.monotonic()+25
-        while self.guard is not None:
-            try:
-                fcntl.flock(self.guard,fcntl.LOCK_EX|fcntl.LOCK_NB)
-                break
-            except BlockingIOError:
-                if time.monotonic()>=end:raise
-                time.sleep(.2)
+        self.load()
+
+    @contextlib.contextmanager
+    def alone(self):
+        """For the moment of a change, never for the length of a command. Commands of the same owner run side by side."""
+        with (self.root/"lock").open("a") as gate:
+            fcntl.flock(gate.fileno(),fcntl.LOCK_EX)
+            yield
+
+    def load(self):
+        """The last manifest. It is replaced as a whole and its objects never change, so reading needs no lock."""
         try:self.data=read_json(self.path)
         except FileNotFoundError:self.data={"format":1,"release":self.release,"tree":{},"conflicts":{}}
         if self.data.get("format")!=1:raise ValueError("Unsupported checkpoint")
@@ -268,10 +269,22 @@ class Changes:
             if attrs:record["attrs"]=attrs
         return record
 
-    def change(self,path):
+    def text(self,item,original):
+        if item is None:return original
+        if item["kind"]!="file" or self.blob(item["hash"]).stat().st_size>MAX_TEXT:return None
+        return self.blob(item["hash"]).read_bytes()
+
+    def change(self,path,entry,began):
+        """`began` is what the command found there when it started."""
         if not valid(path):raise ValueError("Invalid path")
-        entry=self.capture(path)
         original,text=origin(self.db,path)
+        stored=self.tree.get(path)
+        if stored!=began and entry["kind"]=="file":
+            # Another command has changed the same file meanwhile. Without a clean merge the last one counts.
+            base,mine,theirs=(self.text(item,text) for item in (began,entry,stored))
+            if None not in (base,mine,theirs):
+                merged=merge_packages(base,mine,theirs)[0] if path in DPKG else merge_text(base,mine,theirs)
+                if merged is not None:entry["hash"]=self.store(merged)
         if entry["kind"]=="missing" and original=="missing":
             self.tree.pop(path,None)
         else:
@@ -283,10 +296,6 @@ class Changes:
 
     def rebase(self):
         if self.old==self.release:return
-        if not self.readonly:
-            backup=self.root/"versions"
-            backup.mkdir(exist_ok=True,mode=0o700)
-            write_json(backup/(str(time.time_ns())+".json"),self.data)
         for path,item in list(self.tree.items()):
             if not valid(path):raise ValueError("Invalid checkpoint path")
             upstream,text=origin(self.db,path)
@@ -364,14 +373,25 @@ class Changes:
             os.utime(path,ns=(item["mtime"],item["mtime"]),follow_symlinks=False)
 
     def save(self,before):
-        after=catalog()
-        changed=[p for p in before.keys()|after.keys() if before.get(p)!=after.get(p)]
+        """What this command has changed goes on top of what is stored by now. Another one may have saved in between."""
         if self.readonly:raise PermissionError
-        for path in changed:self.change(path)
-        if changed or self.old!=self.release or not self.path.exists():
-            if self.path.exists():atomic(self.root/"previous.json",self.path.read_bytes())
-            write_json(self.path,self.data)
-        return changed
+        after=catalog()
+        changed={p:self.capture(p) for p in before.keys()|after.keys() if before.get(p)!=after.get(p)}
+        began,known=self.tree,self.conflicts
+        with self.alone():
+            self.load()
+            if self.old!=self.release:
+                backup=self.root/"versions"
+                backup.mkdir(exist_ok=True,mode=0o700)
+                write_json(backup/(str(time.time_ns())+".json"),self.data)
+            self.rebase()
+            for path,why in known.items():
+                if path in began and self.tree.get(path)==began[path]:self.conflicts.setdefault(path,why)
+            for path,entry in changed.items():self.change(path,entry,began.get(path))
+            if changed or self.old!=self.release or not self.path.exists():
+                if self.path.exists():atomic(self.root/"previous.json",self.path.read_bytes())
+                write_json(self.path,self.data)
+        return list(changed)
 
 
 if __name__=="__main__" and len(sys.argv)==3 and sys.argv[1]=="--index":

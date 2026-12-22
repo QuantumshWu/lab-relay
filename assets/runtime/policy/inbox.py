@@ -387,7 +387,7 @@ class Box:
             if place.kind in LOOSE and getattr(event.source,"chat_type","")=="dm" and not row.asked:
                 await either(max(.01,GO-(time.monotonic()-place.arrived)),place.halt,place.more)
                 after=line[1] if len(line)>1 else None
-                if after and not place.halt.is_set() and not live.command(after.words) and not live.stops(after.words):
+                if after and not place.halt.is_set() and not live.command(after.words):
                     after.rows[:0]=place.rows
                     after.row.also+=[*row.also,row]
                     return

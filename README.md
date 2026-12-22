@@ -1,4 +1,4 @@
-# LabTwin 1.7.3
+# LabTwin 1.7.4
 
 **[下载 LabTwin.exe · Windows x64](https://github.com/QuantumshWu/lab-relay/releases/latest/download/LabTwin.exe)**　[快速入门](docs/start.md) · [版本与校验值](VERIFICATION.md)
 
@@ -23,7 +23,7 @@ GitHub 公开版不含机构邀请。拿到实验室内部版的同学可以在�
 
 首次部署收尾可从计算绘图、中文 PDF、专业问答和飞书文档中任选一项试用。图表沿用 Zou_lab_control_v3 的科学绘图样式和 Helvetica Light，PDF 默认使用实验室模板。可临时指定风格，也可请机器人以后只为自己使用某种格式。需要源码时请明确提出。
 
-回答边生成边显示。运行中可以随时提问、补充要求或发「停」，不需要固定说法。详见[运行中继续对话](docs/research.md)。
+回答边生成边显示。运行中可以随时提问、补充要求或叫停，不需要固定说法，由模型自己判断。详见[运行中继续对话](docs/research.md)。
 
 同一台机器人的成员共享已发布的 Memory、Skills、审核通过的新增知识以及 Owner 级用户安装的公共包。每个人在不同私聊、群和话题中保留独立上下文和工作目录。权限跟随发言人，在私聊和群内 @ 时一致。
 

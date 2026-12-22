@@ -88,7 +88,9 @@ fn drain_capped(mut pipe: impl Read,cap:usize) -> std::io::Result<(String, bool)
 }
 
 fn hidden(cmd:&mut Command,seconds:u64)->Res<Capture>{captured(cmd,seconds,Stdio::null(),LIMIT)}
-fn captured(cmd:&mut Command, seconds:u64,stdin:Stdio,cap:usize)->Res<Capture>{
+fn captured(cmd:&mut Command,seconds:u64,stdin:Stdio,cap:usize)->Res<Capture>{watched(cmd,seconds,stdin,cap,&mut||{})}
+/// `look` is called again and again until the program has ended.
+fn watched(cmd:&mut Command,seconds:u64,stdin:Stdio,cap:usize,look:&mut dyn FnMut())->Res<Capture>{
     #[cfg(windows)]
     cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
     let mut child = cmd.stdin(stdin).stdout(Stdio::piped()).stderr(Stdio::piped())
@@ -105,6 +107,7 @@ fn captured(cmd:&mut Command, seconds:u64,stdin:Stdio,cap:usize)->Res<Capture>{
             let _ = child.wait();
             return Err("Docker 操作超时，最终状态未知。请检查引擎和实例状态后再试。".into());
         }
+        look();
         thread::sleep(Duration::from_millis(70));
     };
     // A detached helper might still hold a pipe even after docker.exe exited.

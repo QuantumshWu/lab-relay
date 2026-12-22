@@ -124,8 +124,8 @@ def managed_files():
         raise ValueError("Unexpected ZLC figure font")
     data["usr/local/share/fonts/labtwin/Helvetica-Light.ttf"]=face
     data["usr/local/share/fonts/labtwin/NOTICE-LabTwin.txt"]=(ROOT/"THIRD-PARTY-NOTICES.txt").read_bytes()
-    for name in ("layer.py","runner.py","boot.py"):
-        data["opt/labrelay/root/"+name]=(ROOT/"assets/runner"/name).read_bytes()
+    for file in ("runner/boot.py","runtime/policy/layer.py","runtime/policy/runner.py"):
+        data["opt/labrelay/root/"+Path(file).name]=(ROOT/"assets"/file).read_bytes()
     data["usr/local/bin/labtwin"]=(ROOT/"assets/runner/labtwin").read_bytes()
     for name in ('feishu-scopes.json','FEISHU.md'):
         data['opt/labrelay/'+name]=(OUT/name).read_bytes()

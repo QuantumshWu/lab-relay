@@ -3,6 +3,7 @@ Only selected context is passed to a child. It can request Bash in the work
 directory of the conversation, never tools for messaging or delegation.
 """
 import base64
+import http.client
 import io
 import json
 import os
@@ -53,12 +54,25 @@ def post(path,data,timeout,token=None):
             if not isinstance(e.reason,ConnectionRefusedError) or time.monotonic()>=until:raise
             live.await_models(limit=max(1,until-time.monotonic()))
 
+class Line(http.client.HTTPConnection):
+    """The job it works for can hang up. provider.py then has the computer end what it started for this request."""
+    def connect(self):
+        super().connect()
+        from . import live
+        job=live.WORK.get()
+        if job:
+            job.line=self.sock
+            if job.over:raise ConnectionAbortedError("the job has ended")
+
+class Lines(urllib.request.HTTPHandler):
+    def http_open(self,req):return self.do_open(Line,req)
+
 def send(path,data,timeout,token=None):
     headers={"Content-Type":"application/json"}
     if token:headers["X-LabTwin-Turn"]=token
     req=urllib.request.Request("http://127.0.0.1:18761/v1/"+path,
         data=json.dumps(data,ensure_ascii=False).encode(),headers=headers)
-    with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req,timeout=timeout) as res:
+    with urllib.request.build_opener(urllib.request.ProxyHandler({}),Lines()).open(req,timeout=timeout) as res:
         return json.loads(res.read(4_200_000))
 
 def current():
@@ -139,7 +153,7 @@ def delegate(args,job=None,**kwargs):
         messages=[{"role":"system","content":CHILD},{"role":"user","content":task+attachments.handed(parent.whole())}]
         deadline=time.monotonic()+1100
         for _ in range(30):
-            if time.monotonic()>=deadline or parent.cancelled or not office.authorized(ctx):break
+            if time.monotonic()>=deadline or parent.cancelled or job and job.over or not office.authorized(ctx):break
             if job:
                 for words in job.words[heard:]:messages.append({"role":"user","content":words})
                 heard=len(job.words)

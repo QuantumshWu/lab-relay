@@ -203,7 +203,7 @@ def run(task):
         result=execute(task,venv,Path("/dev/null"))
         result["hermes"]={"can_apply":False}
         return result
-    venv=initialize(True)
+    with changes.alone():venv=initialize(True)
     before=layer.catalog()
     ticket=Path("/tmp")/("lt-action-"+secrets.token_hex(12))
     result=execute(task,venv,ticket)
@@ -214,7 +214,8 @@ def run(task):
         if changes.conflicts:
             result["conflicts"]=list(changes.conflicts)[:24]
             result["output"]+="\n公共镜像与个人修改有冲突，已保留个人版和升级前的记录。请核对："+", ".join(result["conflicts"])
-        try:service_action(changes,ticket,result)
+        try:
+            with changes.alone():service_action(changes,ticket,result)
         except (ValueError, OSError, subprocess.SubprocessError) as exc:
             result["status"]=1
             result["output"]+="\n未启用正式源码。"+str(exc)[:240]
@@ -229,8 +230,6 @@ if __name__=="__main__":
     os.umask(0o022)
     try:
         result=run(json.loads(sys.stdin.buffer.readline(2_000_001)))
-    except BlockingIOError:
-        result={"error":"当前会话的环境正在使用，请稍后重试。"}
     except Exception as exc:
         result={"error":"启动独立计算环境失败，已保留已有数据。"+type(exc).__name__}
     print(json.dumps(result,ensure_ascii=True,separators=(",",":")),flush=True)

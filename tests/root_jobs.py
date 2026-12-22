@@ -1,5 +1,6 @@
 """Disposable Docker jobs, never mounted to real users, credentials or Docker API."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 from pathlib import Path
@@ -47,6 +48,8 @@ class Trial:
               "--pids-limit","256","--memory","2g","--cpus","2","--tmpfs","/opt/data:rw,nosuid,nodev,size=16m",
               "-e","LABTWIN_JOB_UID="+str(uid),*self.mount(member,"/workspace"),
               *self.mount("state","/.labtwin",not owner),*self.mount("python","/.labtwin-python",not owner)]
+        for name in ("runner.py","layer.py"):
+            args+=["--mount",f"type=bind,source={ROOT/'assets/runtime/policy'/name},destination=/opt/labrelay/root/{name},readonly"]
         if owner:args.extend(["-e","LABTWIN_OWNER_KEY="+OWNER,*self.mount("home","/root"),*self.mount("source","/.labtwin-source")])
         begin=time.monotonic()
         raw=docker(*args,"--entrypoint","/usr/bin/timeout",self.tag,"-k","5",str(timeout+180),
@@ -61,6 +64,21 @@ class Trial:
         r=self.job(*args,**kwargs)
         assert r.get("status")==0 and not r.get("timed_out"),r
         return r
+
+def together(t):
+    """Commands of the owner run side by side. What each has changed in the system is kept, also in the same file."""
+    package="printf 'Package: %s\\nStatus: install ok installed\\nArchitecture: all\\n\\n' {} >> /var/lib/dpkg/status"
+    t.check("printf '%s\\n' one two three four five > /etc/lt-list")
+    with ThreadPoolExecutor(1) as pool:
+        slow=pool.submit(t.check,"sed -i s/one/ONE/ /etc/lt-list;echo a > /opt/lt-slow;"+package.format("lt-slow")+";sleep 16")
+        time.sleep(5)
+        t.check("sed -i s/five/FIVE/ /etc/lt-list;echo b > /opt/lt-quick;"+package.format("lt-quick"))
+        assert not slow.done(),"The second command had to wait for the first."
+        slow.result()
+    t.check("""cat /etc/lt-list;test "$(head -1 /etc/lt-list)" = ONE;test "$(tail -1 /etc/lt-list)" = FIVE
+test -f /opt/lt-slow;test -f /opt/lt-quick;grep -c '^Package: lt-' /var/lib/dpkg/status
+rm /etc/lt-list /opt/lt-slow /opt/lt-quick""")
+
 
 def main():
     cli=argparse.ArgumentParser()
@@ -86,6 +104,7 @@ if labtwin apply; then exit 7; fi; echo member-ok""","b")
         t.check("""test "$(cat file)" = mydata; test "$(cat /opt/lt-check)" = changed
 rm /opt/lt-check; rm /opt/hermes/smoke_probe.py;labtwin rollback""")
         t.check("""test ! -e /opt/lt-check; test ! -e /opt/hermes/smoke_probe.py; test "$(cat file)" = own-file; id -u""","b")
+        together(t)
         if flags.apt:
             t.check("apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 update && apt-get -y --no-install-recommends install hello && hello",network=True,timeout=220)
             t.check("dpkg-query -W hello;hello;dpkg --audit")

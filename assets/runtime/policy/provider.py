@@ -152,7 +152,7 @@ class Bridge:
         self.job_waiting = deque()
         self.pending = {}
         self.preview = {}
-        self.outgoing = queue.Queue(maxsize=width+5)
+        self.outgoing = queue.Queue()  # What is pending limits it.
         self.closed = False
 
     def exchange(self, payload):
@@ -162,6 +162,7 @@ class Bridge:
         lane = payload["type"]
         active=getattr(ACTIVE,"current",None) if lane=="completion" else None
         budget=getattr(ACTIVE,"deadline",None) if active else None
+        caller=getattr(ACTIVE,"caller",None) if active or lane=="job" else None
         def bounded(seconds):
             return seconds if budget is None else max(0,min(seconds,budget-time.monotonic()))
         if active and not payload.get("coder") and not payload.get("learn"):frame["live"]=True
@@ -187,15 +188,11 @@ class Bridge:
                 while not self.changed.wait_for(ready,timeout=max(0,min(.5,until-time.monotonic()))):
                     if budget is not None and time.monotonic()>=budget:raise TimeoutError("delegate expired")
                     if time.monotonic()>=until:raise Busy()
-                    if active:
-                        active.waits=True
-                        if active.stopped or gone(getattr(ACTIVE,"caller",None)):raise ConnectionError("the caller has left")
+                    if active:active.waits=True
+                    if active and active.stopped or gone(caller):raise ConnectionError("the caller has left")
                 if self.closed:
                     raise ConnectionError("owner disconnected")
-                try:
-                    self.outgoing.put_nowait(frame)
-                except queue.Full:
-                    raise Busy() from None
+                self.outgoing.put(frame)
                 self.pending[key] = (lane,answer)
                 if active:self.preview[key]=active
             finally:
@@ -207,20 +204,27 @@ class Bridge:
                 with ROUTE_LOCK:
                     active.request=(self,key)
                     if active.stopped:self.interrupt(key)
-            until=time.monotonic()+bounded(timeout)
+            until=time.monotonic()+bounded(timeout);given_up=None
             while True:
                 try:
                     response = answer.get(timeout=max(0,min(.5,until-time.monotonic())))
                     break
                 except queue.Empty:
-                    left=active and gone(getattr(ACTIVE,"caller",None))
-                    if not left and time.monotonic()<until:continue
-                    # Nobody waits for this any more. Do not let it use up the quota and a place in the queue.
-                    if active:self.interrupt(key)
-                    if left:raise ConnectionError("the caller has left") from None
-                    raise TimeoutError("owner response timed out") from None
+                    late=time.monotonic()>=until
+                    if given_up is None:
+                        if gone(caller):given_up=ConnectionError("the caller has left")
+                        elif late:given_up=TimeoutError("owner response timed out")
+                        else:continue
+                        # Nobody waits for this any more. It must not go on using up the quota and a place in the queue.
+                        # The computer answers when it has really ended.
+                        if active or lane=="job":
+                            self.interrupt(key);until=time.monotonic()+30
+                            continue
+                    elif not late:continue
+                    raise given_up from None
             if response is None:
                 raise ConnectionError("owner disconnected")
+            if given_up and lane!="job":raise given_up
             if type(response.get("side")) is int:self.side=response["side"]
             return response
         finally:
@@ -233,12 +237,10 @@ class Bridge:
                 self.changed.notify_all()
 
     def interrupt(self,key):
-        # Only model requests can be cancelled this way. A hardware operation,
-        # already running shell command or compiler is never force-killed.
+        # The computer ends the model step, or removes the container of the
+        # command. An operation of its own or of an instrument is never cut off.
         with self.changed:
-            if key not in self.preview:return
-            try:self.outgoing.put_nowait({"type":"cancel","request_id":key})
-            except queue.Full:pass
+            if key in self.pending:self.outgoing.put({"type":"cancel","request_id":key})
 
     def accept(self, frame):
         key = frame.pop("request_id")
@@ -579,6 +581,7 @@ class Handler(BaseHTTPRequestHandler):
                     or not 0<len(body["command"].encode())<=256*1024
                     or not all(isinstance(body[k],str) and re.fullmatch("[a-f0-9]{64}",body[k]) for k in ("actor","scope"))):
                     return self.result({"error":"无效的工作请求。"},400)
+                ACTIVE.caller=self.connection
                 return self.result(exchange({**body,"type":"job"}))
             if compile_report:
                 source=body.get("source") if isinstance(body,dict) else None

@@ -1,8 +1,8 @@
 //! Fresh Docker boundary per shell job. Only this host module selects the
 //! image, UID, mounts, network and command. User programs travel on stdin.
-use super::{cli,executable,captured,hidden,inspect_runtime,image,workspace,Target,Res,NOT_INSTALLED,FOREIGN};
+use super::{cli,executable,watched,hidden,inspect_runtime,image,workspace,Target,Res,NOT_INSTALLED,FOREIGN};
 use serde_json::{Value,json};
-use std::{io::Write,process::Stdio,thread};
+use std::{io::Write,process::Stdio,sync::atomic::{AtomicBool,Ordering},thread,time::{Duration,Instant}};
 
 fn key(input:&Value)->Option<&str>{
     input.as_str().filter(|s|s.len()==64 && s.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)))
@@ -16,7 +16,9 @@ fn volume(project:&str,role:&str,sub:&str,dest:&str,read_only:bool)->String{
     format!("type=volume,source={project}_{role},destination={dest},volume-subpath={sub},volume-nocopy{flag}")
 }
 
-pub(crate) fn run_job(id:&str,req:&Value)->Res<Value>{
+/// `given_up`: nobody waits for the result any more. The container is removed. What runs on this computer or an instrument
+/// is never cut off halfway.
+pub(crate) fn run_job(id:&str,req:&Value,given_up:&AtomicBool)->Res<Value>{
     let scope=key(&req["scope"]).ok_or("工作目录编号无效。")?;
     let seconds=req["timeout"].as_u64().filter(|n|(1..=3600).contains(n)).ok_or("超时参数错误。")?;
     let program=req["command"].as_str().filter(|s|!s.trim().is_empty()&&s.len()<=262144&&!s.contains('\0'))
@@ -64,9 +66,10 @@ pub(crate) fn run_job(id:&str,req:&Value)->Res<Value>{
     // comma in a local folder name from being interpreted as another option.
     let bind=format!(r#"type=bind,"source={source}",destination=/references,readonly"#);
     let project=&target.project;
-    let library=workspace::child(&target.root,"policy")?.join("pypdfium2.whl");
+    let policy=workspace::child(&target.root,"policy")?;
+    let name=format!("labtwin-job-{}",req["request_id"].as_str().filter(|s|s.len()==32&&s.bytes().all(|b|b.is_ascii_hexdigit())).ok_or(FOREIGN)?);
     let mut cmd=cli(&target.exe);
-    cmd.args(["run","--rm","-i","--init","--pull","never","--user","0:0",
+    cmd.args(["run","--rm","-i","--init","--pull","never","--name",&name,"--user","0:0",
         "--network",if offline{"none"}else{"bridge"},"--security-opt=no-new-privileges",
         "--cap-drop=NET_RAW","--memory=2g","--cpus=2","--pids-limit=1024",
         "--tmpfs","/opt/data:rw,nosuid,nodev,size=16m","--workdir","/workspace",
@@ -76,8 +79,12 @@ pub(crate) fn run_job(id:&str,req:&Value)->Res<Value>{
         "--mount",&volume(project,"workspace",".labtwin-system/state","/.labtwin",!privileged),
         "--mount",&volume(project,"work-link",".labtwin-python","/.labtwin-python",!privileged),
         "--mount",&bind]);
-    if library.is_file(){ // A robot that has not been updated yet does not have it.
-        cmd.args(["--mount",&format!(r#"type=bind,"source={}",destination=/opt/labtwin/pypdfium2.whl,readonly"#,library.display())]);
+    // What is newer than the image comes from the robot's folder. One that has not been updated yet does not have it.
+    for (file,place) in [("pypdfium2.whl","/opt/labtwin"),("runner.py","/opt/labrelay/root"),("layer.py","/opt/labrelay/root")]{
+        let own=policy.join(file);
+        if own.is_file(){
+            cmd.args(["--mount",&format!(r#"type=bind,"source={}",destination={place}/{file},readonly"#,own.display())]);
+        }
     }
     if privileged{
         cmd.args(["--env",&format!("LABTWIN_OWNER_KEY={}",pin.as_deref().ok_or(FOREIGN)?),
@@ -89,7 +96,14 @@ pub(crate) fn run_job(id:&str,req:&Value)->Res<Value>{
     let data=json!({"timeout":seconds,"command":program}).to_string();
     let (r,mut w)=std::io::pipe().map_err(|_|"无法准备任务输入。")?;
     thread::spawn(move||{let _=w.write_all(data.as_bytes());});
-    let result=captured(&mut cmd,seconds+210,Stdio::from(r),900_000)?;
+    // docker run ends by itself once its container is gone. As long as there is none yet, it is tried again.
+    let mut tried:Option<Instant>=None;
+    let result=watched(&mut cmd,seconds+210,Stdio::from(r),900_000,&mut||{
+        if !given_up.load(Ordering::Acquire)||tried.is_some_and(|t|t.elapsed()<Duration::from_secs(1)){return}
+        let _=hidden(cli(&target.exe).args(["rm","-f",&name]),20);
+        tried=Some(Instant::now());
+    })?;
+    if given_up.load(Ordering::Acquire){return Err("已按要求结束，没有做完。".into())}
     if !result.success()||result.truncated{
         return Err("计算没有正常结束，结果未知。可能是任务被停止，或内存、磁盘不足。请先核对已有文件，不要直接重复有副作用的任务。".into())
     }

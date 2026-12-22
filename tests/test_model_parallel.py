@@ -4,11 +4,13 @@ import http.client
 import json
 from pathlib import Path
 import queue
+import socket
 import subprocess
 import sys
 import threading
+import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 POLICY = Path(__file__).resolve().parents[1] / "assets" / "runtime" / "policy"
 sys.path.insert(0, str(POLICY))
@@ -52,6 +54,38 @@ class Multiplex(unittest.TestCase):
                 with self.assertRaises(ConnectionError):
                     task.result(timeout=1)
         self.assertFalse(bridge.pending)
+
+    def test_a_caller_that_hangs_up_ends_its_command(self):
+        bridge = p.Bridge(1, queue_timeout=5)
+        pairs = [socket.socketpair() for _ in range(5)]
+        sent = queue.Queue()
+        def call(sock):
+            p.ACTIVE.caller = sock
+            return bridge.exchange({"type": "job", "timeout": 60})
+        with patch.object(p, "send_frame", sent.put), ThreadPoolExecutor(6) as pool:
+            pool.submit(bridge.write_owner, Mock())  # The same way to the computer as in the robot.
+            tasks = []
+            for here, _ in pairs:
+                tasks.append(pool.submit(call, here))
+                time.sleep(.05)
+            running = [sent.get(timeout=2)["request_id"] for _ in range(4)]
+            pairs[4][1].shutdown(socket.SHUT_WR)  # It still waits for a place.
+            with self.assertRaises(ConnectionError):
+                tasks[4].result(timeout=3)
+            pairs[1][1].shutdown(socket.SHUT_WR)  # It runs. It has ended when the computer says so, not before.
+            self.assertEqual(sent.get(timeout=2), {"type": "cancel", "request_id": running[1]})
+            time.sleep(.7)
+            self.assertFalse(tasks[1].done())
+            bridge.accept({"request_id": running[1], "error": "ended"})
+            self.assertEqual(tasks[1].result(timeout=2)["error"], "ended")
+            for n in (0, 2, 3):
+                bridge.accept({"request_id": running[n], "status": 0})
+                self.assertEqual(tasks[n].result(timeout=2)["status"], 0)
+            self.assertTrue(sent.empty())
+            bridge.close()
+        self.assertFalse(bridge.pending or bridge.job_waiting)
+        for pair in pairs:
+            for sock in pair: sock.close()
 
     def test_only_advertised_tools_can_be_called(self):
         for action, field in (("report", "source"), ("host", "command"),("instrument","request")):

@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import socket
 import sys
 import threading
 import time
@@ -174,7 +175,7 @@ class Added(unittest.IsolatedAsyncioTestCase):
 
     async def test_any_wording_reaches_the_running_answer_once_under_a_number(self):
         runs,waits=self.turn("om_1"),self.turn("om_2",began=False,waits=True)
-        said=["发图","谢谢","为什么用 RK4？","另一个任务：查文献","先别画了，改成 88 kHz","停在 88 kHz"]
+        said=["发图","谢谢","为什么用 RK4？","另一个任务：查文献","先别画了，改成 88 kHz","停在 88 kHz","停","停止。","stop","算了，不用算了"]
         for text in said:self.assertTrue((await self.write(text))[0])
         self.assertEqual((waits.added,len({m.n for m in runs.added})),([],len(said)))
         # Every message shows at once that it has arrived, in a card of its own.
@@ -209,12 +210,10 @@ class Added(unittest.IsolatedAsyncioTestCase):
     async def test_the_stop_command_ends_all_of_it(self):
         runs,waits=self.turn("om_1"),self.turn("om_2",began=False,waits=True)
         await self.write("再加一张")
-        taken,event=await self.write("停！")
+        taken,event=await self.write("/stop")
         self.assertTrue(taken and runs.cancelled and waits.cancelled and self.ops.count("stop")==2)
         self.assertEqual((self.cards[event.message_id],[m.seen for m in runs.added]),("正在停止…",[False,True]))
         self.assertFalse((await self.write("算别的"))[0])  # It is a new question.
-        for text in ("停止。","STOP","@_user_1 停"):self.assertTrue(live.stops(text) or "@" in text)
-        for text in ("停在 88 kHz","停止条件改成 1e-6","先停一下看看结果"):self.assertFalse(live.stops(text))
 
     async def test_a_card_only_shows_the_work_on_its_own_message(self):
         turn=self.turn();self.step(turn)
@@ -224,9 +223,8 @@ class Added(unittest.IsolatedAsyncioTestCase):
         await self.write("另外画一张能级图");b=turn.added[0]
         self.assertEqual(seen(step={"action":"shell","lines":7,"to":0},say={"0":"我先算时序。"}),["我先算时序。\n\n正在写脚本，已写 5 行","已收到，手上这一步做完就看。"])
         self.step(turn)
-        other="正在处理你的另一条消息，随后就是这条。"
-        self.assertEqual(seen(say={"0":"我先算时序。"}),["我先算时序。\n\n正在思考",other])
-        self.assertEqual(seen(step={"action":"shell","lines":1,"to":b.n},to=b.n,say={"0":"我先算时序。",str(b.n):"能级图同时画。"}),["我先算时序。\n\n"+other,"能级图同时画。\n\n正在写脚本"])
+        self.assertEqual(seen(say={"0":"我先算时序。"}),["我先算时序。\n\n正在思考","已看到。正在处理你的另一条消息，随后就是这条。"])
+        self.assertEqual(seen(step={"action":"shell","lines":1,"to":b.n},to=b.n,say={"0":"我先算时序。",str(b.n):"能级图同时画。"}),["我先算时序。\n\n正在回应你的另一条消息，随后接着做这条。","能级图同时画。\n\n正在写脚本"])
         # What runs is shown below the message it is for, also while the model works on the other one.
         gate=threading.Event()
         for m,kind in ((turn.first,"lab_report"),(b,"lab_shell")):
@@ -242,7 +240,51 @@ class Added(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(set(seen()),{"正在停止"})
         self.assertEqual(live.view(self.turn("om_9",began=False,waits=True),turn.first,{}),("已收到，前一条回答发完就开始。",))
 
+    async def test_new_words_never_cut_a_step_short(self):
+        gate=threading.Event()
+        def slow(args,**more):gate.wait(5);return json.dumps({"status":0,"output":"done"})
+        turn=self.turn();self.step(turn)
+        for look,ends in ((9,True),(.3,False)):  # It has time to finish. Only what takes long comes back in between.
+            with self.subTest(look),patch.object(live,"LOOK",look):
+                gate.clear();began=time.monotonic()
+                call=asyncio.create_task(asyncio.to_thread(live.patient("lab_shell",slow),{"command":"x"}))
+                await asyncio.sleep(.1);await self.write("另外画一张能级图");await asyncio.sleep(.6)
+                self.assertEqual(call.done(),not ends)
+                if ends:gate.set()
+                result=json.loads(await call)
+                self.assertEqual("output" in result,ends)
+                if not ends:self.assertIn("没有受影响",result["note"])
+                self.assertEqual(len(self.step(turn)),1)  # The new words follow the result.
+                gate.set()
+
+    async def test_the_model_can_really_end_what_runs(self):
+        """Its request hangs up. provider.py then tells the computer, which removes the container and answers. Only then has it ended."""
+        turn=self.turn();self.step(turn);gate=threading.Event()
+        for kind,ends in (("lab_shell",True),("lab_delegate",True),("lab_host",False),("lab_instrument",False)):
+            with self.subTest(kind):
+                here,there=socket.socketpair();self.addCleanup(here.close);self.addCleanup(there.close);there.settimeout(.3)
+                def work(job):
+                    job.line=here
+                    if ends:
+                        there.settimeout(5);there.recv(1);time.sleep(.5);return '{"error":"ended"}'
+                    gate.wait(5);return "{}"
+                gate.clear()
+                job=live.Job(ASK,kind,work,turn,m=turn.first);job.start()
+                while not job.line:await asyncio.sleep(.02)
+                said=await asyncio.to_thread(live.ask_job,"drop",ASK,job.id)
+                self.assertEqual((said.get("ended"),job.done.is_set()),(job.id,True) if ends else (None,False))
+                if not ends:
+                    with self.assertRaises(TimeoutError):there.recv(1)
+                gate.set();await asyncio.to_thread(job.done.wait,3)
+                self.assertEqual((job.state,job.taken),("已结束",True) if ends else ("已完成",False))
+        # What still waits for its place does not start any more.
+        ran=[];job=live.Job(ASK,"background",lambda job:ran.append(1) or "{}",slots=threading.BoundedSemaphore(1))
+        job.slots.acquire();job.start();live.ask_job("drop",ASK,job.id);job.slots.release()
+        await asyncio.to_thread(job.done.wait,3)
+        self.assertEqual((ran,job.state),([],"已结束"))
+
     async def test_nothing_that_runs_blocks_the_conversation(self):
+        p=patch.object(live,"LOOK",.05);p.start();self.addCleanup(p.stop)
         gate=threading.Event();ran=[]
         def slow(args,**more):
             ran.append(args);gate.wait(5);return json.dumps({"status":0,"output":"done","files":["a.png"]})
@@ -280,8 +322,9 @@ class Added(unittest.IsolatedAsyncioTestCase):
         gate.clear()
         first=asyncio.create_task(call());await asyncio.sleep(.1)
         await self.write("不用算了");task=(await first)["running"];self.step(turn)
-        self.assertEqual(live.ask_job("drop",ASK,task),{"dropped":task})
-        gate.set()
+        ending=asyncio.create_task(asyncio.to_thread(live.ask_job,"drop",ASK,task));await asyncio.sleep(.2)
+        self.assertFalse(ending.done());gate.set()
+        self.assertEqual(await ending,{"ended":task})
         with self.assertRaises(office.Problem):live.ask_job("tell",ASK,task,"改")
         with self.assertRaises(office.Problem):office.job_of({**ASK,"user_id":"ou_second"},task)
         # Nobody waited for this one. Its result still arrives, unless everything was stopped.

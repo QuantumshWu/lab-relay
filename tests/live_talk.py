@@ -57,7 +57,7 @@ from lark_oapi.api.im.v1 import P2ImMessageReceiveV1
 SEED,PART=sys.argv[1],int(sys.argv[2]);CHANCE=random.Random(SEED+"/net/"+str(PART))
 T0=[time.monotonic()]
 def now():return round(time.monotonic()-T0[0],1)
-asked=[];jobs=[];STOP={};BRAIN=[None];LOST=[0]
+asked=[];jobs=[];STOP={};BRAIN=[None]
 class Computer:
     """The PC with the model. While it is gone, nobody listens on the port."""
     def on(self):
@@ -71,7 +71,7 @@ class Computer:
             if frame["type"]=="cancel":STOP[frame["request_id"]]=now();continue
             threading.Thread(target=work,args=(frame,bridge),daemon=True).start()
     def off(self):
-        LOST[0]+=len(self.bridge.pending);SESSIONS.clear();self.bridge.close();self.server.shutdown();self.server.server_close()
+        SESSIONS.clear();self.bridge.close();self.server.shutdown();self.server.server_close()
 PC=Computer()
 MADE={"x.png"}
 WORD=re.compile(r"m\d+-\d+")
@@ -116,7 +116,11 @@ def work(req,bridge):
     F.put(k="read",words=sorted({w for m in req.get("messages") or [] for w in WORD.findall(str(m.get("content")))}))
     if req["type"]=="job":
         cmd=req["command"];took=re.search(r"sleep ([\d.]+)",cmd);begun=now()
-        time.sleep(float(took[1]) if took else .5);names=re.findall(r"[\w/-]+\.(?:png|csv|h5)",cmd);MADE.update(n.rpartition("/")[2] for n in names)
+        until=time.monotonic()+(float(took[1]) if took else .5)
+        while time.monotonic()<until:
+            if key in STOP:return bridge.accept({"request_id":key,"error":"已按要求结束，没有做完。"})
+            time.sleep(.05)
+        names=re.findall(r"[\w/-]+\.(?:png|csv|h5)",cmd);MADE.update(n.rpartition("/")[2] for n in names)
         jobs.append((begun,now(),cmd[-40:]))
         return bridge.accept({"request_id":key,"status":0,"output":"已保存 "+" ".join(names),"timed_out":False,"artifacts":["/workspace/"+n for n in names]})
     row={"at":now(),"req":req,"side":bool(req.get("coder")),"id":key,"chat":""};asked.append(row)
@@ -156,6 +160,17 @@ def ask(rows,flags,knowledge="",live=None):
         if read(SESSIONS[talk.id][:-1])!=read(rows):WRONG.append((read(SESSIONS[talk.id][:-1])[-3:],read(rows)[-3:]))
     return reply,talk
 p.ask=ask
+sent=p.exchange;STEPS={}
+def exchange(payload):
+    """What became of every step of a conversation, in order."""
+    live=getattr(p.ACTIVE,"current",None);end="lost"
+    try:
+        reply=sent(payload)
+        if reply.get("action")!="error":end="read"
+        return reply
+    finally:
+        if live and payload.get("session"):STEPS.setdefault(live.place,[]).append((now(),"goes on" if payload.get("continues") else "whole",end))
+p.exchange=exchange
 from gateway.config import load_gateway_config
 from gateway.platform_registry import platform_registry
 from gateway.run import GatewayRunner
@@ -376,7 +391,8 @@ async def talks():
     jobs_left=[v.kind for v in f.JOBS.values() if not v.done.is_set()]
     # One session per conversation, and another one only where the PC had lost it.
     faults[:0]=[f"changed row {n} of {a}/{b}: {first(str(x),str(y))}" for n,a,b,x,y in CHANGED[:3]]
-    if len(NEW)>10+len(GONE)+LOST[0]:faults[:0]=[f"{len(NEW)} sessions, {len(GONE)+LOST[0]} of them after a loss"]
+    for place,steps_ in STEPS.items():  # The whole conversation is sent again only after its session was lost.
+        faults[:0]=[f"{place[:8]} was sent as a whole at {b[0]} after {a}" for a,b in zip(steps_,steps_[1:]) if b[1]=="whole" and a[2]!="lost"]
     if faults or jobs_left or deliv.TURNS:
         print(len(faults),"faults, jobs left:",jobs_left,"turns left:",len(deliv.TURNS))
         for x in faults[:12]:

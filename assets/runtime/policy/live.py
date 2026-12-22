@@ -1,10 +1,12 @@
 """Messages, long work and the cards of a running Feishu turn. The same rules hold for every message and every tool.
 
 1. Every message has its own card and its own answer. Nothing is moved, emptied or replaced.
-2. What a person writes while a turn is under way is added to it under a number. The model decides what it means, and the
-   turn goes on until everything it has read is answered. What comes too late for that is asked again on its own.
-3. Nothing interrupts the step under way, and nothing that runs blocks the conversation. A tool returns as soon as there
-   is something new, and its work goes on.
+2. What a person writes while a turn is under way goes to the model that is at work, under a number, together with the
+   result of its step. Nothing here reads a meaning into it. The model judges whether it adds to the work, changes it,
+   asks something or calls it off, and the turn goes on until everything it has read is answered. What comes too late for
+   that is asked again on its own.
+3. Nothing interrupts the step under way. A tool gives its result. Only work that takes long comes back in between when
+   there is something new, and goes on meanwhile. The model waits for it again or ends it.
 4. A card shows what the model says about its step and what the program knows for certain, nothing else.
 5. Without the computer that runs the models a turn waits. It goes on when that computer is back.
 
@@ -19,13 +21,14 @@ import json
 import logging
 import re
 import secrets
+import socket
 import threading
 import time
 import urllib.request
 from . import attachments,delivery,feishu_actions as office,feishu_link,research
 
 log=logging.getLogger(__name__)
-STOP={"停","停止","stop"}
+LOOK=15  # Seconds that a step has to itself before new words come in between.
 NUMBER=itertools.count(1)
 PRIVATE=re.compile(r"(?i)app[_ ]?secret|password\s*[:=]|authorization\s*:|bearer\s|(?:sk-|ghp_|github_pat_)\S{10,}|<(?:think|analysis|tool_call)>|(?:^|\s)MEDIA\s*[:：]|/workspace/|\\Users\\")
 WRITING={"answer":"正在写回答","shell":"正在写脚本","host":"正在写 Windows 命令","report":"正在写报告","instrument":"正在准备仪器操作",
@@ -34,6 +37,7 @@ RUNNING={"lab_shell":"正在运行命令","lab_host":"正在等这台电脑的�
          "lab_report":"正在排版 PDF","lab_delegate":"编程助手正在计算"}
 OUTSIDE={"lab_host","lab_instrument"}  # They act beyond the workspace. New words are read before they start.
 BACKGROUND=set()
+WORK=contextvars.ContextVar("labtwin_work",default=None)  # The job that a thread works for.
 
 
 def spawn(coro):
@@ -181,18 +185,18 @@ def command(text):
 
 
 def stops(text):
-    """The command that ends everything at once. Any other wording is for the model."""
-    return attachments.words(str(text or "")).strip(" \n。.!！~～").lower() in STOP
+    """The command that ends everything at once, as Esc does in Codex. What is said in words is for the model."""
+    return attachments.words(str(text or "")).strip().lower()=="/stop"
 
 
 async def follow(adapter,event):
     """A message whose author waits for an answer belongs to that turn. True: it is taken care of here."""
     text=(getattr(event,"text","") or "").strip()
-    if not text or command(text):return False
+    stop=stops(text)
+    if not text or command(text) and not stop:return False
     turns=mine(adapter,event)
     if not turns:return False
     if any(m.mid==event.message_id for t in turns for m in t.all()):return True
-    stop=stops(text)
     turn=next((t for t in turns if t.began),turns[0])
     with delivery.GUARD:
         if turn.finishing or turn.cancelled and not stop:return False
@@ -230,7 +234,8 @@ class Job:
         self.state,self.created="待运行",int(time.time())
         self.words=[]  # For a helper at work.
         self.result=None
-        self.taken=self.delivered=False
+        self.taken=self.delivered=self.over=False
+        self.line=None  # The request it waits for.
         self.done=threading.Event()
         owner=office.workspace_id(ctx)
         with office.LOCK:
@@ -247,9 +252,23 @@ class Job:
         # The identity of the sender travels with the context, never with an argument of the model.
         threading.Thread(target=contextvars.copy_context().run,args=(self.run,),daemon=True).start()
 
+    def end(self):
+        """Its result is not wanted any more. The computer removes the container it runs in and then answers, so it is
+        `done` when it has really ended.
+        What acts beyond the workspace and has begun is never cut off halfway. False: it goes on, and its result arrives."""
+        with office.LOCK:
+            if self.kind in OUTSIDE and self.state=="运行中":return False
+            self.taken=self.over=True
+            line=self.line
+        if line:
+            with contextlib.suppress(OSError):line.shutdown(socket.SHUT_WR)
+        return True
+
     def run(self):
+        WORK.set(self)
         try:
             with self.slots or contextlib.nullcontext():
+                if self.over:raise office.Problem("已结束，没有执行。")
                 self.state="运行中"
                 if not office.authorized(self.ctx):raise office.Problem("当前会话未授权。")
                 result=json.loads(self.work(self))
@@ -257,7 +276,7 @@ class Job:
         except Exception:result={"error":"没有收到完整的结果。请先核对已有文件，不要重复有副作用的操作。"}
         with office.LOCK:
             self.result=result
-            self.state="超时" if result.get("timed_out") else "失败" if result.get("error") or result.get("status") else "已完成"
+            self.state="已结束" if self.over else "超时" if result.get("timed_out") else "失败" if result.get("error") or result.get("status") else "已完成"
             self.done.set()
             report=self.turn is None and not self.taken
         if report:self.report()
@@ -297,17 +316,16 @@ def ended(turn,job=None):
 
 
 def wait(job,turn):
-    """The result, or whatever comes first that the model should know."""
+    """The result. Work that takes long comes back in between if there is something new, and goes on."""
     if job.state=="待运行" and job.kind in OUTSIDE and fresh(turn):
-        return {"held":job.id,"note":"还没有开始。发言人刚写了新的话，先看。如果这一步不受影响，用 wait 开始并等结果，要改就另写一步。"}
+        return {"held":job.id,"note":"还没有开始，因为发言人又写了话。这一步仍然要做，就用 wait 开始并等结果。要改就另写一步。"}
     job.start()
-    until=time.monotonic()+600
+    began=time.monotonic()
     while not job.done.wait(.25):
         if turn.cancelled:return {"error":"任务已停止。"}
-        new,more=fresh(turn),ended(turn,job)
-        if new or more or time.monotonic()>until:
-            return {"running":job.id,**more,"note":"还在运行，不要重复启动。"+("发言人刚写了新的话，先看。" if new else "")+
-                    "用 wait 继续等结果，不再需要就用 drop。"}
+        took=time.monotonic()-began
+        if took>600 or took>LOOK and (fresh(turn) or any(j is not job and j.done.is_set() and not j.taken for j in own(turn))):
+            return {"running":job.id,**ended(turn,job),"note":"它还在运行，没有受影响。用 wait 继续等结果，不要重复启动。确定不再需要时，用 drop 结束它。"}
     job.taken=True
     return {**job.result,**ended(turn,job)}
 
@@ -337,8 +355,10 @@ def ask_job(op,ctx,task,text=""):
     turn=delivery.find(ctx)
     job=office.job_of(ctx,task)
     if op=="drop":
-        job.taken=True
-        return {"dropped":job.id}
+        if not job.end():return {"running":job.id,"note":"仪器或本机上的操作已经开始，不能中途结束。它会做完，结果会送到。"}
+        if job.state=="运行中" and not job.done.wait(20):
+            return {"running":job.id,"note":"已经要求结束，电脑还没有确认它停下。用 wait 等确认，确认之前不要说已经停了。"}
+        return {"ended":job.id}
     if op=="tell":
         if job.kind!="lab_delegate" or job.done.is_set():raise office.Problem("只有还在运行的编程助手能收到补充。")
         if not isinstance(text,str) or not 0<len(text.strip())<=20000:raise office.Problem("请写明要补充的内容。")
@@ -369,7 +389,8 @@ def close(turn,down=False):
         left=own(turn)
         for j in left:
             j.turn=None
-            if turn.cancelled or down or j.state=="待运行":j.taken=True
+            j.taken|=down
+            if turn.cancelled or down or j.state=="待运行":j.end()
         ready=[j for j in left if j.done.is_set() and not j.taken]
     for j in ready:threading.Thread(target=j.report,daemon=True).start()
     # Hermes can let go of an answer while its agent still works. After a stop that agent gets nothing more.
@@ -408,7 +429,9 @@ def view(turn,m,state):
     if step.get("action") in WRITING:
         lines=int(step.get("lines") or 0)//5*5
         doing=WRITING[step["action"]]+(f"，已写 {lines} 行" if lines else "")
-    if not doing and not here:return (said+"\n\n" if said else "")+"正在处理你的另一条消息，随后就是这条。","正在处理你的另一条消息，随后就是这条。"
+    if not doing and not here:
+        line="正在回应你的另一条消息，随后接着做这条。" if said else "已看到。正在处理你的另一条消息，随后就是这条。"
+        return (said+"\n\n" if said else "")+line,line
     mins,s=divmod(int(time.monotonic()-m.started)//10*10,60)
     doing=(doing or "正在思考")+(" · 已用 "+(f"{mins} 分 " if mins else "")+f"{s} 秒" if mins or s else "…")
     return (said+"\n\n" if said else "")+doing,doing
