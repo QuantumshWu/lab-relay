@@ -28,7 +28,7 @@ import time
 log=logging.getLogger(__name__)
 STORE=Path("/opt/data/cache/labtwin-media")
 MARK=re.compile(r"\[\[labtwin-media ([0-9a-f]{32})\]\]")
-BLOCK=re.compile(r"\s*<(attachments|earlier)\b[^>]*>.*?</\1>",re.S)
+BLOCK=re.compile(r"\s*<(attachments|earlier|room|sent)\b[^>]*>.*?</\1>",re.S)
 NOTE=("发言人随本条消息发来的附件，原件都在工作区。图片和录音已直接给你。其他文件由你自己用 shell 打开处理，什么格式都可以："
       "/opt/hermes/.venv/bin/python 带有 pypdf、docx、pptx、openpyxl，先写 sys.path.append('/opt/labtwin/science') 就能同时用 numpy、scipy、matplotlib。"
       "视频用 ffmpeg。缺别的库就 pip install，装好后用 python 运行。看 PDF 版面、放大图片、看自己导出的图，用飞书工具的 open。"
@@ -47,6 +47,11 @@ WHY={234037:"超过飞书 100 MB 的下载上限",234038:"所在会话开启了�
 FAILED={}
 AHEAD={}  # Downloads that have begun before Hermes asks for them.
 DOWNLOADS=asyncio.Semaphore(AT_ONCE)
+
+
+def plain(text):
+    """What comes from outside. Nobody can write a block that looks like one of those the robot adds."""
+    return re.sub(r"<(?=/?(?:attachments|earlier|room|sent)\b)","＜",text,flags=re.I)
 
 
 def words(text):

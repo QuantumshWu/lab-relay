@@ -107,6 +107,12 @@ pub fn codex(params:&mut Value,p:&Value){
     }
 }
 
+/// For a question that needs no long thinking. A model without such a choice keeps its own way.
+pub fn brief(p:&Value)->Value{
+    let mut p=p.clone();
+    if p["effort"].as_str().is_some_and(|s|!s.is_empty()){p["effort"]=json!("low")}
+    p
+}
 pub fn command(cmd:&mut Command,kind:&str,p:&Value,operator:bool){
     let get=|k:&str|p[k].as_str().filter(|s|!s.is_empty());
     if kind=="claude"{

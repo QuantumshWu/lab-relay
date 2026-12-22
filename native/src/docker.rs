@@ -353,6 +353,8 @@ impl Target {
     fn compose(&self) -> Command {
         let mut cmd = cli(&self.exe);
         if let Ok(Some(key))=workspace::owner_key(&self.root){cmd.env("LABTWIN_OWNER_KEY",key);}
+        // "Tomorrow at ten" means the same to the robot as to the people around this PC.
+        cmd.env("LABTWIN_ZONE",machine::zone());
         cmd.current_dir(&self.root).args(["compose","--project-name",&self.project,
             "--env-file",".env","-f","compose.yaml"]);
         cmd
@@ -861,7 +863,7 @@ mod removal {
             let Ok(e)=e else{return false};
             let key=e.file_name().to_string_lossy().to_lowercase();
             if matches!(key.as_str(),"model.lock"|"model.ready"|".resources.json"|RECEIPT)||
-                key.starts_with(".scope-request-"){return false}
+                key.starts_with(".scope-"){return false}
         }
         let Ok(state)=workspace::child(root,"state")else{return false};
         if state.try_exists().ok()==Some(false){return true}

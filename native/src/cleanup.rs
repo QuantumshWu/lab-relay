@@ -83,7 +83,7 @@ fn safe_tree(dir:&Path)->Res<()>{
                 if !matches!(key.as_str(),".env"|".publish.lock"|"compose.yaml"|"assistant.json"|"model.lock"|
                     "model.ready"|"resources"|".resources.json"|"state"|"history"|"policy"|"published"|
                     ".labtwin-owner"|".workers.lock"|"access"|"instruments"|"machine-work"|
-                    "runtime-backups"|"backups"|".upgrade"|".docker-removal.json")&&!key.starts_with(".scope-request-"){
+                    "runtime-backups"|"backups"|".upgrade"|".docker-removal.json")&&!key.starts_with(".scope-"){
                     return Err("实例根目录有额外文件，请先移出自存文件后再删除。".into())
                 }
             }

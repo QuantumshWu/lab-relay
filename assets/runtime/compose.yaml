@@ -14,6 +14,8 @@ services:
     environment:
       HERMES_HOME: /opt/data
       LABTWIN_OWNER_KEY: "${LABTWIN_OWNER_KEY:-}"
+      # The time zone of this PC. The log stays in UTC, like the times of Docker.
+      HERMES_TIMEZONE: "${LABTWIN_ZONE:-}"
       # Only the gateway needs the Feishu account. Work has its own storage.
       GATEWAY_ALLOW_ALL_USERS: "false"
       FEISHU_ALLOW_ALL_USERS: "false"
@@ -56,6 +58,11 @@ services:
         read_only: true
         bind: {create_host_path: false}
       - type: bind
+        source: ./policy/feishu-scopes.json
+        target: /opt/lab/policy/feishu-scopes.json
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
         source: ./policy/bind_feishu.py
         target: /opt/lab/policy/bind_feishu.py
         read_only: true
@@ -90,6 +97,11 @@ services:
       - type: bind
         source: ./policy/inbox.py
         target: /opt/hermes/plugins/lab_shell/inbox.py
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ./policy/room.py
+        target: /opt/hermes/plugins/lab_shell/room.py
         read_only: true
         bind: {create_host_path: false}
       - type: bind

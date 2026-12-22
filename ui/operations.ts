@@ -37,7 +37,7 @@ export function access(host:HTMLElement,p:Instance,ctrl:Ops,dirty:(v:boolean)=>v
         line("最小业务权限","im:message.p2p_msg:readonly\nim:message.group_at_msg:readonly\nim:message:send_as_bot"),
         line("发布并核对","按机构要求审核，确认目标成员在正式版本的可用范围内。插件额外需求以自检和接口反馈为准。"))))
   const right=col(group("人员准入",[status(p.appReady?"已填入凭据":"凭据待核对",p.appReady?"running":"warning")],
-      note("名单成员可以私聊或群内 @，也能在同一工作容器运行任意命令和读写共享文件。请仅添加可信成员。"),
+      note("名单成员可以私聊或在群里使用，也能在同一工作容器运行任意命令和读写共享文件。请仅添加可信成员。"),
       allow,row(action("怎样取得 ID",()=>show("取得本应用的 Open ID","在飞书 API 调试台选定这个应用，找带 user_id_type 或 member_id_type 的接口。选 open_id，点击“复制 open_id”，在组织架构里选择本人或获准同学。若没有入口，见使用指南的飞书实测。\n\n也可以让对方私聊本机器人发送一次约定短语，在该应用的事件记录中核对发件人 sender_id.open_id。不要复制其他应用的值或把原始记录发到群里。")),space(),save),
       !p.configReadable?info("本机配置文件无法安全解析，请先核查实例配置。",true):note("本机标记仅用于识别机器人。")),
     group("接入验收",[dockBtn("check",ctrl)],

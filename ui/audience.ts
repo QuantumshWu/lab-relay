@@ -251,7 +251,7 @@ function audienceEditor(initial:Access,id:string,name:string,load:(query?:string
     show.disabled=loading
     for(const node of [controls,finder,list,warning])node.hidden=compact
     compactInfo.hidden=!compact
-    summary.textContent=loading?"正在核对飞书机构…":tenant?"机构成员可私聊，也可在机器人所在群里 @。":"只有 Owner 可用。"
+    summary.textContent=loading?"正在核对飞书机构…":tenant?"机构成员可私聊，也可在机器人所在群里使用。":"只有 Owner 可用。"
     risk.textContent=sandbox?"":"实验操作可运行接入的程序，Owner 级可执行本机命令。"
     details.hidden=programs.hidden=sandbox
     primaryHint.textContent=ownerNeeded?(primary?"初始 Owner 为 "+display(primary)+"，保存后固定。":"先指定一位初始 Owner，再设置其他成员的权限。"):""
@@ -275,13 +275,13 @@ function audienceEditor(initial:Access,id:string,name:string,load:(query?:string
       watchUntil>Date.now()?"正在等待飞书同步，保存后会自动刷新。":
       limited?"飞书目前只开放了已绑定账号。请先在飞书「可用成员」添加同学。":
       !directory?.tenant?"未核实飞书机构，暂时只能逐人授权。":
-      "已读取 "+directory.users.length+" 人。权限在私聊和群内 @ 时一致。"
+      "已读取 "+directory.users.length+" 人。权限在私聊和群里一致。"
   }
   function render(){
     const user=kind==="users"
     const hint=user?"搜姓名、拼音首字母或成员 ID":"搜群名、拼音首字母或群 ID"
     search.placeholder=hint;search.setAttribute("aria-label",hint)
-    warning.textContent=user?"":"勾选的群允许群内其他人 @ 使用普通功能，可能包含外部成员。已禁用的人员仍不可用。"
+    warning.textContent=user?"":"勾选的群允许群内其他人使用普通功能，可能包含外部成员。已禁用的人员仍不可用。"
     add.hidden=!manual().length
     const filter=searchKey(search.value)
     const keys=user?new Set([...base,...(primary?[primary]:[]),...assignments.keys(),...(directory?.users??[]).map(x=>x.id),
@@ -375,7 +375,7 @@ function audienceEditor(initial:Access,id:string,name:string,load:(query?:string
     if(values.groups.some(g=>!initial.groups.includes(g)))changes.push("新增群授权可能让外部成员使用普通功能。")
     const removed=initial.groups.filter(g=>!groups.has(g))
     if(removed.length)changes.push("取消 "+removed.length+" 个群的授权。")
-    if(values.admins.length)changes.push("与 Owner 同级的成员可使用容器 root 和维护 Hermes，包括在群里 @ 时。")
+    if(values.admins.length)changes.push("与 Owner 同级的成员可使用容器 root 和维护 Hermes，在群里也一样。")
     if(!sandbox)changes.push("沙盒关闭。实验操作和 Owner 级成员可运行本机实验程序。Owner 级还可使用当前 Windows 账号读写文件、执行命令。")
     else if(initial.sandbox===false)changes.push("沙盒开启，所有成员都不能操作本机。")
     if(!tenant&&(initial.tenant||!assignments.size))changes.push("普通及以上成员 "+(new Set([...base,...values.users,...values.operators,...values.admins].filter(k=>!values.blocked.includes(k))).size)+" 人。")

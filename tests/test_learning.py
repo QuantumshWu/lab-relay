@@ -1,5 +1,5 @@
 """What is kept for everybody: decided by two readers, never by single words. No model, no network."""
-import os,queue,sqlite3,sys,tempfile,threading,unittest
+import json,os,queue,sqlite3,sys,tempfile,threading,unittest
 from pathlib import Path
 from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"assets/runtime/policy"))
@@ -29,9 +29,29 @@ class Learning(unittest.TestCase):
     def witnesses(self,uid):
         with L.notebook() as db:return {x[0] for x in db.execute("SELECT witness FROM evidence WHERE id=?",(uid,))}
 
-    def item(self,who,text,channel="dm",chat=""):
-        with patch.object(L.threading,"Thread"):L.enqueue("om_"+who+text,who,channel,text,chat=chat)
-        return L.INBOX.get_nowait()[1]
+    def item(self,who,text,channel="dm"):
+        with patch.object(L.threading,"Thread"):L.enqueue("om_"+who+text,who,channel,text)
+        return L.INBOX.get_nowait()[0]
+
+    def test_a_question_has_the_day_on_which_it_was_asked(self):
+        with patch.object(L.threading,"Thread"),patch.dict(os.environ,HERMES_TIMEZONE="America/Los_Angeles"):L.enqueue("om_1","ou_1","dm","明天下午激光器 2 停机检修",at=1797967800)
+        self.assertEqual(L.INBOX.get_nowait()[0][2]["time"],"2026-12-22 周二 11:30")
+
+    def test_the_end_of_a_long_message_is_read_too(self):
+        """Below a log it says that it is only an example."""
+        log="ERROR acquire.save: No space left on device\n"*300+"以上是网上找的例子"
+        with patch.object(L.threading,"Thread"):
+            L.enqueue("om_1","ou_1","dm",log,"答案"*3000+"以上仅为示例",checks="shot ok\n"*600+"done");L.overheard("oc_1",[("om_1","ou_1","human","[10:00] 张三",log)],lambda:0)
+        one,room=(L.INBOX.get_nowait()[0] for _ in range(2))
+        for text in (one[2]["human"],room[2]["talk"],one[3][0][2],room[3][0][2]):self.assertTrue(text.startswith(("ERROR","[10:00] 张三：ERROR")) and text.endswith("以上是网上找的例子") and len(text)<6000)
+        self.assertEqual((one[2]["answer"][-6:],one[2]["tool"][-4:],L.short("abc",3)),("以上仅为示例","done","abc"))
+
+    def test_the_reason_of_a_failure_is_no_answer(self):
+        body=json.dumps({"choices":[{"message":{"content":"额度用完了。\n"+L.FAILED}}]}).encode()
+        class Reply:
+            __enter__=lambda s:s;__exit__=lambda s,*a:None;read=lambda s,n:body
+        with patch.object(L.urllib.request,"build_opener",lambda *a:type("O",(),{"open":lambda s,*a,**k:Reply()})()):
+            with self.assertRaises(ConnectionError):L.model("rule",{},True)
 
     def test_both_readers_have_to_agree(self):
         said="换掉保险丝以后射频输出恢复、示波器看过"
@@ -48,19 +68,38 @@ class Learning(unittest.TestCase):
     def status(self,title):
         with L.notebook() as db:return db.execute("SELECT status FROM entries WHERE title=?",(title,)).fetchone()[0]
 
+    def test_the_time_is_that_of_the_computer_with_the_day_of_the_week(self):
+        for zone,time in (("Asia/Shanghai","2026-12-23 周三 03:30"),("America/Los_Angeles","2026-12-22 周二 11:30"),("","2026-12-22 周二 19:30"),("no/where","2026-12-22 周二 19:30")):
+            with patch.dict(os.environ,HERMES_TIMEZONE=zone):self.assertEqual(L.stamp(1797967800),time)
+
     def test_group_talk_is_read_as_one_conversation(self):
-        read=[];done=threading.Event()
-        with patch.object(L,"TALK_SECONDS",.4),patch.object(L,"review",lambda item:read.append(item) or (len(read)==2 and done.set())):
-            for who,text,chat in (("a","B 路没输出了","oc_1"),("b","保险丝断了、换掉就好","oc_1"),("a","晚上开会","oc_2"),("c","好","oc_1")):
-                L.enqueue("om_"+text,who,"group",text,chat=chat)
-            self.assertTrue(done.wait(5))
-        self.assertEqual(sorted(x[2]["human"] for x in read),["B 路没输出了\n保险丝断了、换掉就好\n好","晚上开会"])
-        talk=max(read,key=lambda x:len(x[3]))
-        # A quote belongs to the one who said it, and one that nobody said is not kept.
-        for quote,kept in (("保险丝断了、换掉就好",1),("没输出了\n保险丝断了",0)):
-            with self.subTest(quote):
-                before=self.count();self.read((quote,*talk[1:]),quote,title="主题 "+quote[:2]);self.assertEqual(self.count()-before,kept)
-        with L.notebook() as db:self.assertEqual(db.execute("SELECT witness FROM evidence").fetchall(),[(L.digest("b"),)])
+        lines=[("om_1","a","human","[2026-12-22 10:00] 张三","B 路没输出了"),("om_2","b","human","[2026-12-22 10:01] 李四","保险丝断了、换掉就好"),
+            ("om_3","c","","[2026-12-22 10:02] 王五","小助、备用的在哪"),("om_4","bot","","[2026-12-22 10:02] 小助（你）","在 3 号柜。"),
+            ("om_5","r","bot","[2026-12-22 10:03] 小助2（机器人）","保险丝规格是 2 A"),("om_6","b","human","[2026-12-22 10:04] 李四","密码是 1234、别记")]
+        done=[]
+        with patch.object(L.threading,"Thread"):L.overheard("oc_1",lines,lambda:done.append(1))
+        talk,after=L.INBOX.get_nowait();after()
+        self.assertEqual((done,talk[2]["talk"].splitlines()),([1],[f"{l[3]}：{l[4]}" for l in lines[:5]]))
+        # A quote belongs to the one who said it. What nobody said, what was said to the robot and what it answered is no evidence.
+        for quote,source,kept in (("保险丝断了、换掉就好","human",1),("没输出了\n保险丝断了","human",0),("备用的在哪","human",0),("在 3 号柜","human",0),("保险丝规格是 2 A","human",0),("保险丝规格是 2 A","bot",1)):
+            with self.subTest(quote,source=source):
+                before=self.count();self.read((quote+source,*talk[1:]),quote,source,title="主题 "+quote[:4]);self.assertEqual(self.count()-before,kept)
+        with L.notebook() as db:self.assertEqual({x[0] for x in db.execute("SELECT witness FROM evidence")},{L.digest("b"),L.digest("r")})
+        # Of another robot alone it is only hearsay, and is shown as such.
+        self.assertEqual(([r[1] for r in self.rows()],[r[1] for r in self.rows("pending")]),(["主题 保险丝断"],["主题 保险丝规"]))
+        shown=L.context("保险丝");self.assertIn(L.HEARD+"主题 保险丝规",shown);self.assertNotIn(L.HEARD+"主题 保险丝断",shown)
+        self.assertTrue(L.reference(self.rows("pending")[0][0]).startswith(L.HEARD))
+        # Nothing but questions to the robot: they have been read with their answers.
+        with patch.object(L.threading,"Thread"):L.overheard("oc_1",lines[2:4],lambda:done.append(2))
+        self.assertEqual((done,L.INBOX.empty()),([1,2],True))
+
+    def test_a_talk_that_could_not_be_read_comes_again(self):
+        done=[]
+        with patch.object(L.time,"sleep"),patch.object(L,"process",side_effect=ValueError) as read:
+            L.put(("talk",),lambda:done.append(1));L.INBOX.join()
+            self.assertEqual((read.call_count,done),(3,[]))
+            read.side_effect=None;L.put(("talk",),lambda:done.append(1));L.INBOX.join()
+        self.assertEqual(done,[1])
 
     SAID="换掉保险丝以后射频输出恢复、示波器看过"
 

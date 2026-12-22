@@ -82,10 +82,10 @@ def test(method,review=None):
                 else:assert not (root/"runtime-backups").exists()
                 print("PASS: resumed interrupted setup, same-version state and knowledge retained without migration")
             pending=urllib.parse.parse_qs(urllib.parse.urlsplit((home/"scope-request").read_text()).query)
-            all_scopes=json.loads((ROOT/"assets/image/feishu-scopes.json").read_text())["scopes"]["tenant"]
+            all_scopes=json.loads((ROOT/"assets/runtime/policy/feishu-scopes.json").read_text())["scopes"]["tenant"]
             assert pending["scopes"]==[",".join(sorted(all_scopes)[28:])] and "docx:document:create" in pending["scopes"][0]
             assert (root/"state/qa-applied").is_file()
-            print("PASS: batch application covers all missing scopes then waits for 76/76")
+            print("PASS: batch application covers all missing scopes then waits for 78/78")
             events=journey.entries(home/"events")
             if method=="qr":
                 assert events.index("quickbinding")<events.index("quickqr")<events.index("audience")

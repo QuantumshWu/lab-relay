@@ -59,10 +59,7 @@ async def sample():
     for e in (dm,dm,event('p2p','ou_denied'),event('group'),event('group',mention=True,text=question),event('group','ou_denied',True),event('group','ou_other_bot',True,'bot')):
         await adapter._handle_message_event_data(e)
     assert len(events)==2,len(events)
-    recorded=office.ROOMS.get("oc_group"+chat_suffix,[])
-    assert len(recorded)==1 and recorded[0]["text"]==denied, len(recorded)
-    assert not office.ROOMS.get("oc_p2p"+chat_suffix)
-    print("PASS: r13 bot-only CLI and official doc skill, silent group context")
+    print("PASS: r13 bot-only CLI and official doc skill")
     assert all(e.source.chat_id.endswith(chat_suffix) and e.source.user_id==ok_id for e in events)
     assert events[0].text==quick and "R81" in events[1].text
     import importlib

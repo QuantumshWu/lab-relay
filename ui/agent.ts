@@ -1,7 +1,7 @@
 import type {HostState} from "./host.js"
 import {installInfo} from "./host.js"
 import {api,type Instance,type Release,type Result} from "./api.js"
-import {checkUpdate,installUpdate,updateRobots} from "./updates.js"
+import {checkUpdate,installUpdate,permit,updateRobots} from "./updates.js"
 import {Preferences,Review,type Saved} from "./personal.js"
 import {manageLocal,robotState} from "./manage.js"
 import {deploymentAudience,type Access} from "./audience.js"
@@ -185,6 +185,7 @@ export class AgentPanel{
   private submit=action("发送",()=>this.submitText(),"primary")
   private stopButton=action("停止任务",()=>this.stop(),"destructive")
   private memory=action("选择记忆与技能",()=>this.selectMemory())
+  private permissions=action("开通新权限",()=>this.work(async()=>{await permit([this.current()!]);await this.refresh()}))
   private updateSelection=action("应用更新",()=>this.applySelection(),"primary")
   private counter=note("")
   private logs=action("详情",()=>this.details())
@@ -411,8 +412,9 @@ export class AgentPanel{
     this.deploy.textContent=needsUpdate?"应用新版":this.resume?"续办":this.current()?.appReady?"重新部署":"部署"
     this.reply.hidden=false;this.reply.disabled=false
     this.reply.placeholder="告诉 "+agentName(this.operator.kind)+" 要做什么…"
+    const unpermitted=this.current()?.appReady&&!this.current()!.permitted&&!needsUpdate&&!this.resume
     const pendingUpdate=this.current()?.appReady&&(this.review?.dirty||this.unstarted.has(this.selected))
-    this.footer.replaceChildren(this.memory,this.counter,space(),...(this.snap?[this.logs]:[]),
+    this.footer.replaceChildren(this.memory,this.counter,space(),...(this.snap?[this.logs]:[]),...(unpermitted?[this.permissions]:[]),
       ...(pendingUpdate?[this.updateSelection]:needsUpdate||!this.current()?.appReady||this.resume?[this.deploy]:[]),this.submit)
     this.enabled()
   }

@@ -1,9 +1,9 @@
 //! One official batch request per app. A browser launch never counts as a grant.
 use super::*;
-use std::sync::atomic::Ordering;
+use std::{path::Path,sync::atomic::Ordering};
 use sha2::{Digest,Sha256};
 
-const MANIFEST:&str=include_str!("../../../assets/image/feishu-scopes.json");
+const MANIFEST:&str=include_str!("../../../assets/runtime/policy/feishu-scopes.json");
 fn wanted()->Res<BTreeSet<String>>{
     let doc:Value=serde_json::from_str(MANIFEST).map_err(|_|"应用权限清单损坏。")?;
     let entries=doc["scopes"]["tenant"].as_array().ok_or("缺少应用权限清单。")?;
@@ -77,6 +77,7 @@ pub(super) fn ensure(job:&Session,id:&str)->Res<()>{
             fingerprint=key.clone();
             job.lock().ready()?;
             if check.granted==all.len(){
+                keep(id)?;
                 let mut s=job.lock();s.ready()?;
                 s.ui["scopeCheck"]=Value::Null;
                 s.acts.insert("all-scopes-verified".into());
@@ -94,25 +95,10 @@ pub(super) fn ensure(job:&Session,id:&str)->Res<()>{
                 if !notice.is_empty(){message=notice.clone()}
             }else{
                 phase="pending";
-                if snapshot["approval"]=="outside"{
-                    notice="该应用还有清单外的申请，请在飞书后台单独核对。".into();
-                }else if sent!=key{
-                    // Only this branch can POST. Reserve before I/O, including across restarts.
-                    let marker=workspace::broker_path(id,&format!(".scope-request-{key}"))?;
-                    sent=key.clone();
-                    if !marker.exists(){
-                        job.lock().ready()?;
-                        fs::File::create_new(&marker).map_err(|_|"无法保存授权申请状态。")?;
-                        let result=crate::docker::inspect_scopes(id,true).unwrap_or(Value::Null);
-                        notice=match result["approval"].as_str(){
-                            Some("submitted")=>"已向飞书提交整批授权申请，正在等待生效。",
-                            Some("pending")=>"飞书已收到申请，正在等待审核。",
-                            Some("admin")=>"剩余权限需管理员在飞书后台处理。",
-                            Some("limited")=>"飞书申请次数已达上限，请在后台核对。",
-                            Some("recheck")=>"正在等待飞书同步授权状态。",
-                            _=>"未确认申请状态，请在飞书中检查发布和审核进度。"
-                        }.into();
-                    }else{notice="已发起过授权流程，正在核对是否生效。".into()}
+                let outside=snapshot["approval"]=="outside";
+                if outside||sent!=key{
+                    notice=waiting(id,&snapshot,&key)?.into();
+                    if !outside{sent=key.clone()}
                 }
                 if action==2{open_portal(&check.url());}
                 message=notice.clone();
@@ -132,12 +118,56 @@ pub(super) fn ensure(job:&Session,id:&str)->Res<()>{
     }
 }
 
+/// Everything on the list is declared, something waits for Feishu: what is going on, after the one request for it.
+fn waiting(id:&str,snapshot:&Value,key:&str)->Res<&'static str>{
+    if snapshot["approval"]=="outside"{return Ok("该应用还有清单外的申请，请在飞书后台单独核对。")}
+    // The only place that can POST. Reserve before I/O, including across restarts.
+    match fs::File::create_new(workspace::broker_path(id,&format!(".scope-request-{key}"))?){
+        Ok(_)=>{}
+        Err(e) if e.kind()==std::io::ErrorKind::AlreadyExists=>return Ok("已发起过授权流程，正在核对是否生效。"),
+        Err(_)=>return Err("无法保存授权申请状态。".into())
+    }
+    let result=crate::docker::inspect_scopes(id,true).unwrap_or(Value::Null);
+    Ok(match result["approval"].as_str(){
+        Some("submitted")=>"已向飞书提交整批授权申请，正在等待生效。",
+        Some("pending")=>"飞书已收到申请，正在等待审核。",
+        Some("admin")=>"剩余权限需管理员在飞书后台处理。",
+        Some("limited")=>"飞书申请次数已达上限，请在后台核对。",
+        Some("recheck")=>"正在等待飞书同步授权状态。",
+        _=>"未确认申请状态，请在飞书中检查发布和审核进度。"
+    })
+}
+
+const GRANTED:&str=".scope-granted";
+fn list()->Res<String>{Ok(format!("{:x}",Sha256::digest(format!("{:?}",wanted()?))))}
+/// The robot remembers for which list Feishu confirmed everything. A version that needs more has another list.
+fn keep(id:&str)->Res<()>{
+    let dir=workspace::path_for(id)?;
+    workspace::replace(&dir,&workspace::child(&dir,GRANTED)?,list()?.as_bytes())
+}
+/// Whether the robot in this folder has everything this version needs. The window shows 「开通新权限」 until then.
+pub fn complete(dir:&Path)->bool{
+    workspace::child(dir,GRANTED).is_ok_and(|p|fs::read_to_string(p).is_ok_and(|s|list().is_ok_and(|l|l==s)))
+}
+
+/// After an update: a version may need more than an older robot ever asked for. Its page opens by itself,
+/// then the window looks again now and then until everything is granted.
+pub fn renewed(id:&str,open:bool)->Res<Value>{
+    let all=wanted()?;
+    let snapshot=crate::docker::inspect_scopes(id,false)?;
+    let check=Audit::parse(&snapshot,&all)?;
+    let left=all.len()-check.granted;
+    if left==0{keep(id)?}
+    let note=if check.missing.is_empty()&&left>0{waiting(id,&snapshot,&check.stamp(&all))?}else{""};
+    Ok(json!({"left":left,"declared":check.missing.is_empty(),"note":note,"opened":open&&left>0&&open_portal(&check.url())}))
+}
+
 #[cfg(test)]
 mod tests{
     use super::*;
     #[test] fn batch_all_and_never_infer_from_receipts(){
         let expected=wanted().unwrap();
-        assert_eq!(expected.len(),76);
+        assert_eq!(expected.len(),78);
         let mut v=json!({"app":"cli_example","domain":"feishu","granted":[],"pending":[],"missing":expected});
         let q=Audit::parse(&v,&expected).unwrap();
         let url=q.url();
@@ -146,5 +176,15 @@ mod tests{
         v["missing"]=json!([]);assert!(Audit::parse(&v,&expected).is_err());
         v["pending"]=json!(expected);assert_eq!(Audit::parse(&v,&expected).unwrap().granted,0);
         v["app"]=json!("cli_x&scope=bad");assert!(Audit::parse(&v,&expected).is_err());
+    }
+    #[test] fn a_robot_is_complete_only_for_the_list_it_was_granted(){
+        let dir=std::env::temp_dir().join(format!("labtwin-scopes-{}",std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        assert!(!complete(&dir));
+        fs::write(dir.join(GRANTED),"an older list").unwrap();
+        assert!(!complete(&dir));
+        fs::write(dir.join(GRANTED),list().unwrap()).unwrap();
+        assert!(complete(&dir));
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

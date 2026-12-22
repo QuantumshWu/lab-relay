@@ -260,6 +260,8 @@ fn complete(kind:&str,custom:&str,settings:&Value,request:&Value,closed:&AtomicB
 }
 fn step(kind:&str,custom:&str,settings:&Value,request:&Value,closed:&AtomicBool,preview:&dyn Fn(Value))->Res<Value>{
     let messages=request["messages"].as_array().filter(|m|!m.is_empty()).ok_or(INVALID)?;
+    let brief=if request["quick"]==true{crate::preferences::brief(settings)}else{settings.clone()};
+    let settings=&brief;
     let shell=request["shell"]==true;
     if !messages.iter().all(|m|m["content"].is_string()&&matches!(m["role"].as_str(),Some("system"|"developer"|"assistant"|"user"|"tool"))){
         return Err(INVALID.into())

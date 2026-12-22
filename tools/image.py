@@ -127,15 +127,14 @@ def managed_files():
     for file in ("runner/boot.py","runtime/policy/layer.py","runtime/policy/runner.py"):
         data["opt/labrelay/root/"+Path(file).name]=(ROOT/"assets"/file).read_bytes()
     data["usr/local/bin/labtwin"]=(ROOT/"assets/runner/labtwin").read_bytes()
-    for name in ('feishu-scopes.json','FEISHU.md'):
-        data['opt/labrelay/'+name]=(OUT/name).read_bytes()
-    for name,out in {'delivery.py':'delivery.py','inbox.py':'inbox.py','cards.py':'cards.py','feishu_actions.py':'feishu_actions.py','lab_shell.py':'__init__.py',
+    data['opt/labrelay/FEISHU.md']=(OUT/'FEISHU.md').read_bytes()
+    for name,out in {'delivery.py':'delivery.py','inbox.py':'inbox.py','room.py':'room.py','cards.py':'cards.py','feishu_actions.py':'feishu_actions.py','lab_shell.py':'__init__.py',
                      'lab_shell.yaml':'plugin.yaml','feishu_link.py':'feishu_link.py',
                      'research.py':'research.py','audience.py':'audience.py','learning.py':'learning.py','live.py':'live.py','compile.sh':'compile.sh'}.items():
         data['opt/hermes/plugins/lab_shell/'+out]=(ROOT/'assets/runtime/policy'/name).read_bytes()
     data['opt/labrelay/tex/compile.sh']=(ROOT/'assets/runtime/policy/compile.sh').read_bytes()
     data['opt/hermes/plugins/lab_shell/labtwin.sty']=(ROOT/'assets/tex/labtwin.sty').read_bytes()
-    for name in ('guard.py','bind_feishu.py','permission_batch.py','provider.py','worker.py','config.yaml','managed.env'):
+    for name in ('guard.py','bind_feishu.py','permission_batch.py','feishu-scopes.json','provider.py','worker.py','config.yaml','managed.env'):
         data['opt/labrelay/policy/'+name]=(ROOT/'assets/runtime/policy'/name).read_bytes()
     data['opt/labrelay/release.json']=encode({"image":TAG,"lark_cli":LARK[0],"science":SCIENCE,"fonts":FONTS,"hermes":HERMES,"feishu":COMMIT,"wheels":WHEELS})
     return data

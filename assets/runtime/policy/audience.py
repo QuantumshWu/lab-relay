@@ -50,6 +50,12 @@ def permitted(uid,chat_id="",chat_type="",tenant_key=None):
         t,expires=VERIFIED.get(key,("",0))
         return t==tenant and expires>time.monotonic()
 
+def heard(who,chat,tenant,robot=False):
+    """Whether what somebody says in a group is taken in. The history names a robot by the id of its application."""
+    if not robot:return permitted(who,chat,"group",tenant)
+    rules=policy()
+    return who not in rules.get("blocked",[]) and (bool(tenant) and tenant==rules.get("tenant") or chat in rules.get("groups",[]))
+
 def admit(original,adapter,sender,msg,**kw):
     sid=getattr(sender,"sender_id",None)
     user=getattr(sid,"open_id",None)

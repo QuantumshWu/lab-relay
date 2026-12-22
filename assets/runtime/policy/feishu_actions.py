@@ -2,7 +2,7 @@
 Credentials come only from the gateway's Hermes profile. The model cannot name a
 program, arbitrary API URL, identity, configuration file, or gateway file path.
 """
-from collections import OrderedDict, deque
+from collections import OrderedDict
 import base64
 import hashlib
 import json
@@ -18,10 +18,9 @@ import time
 from urllib.parse import urlparse
 
 CLI = "/usr/local/bin/lark-cli"
-SCOPE_FILE = Path("/opt/labrelay/feishu-scopes.json")
+SCOPE_FILE = Path("/opt/lab/policy/feishu-scopes.json")
 WORK_SOCKET = "/run/lab-work/command.sock"
 LOCK = threading.RLock()
-ROOMS = OrderedDict()
 JOBS = OrderedDict()
 BACKGROUND_SLOTS = threading.BoundedSemaphore(3)
 PENDING = {}
@@ -49,7 +48,7 @@ SKILLS = {"lark-"+k for k in SHORTCUTS if k not in ("minutes","vc")} | {
 SPEC = """飞书工具。action=feishu，value 写一个 JSON 字符串，每次一项。示例 {"op":"identity"}。
 preference(action,kind,value) 只管理当前发言人的格式偏好。action=get 查询，明确要求长期使用时用 set，要求取消时用 clear。kind=plot 绘图、report 排版或 reply 答复，清空可用 all。value 仅为简短格式描述，不含身份、命令或权限。临时要求直接遵从，不保存。保存后仍要完成本轮任务。
 工作文件按成员、聊天和话题隔离。同一会话里的命令、编程助手、后台任务和报告共用一个工作目录，文件直接按相对路径使用。background(command) 在后台执行脚本，最长一小时，结束后结果自动发到本会话，图表和要交付的文件写入 $LABTWIN_OUTPUT_DIR，其他输出用不会重名的文件名。jobs 列任务，job(task) 查状态，wait(task) 等它的结果，tell(task,text) 把补充要求转给还在运行的编程助手。workspace_share(file) 经本人确认后生成 24 小时取件码，workspace_get(token,file) 复制到当前目录。仅在用户明确要求共享时使用。
-identity 当前发言人的飞书姓名与本应用 open_id；context 本群最近的发言（含无人@的消息）；people 可选 name、chat_id、open_id。按姓名在本群或机器人所在群查，重名先请对方指明，不凭名字授权。
+identity 当前发言人的飞书姓名与本应用 open_id；context 本群最近的发言（含没有 @ 你的消息和其他机器人的回答）；people 可选 name、chat_id、open_id。按姓名在本群或机器人所在群查，重名先请对方指明，不凭名字授权。
 会话范围：im 命令、attachment、reply、pin、announcement、people 的 chat_id，以及发到群的 send、card、file_send，只能用于本会话或发言人此刻所在的群。任何人的私聊都不能从别处读取。im +chat-messages-list 用 chat-id 指定会话，im +messages-mget 的 message-ids 每次最多 20 条，im +chat-list 只列发言人所在的群。被拒绝时直接说明，不要换编号或命令再试。
 read(doc) 读取云文档或知识库链接，按需传 keyword/start_block_id；create(title,content) 以 Markdown 创建并设置机构内凭链接可读；update(doc,content,mode=append/overwrite/str_replace,pattern) 编辑并回读；access(doc) 查询分享；share(doc,to,perm=view/edit) 添加指定人或群；unshare(doc,to) 移除协作者；delete(doc) 删除文档。
 发言人发来的附件，原件都在工作区 inbox/。图片和录音直接随消息给你，其他文件你自己用 shell 打开处理。open(files,pages,region) 让你看到工作区里的图片和 PDF 页面、听到录音，pages 如 2-4，region=[左,上,右,下] 按像素放大图片局部；看自己画的图、视频里截出的画面也用它。对方说「上面那张图」而消息里没有时，先用 context 找到 message_id，再用 attachment(message_id) 取出那条消息的全部附件，不用 file_key。
@@ -520,7 +519,8 @@ def execute(a,ctx):
         return result
     if op=="context":
         if ctx["chat_type"]!="group":raise Problem("仅限当前群聊。")
-        with LOCK:return {"reference_only":list(ROOMS.get(ctx["chat_id"],[]))}
+        from . import room
+        return {"reference_only":room.recent(ctx)}
     if op=="people":return people(a,ctx)
     if op=="scopes":return scopes()
     if op=="background":return _background(a,ctx)
@@ -679,43 +679,6 @@ def tool(args,**kwargs):
     except Exception:return encode({"error":"飞书接口返回格式或参数异常，未能核实结果。"})
 
 
-def capture_group(adapter,sender,msg):
-    """Observe incoming events without admitting another bot to the agent."""
-    kind=getattr(sender,"sender_type","")
-    group=getattr(msg,"chat_type","")=="group"
-    bot=kind in ("bot","app")
-    if not bot and (not group or kind!="user"):return
-    chat=getattr(msg,"chat_id","")
-    if not chat:return
-    mentioned=group and adapter._mentions_self(msg)
-    if (bot and group and not mentioned) or (not bot and mentioned):return
-    uid=getattr(getattr(sender,"sender_id",None),"open_id",None)
-    if not uid or uid==getattr(adapter,"_bot_open_id",None):return
-    if __package__:
-        from . import audience,learning
-        tenant=getattr(sender,"tenant_key","") or ""
-        if bot:
-            grants=audience.policy()
-            if not getattr(adapter,"_bot_open_id",None) or uid in grants.get("blocked",[]):return
-            if not ((tenant and tenant==grants.get("tenant")) or chat in grants.get("groups",[])):return
-        elif not audience.permitted(uid,chat,"group",tenant):return
-    kind=getattr(msg,"message_type","")
-    data=json.loads(getattr(msg,"content","") or "{}")
-    if kind=="text":text=data.get("text","")
-    elif kind=="post":
-        text=" ".join(cell.get("text","") for row in data.get("content",[]) for cell in row if isinstance(cell,dict))
-    else:text="["+kind+"]"
-    if not isinstance(text,str) or not text.strip():return
-    if __package__ and kind in ("text","post"):
-        learning.enqueue(getattr(msg,"message_id",""),uid,"bot" if bot else "group",text,chat=chat)
-    if bot:return
-    with LOCK:
-        queue=ROOMS.setdefault(chat,deque(maxlen=60))
-        ROOMS.move_to_end(chat)
-        while len(ROOMS)>64:ROOMS.popitem(last=False)
-        queue.append({"open_id":uid,"message_id":getattr(msg,"message_id",""),"text":text[:1600]})
-
-
 def install_adapter(adapter):
     if getattr(adapter,"_labrelay_office",False):return
     from . import delivery, audience
@@ -731,8 +694,6 @@ def install_adapter(adapter):
         inbox.install(adapter)
     original=adapter._admit
     def admit(self,sender,msg,**kw):
-        try:capture_group(self,sender,msg)
-        except Exception:pass
         return audience.admit(original,self,sender,msg,**kw)
     resolve=adapter._resolve_sender_profile
     async def profile(self,sender_id,*,is_bot=False):

@@ -8,9 +8,11 @@
 4. After every new connection the robot asks Feishu for what was written while it was away. That goes the same way. A
    conversation counts as complete only up to where this has succeeded.
 
-The messages of one person go in one after the other. Their files are fetched side by side.
+The messages of one person go in one after the other. Their files are fetched side by side. In a group room.py says which
+ones are for the robot.
 """
 import asyncio
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 import contextvars
 from dataclasses import dataclass, field
@@ -21,7 +23,7 @@ import os
 from pathlib import Path
 import sqlite3
 import time
-from . import attachments,delivery,live
+from . import attachments,delivery,learning,live,room
 
 log=logging.getLogger(__name__)
 FILE=Path("/opt/data/labtwin-inbox.sqlite3")
@@ -95,6 +97,7 @@ class Row:
     marking:object=None
     message:object=None  # Its card and answer, as delivery.py keeps them.
     also:list=field(default_factory=list)  # Files that came just before it. They share its answer.
+    calls:tuple=()  # The names in it.
 
 
 @dataclass(eq=False)
@@ -109,6 +112,7 @@ class Place:
     rows:list=field(default_factory=list)  # Its files, as attachments.block() wants them.
     arrived:float=field(default_factory=time.monotonic)
     given:bool=False  # It is for the robot.
+    news:object=None  # What was said in the group before it.
     inside:bool=False  # Its turn has come. Nothing gets in before it any more.
     halt:asyncio.Event=field(default_factory=asyncio.Event)  # Its author has stopped it.
     more:asyncio.Event=field(default_factory=asyncio.Event)  # Something follows it.
@@ -132,6 +136,8 @@ class Box:
         self.adapter=adapter
         self.open={};self.closed={};self.talks={}
         self.asking={}
+        self.back=None
+        self.voices=OrderedDict()  # Which robot has sent a message.
         self.lines={}
         self.sending=set()
         self.posting=None
@@ -191,6 +197,8 @@ class Box:
         who,union=getattr(ids,"open_id",None) or "",getattr(ids,"union_id",None) or ""
         if who and union and self.other(who)!=union:self.fact("union "+who,union)
 
+    def robot(self,who):return bool((self.facts.get("robot "+who) or [0])[0])
+
     def other(self,who):return self.facts.get("union "+who,[""])[0]
 
     async def lasting(self,key,ask):
@@ -215,6 +223,11 @@ class Box:
             return value
         await asyncio.wait({task},timeout=8)
         return task.result() if task.done() and not task.cancelled() and not task.exception() else None
+
+    async def models(self):
+        """Until the computer with the models is there. Everybody waits together, with one thread."""
+        if self.back is None or self.back.done():self.back=live.spawn(asyncio.to_thread(live.await_models))
+        await asyncio.shield(self.back)
 
     async def ask_card(self,row):
         """Written down before it is made. True: there may be one already."""
@@ -266,7 +279,7 @@ class Box:
 
     async def reactions(self,mid):
         """Those of this robot, as Feishu knows them."""
-        page=await self.ask("/"+mid+"/reactions",reaction_type="Typing",page_size=50)
+        page=await self.ask("messages/"+mid+"/reactions",reaction_type="Typing",page_size=50)
         return [x["reaction_id"] for x in page.get("items") or [] if (x.get("operator") or {}).get("operator_id")==self.adapter._app_id]
 
     async def mark(self,row):
@@ -325,10 +338,21 @@ class Box:
         """A message that has just come."""
         mid=data.event.message.message_id
         if mid in self.open or mid in self.closed:return
-        row=self.note(data)
-        place=self.line_up(row,data.event)
+        row,here=self.note(data),room.of(self,data.event)
+        place=self.line_up(row,data.event) if here is None or here.called(data) else None
         await self.save("insert or ignore into messages(mid,chat,created,event,seen) values(?,?,?,?,?)",row.mid,row.chat,row.created,row.event,time.time())
-        await self.let_in(place,data,entry)
+        await (self.let_in(place,data,entry) if place else self.overhear(here,row,data,entry))
+
+    async def overhear(self,here,row,data,entry,again=False):
+        """Said in a group without a name. It may be for the robot all the same."""
+        if not await here.hear(data):return self.close(row.mid)
+        if again:self.again(row)
+        await self.let_in(self.line_up(row,data.event,again),data,entry)
+
+    def again(self,row):
+        """It was on its way to Hermes when the robot stopped. What only waited for a decision was not."""
+        row.tries+=1
+        self.store.do("update messages set tries=? where mid=?",row.tries,row.mid)
 
     async def let_in(self,place,data,entry):
         row=place.row
@@ -362,6 +386,8 @@ class Box:
         if row.reaction in ("","?") and not row.marking:row.marking=live.spawn(self.mark(row))
         attachments.fetch_ahead(self.adapter,m)
         live.spawn(self.adapter.get_chat_info(row.chat))
+        if getattr(m,"chat_type","")=="group":
+            place.news=live.spawn(room.at(self,row.chat,place.thread).news(getattr(sender,"open_id",None) or "",row))
         live.spawn(self.adapter._resolve_sender_profile(sender,is_bot=is_bot))
 
     async def front(self,place):
@@ -373,8 +399,13 @@ class Box:
 
     async def hand(self,place,event):
         """It is complete. Its files go to the workspace at once, the message itself follows the ones before it."""
-        row,line,adapter=place.row,place.line,self.adapter
+        row,line,adapter,told=place.row,place.line,self.adapter,None
         place.given=True
+        event._labtwin_row=row
+        for k in ("text","reply_to_text"):
+            if getattr(event,k,None):setattr(event,k,attachments.plain(getattr(event,k)))
+        # Another robot asks like any member, but it does not steer the program and approves nothing.
+        if live.command(event.text) and self.robot(getattr(event.source,"user_id",None) or ""):return self.close(row.mid)
         if not event.media_urls and live.stops(event.text):
             before=line[:line.index(place)]
             for p in before:p.halt.set()
@@ -393,9 +424,18 @@ class Box:
                     return
             if place.halt.is_set():return await self.tell(row,"已取消，没有执行。")
             if place.rows:attachments.put(event,place.rows)
+            if not live.command(event.text):
+                # A conversation goes on for weeks. Without it nobody knows which day "tomorrow" is.
+                event.text=f"<sent>当地时间 {learning.stamp(row.created/1000)}（UTC{learning.local(row.created/1000):%z}）</sent>\n{event.text}"
+                if place.news:
+                    try:
+                        said,told=await place.news
+                        event.text="\n\n".join(x for x in (said(),event.text) if x)
+                    except Exception:log.warning("What was said in the group before is missing")
         if live.command(event.text):self.once(row)
         HERE.set(None)
         await self.go(event)
+        if told:told()
 
     async def go(self,event):
         """Hermes answers an id only once. What is asked again gets a new name there."""
@@ -439,6 +479,8 @@ class Box:
         marked,self.marked=self.marked,[]
         for row in marked:live.spawn(self.unmark(row))
         self.later()
+        for ident,(kind,chat,sort,_,newest) in list(self.talks.items()):
+            if sort=="group" and newest/1000>(self.facts.get("learned "+ident) or [0])[0]:room.at(self,chat,ident if kind=="thread" else "").later()
 
     def resume(self,row):
         import lark_oapi
@@ -451,14 +493,16 @@ class Box:
         except Exception:
             log.exception("A stored Feishu message could not be read")
             return self.close(row.mid)
-        row.tries+=1
-        self.store.do("update messages set tries=? where mid=?",row.tries,row.mid)
-        whole=getattr(data.event.message,"content",None) is not None
-        live.spawn(self.let_in(self.line_up(row,data.event,True),data if whole else None,type(self.adapter)._labtwin_entry))
+        whole,entry=getattr(data.event.message,"content",None) is not None,type(self.adapter)._labtwin_entry
+        here=room.of(self,data.event) if whole else None
+        if here and row.asked:data.event.message._labtwin_meant=True
+        elif here and not room.named(self.adapter,data.event.message):return live.spawn(self.overhear(here,row,data,entry,True))
+        self.again(row)
+        live.spawn(self.let_in(self.line_up(row,data.event,True),data if whole else None,entry))
 
     async def ask(self,uri,**queries):
         """A question to Feishu with the rights of the robot."""
-        content=await self.adapter._tenant_get_raw("/open-apis/im/v1/messages"+uri,queries=[(k,str(v)) for k,v in queries.items() if v])
+        content=await self.adapter._tenant_get_raw("/open-apis/im/v1/"+uri,queries=[(k,str(v)) for k,v in queries.items() if v])
         answer=json.loads(content or b"{}")
         code=answer.get("code")
         if code in (None,99991400,230020):raise ConnectionError("Feishu is busy")
@@ -467,7 +511,7 @@ class Box:
 
     async def fetch(self,row):
         """The older version has left no more than the id of this message."""
-        item=(await self.ask("/"+row.mid)).get("items",[{}])[0]
+        item=(await self.ask("messages/"+row.mid)).get("items",[{}])[0]
         return await self.rebuild(item,self.talks.get(row.chat,["","","p2p"])[2])
 
     async def rebuild(self,item,kind):
@@ -526,15 +570,17 @@ class Box:
             self.reached(ident)
         done.set()
 
-    async def history(self,kind,ident,begin):
+    async def history(self,kind,ident,begin,pages=PAGES,before=0,**more):
+        """What Feishu has since then, the newest first. `before`: 40 messages older than that are enough."""
         found=[];token=""
-        for _ in range(PAGES):
-            page=await self.ask("",container_id_type=kind,container_id=ident,sort_type="ByCreateTimeDesc",page_size=50,page_token=token,
-                start_time=begin//1000 if kind=="chat" else "")  # Feishu refuses a time for a thread.
+        for _ in range(pages):
+            page=await self.ask("messages",container_id_type=kind,container_id=ident,sort_type="ByCreateTimeDesc",page_size=50,page_token=token,
+                start_time=begin//1000 if kind=="chat" else "",**more)  # Feishu refuses a time for a thread.
             rows=page.get("items") or []
             found+=rows
             token=page.get("page_token") or ""
-            if not rows or not page.get("has_more") or not token or int(rows[-1].get("create_time") or 0)<begin:break
+            if not rows or not page.get("has_more") or not token or int(rows[-1].get("create_time") or 0)<begin or \
+                    before and sum(int(x.get("create_time") or 0)<before for x in found)>=room.LINES:break
         return found
 
     def later(self):
@@ -652,11 +698,16 @@ def install(cls):
 
     async def name(self,who,*,is_bot=False):
         who=(who or "").strip()
-        return await box(self).lasting("name "+who,lambda:lookup(self,who,is_bot=is_bot)) if who else None
+        robot=is_bot or box(self).robot(who)
+        async def ask():
+            found=await lookup(self,who,is_bot=robot)
+            return found+"（机器人）" if found and robot else found
+        return await box(self).lasting("name "+who,ask) if who else None
 
     async def arrive(self,data):
         event=getattr(data,"event",None)
-        if getattr(getattr(event,"message",None),"message_id",None) and getattr(event,"sender",None):await box(self).enter(data,entry)
+        if getattr(getattr(event,"message",None),"message_id",None) and getattr(event,"sender",None) and \
+                room.welcome(box(self),event):await box(self).enter(data,entry)
 
     async def known(self,mid):
         place=HERE.get()
@@ -664,11 +715,14 @@ def install(cls):
 
     async def take(self,**kw):
         place=HERE.get()
-        if place:box(self).meant(place,kw["message"],kw["sender_id"],kw.get("is_bot",False))
+        room.bare(kw["message"])
+        if place:
+            place.row.calls=tuple(x.name for x in getattr(kw["message"],"mentions",None) or [] if getattr(x,"name",None))
+            box(self).meant(place,kw["message"],kw["sender_id"],kw.get("is_bot",False))
         if getattr(kw["message"],"message_type","")=="interactive":
             # The event only has a summary of a card. By its id Feishu gives all of it.
             try:
-                item=(await box(self).ask("/"+kw["message_id"],card_msg_content_type="user_card_content"))["items"][0]
+                item=(await box(self).ask("messages/"+kw["message_id"],card_msg_content_type="user_card_content"))["items"][0]
                 kw["message"].content=item["body"]["content"] or kw["message"].content
             except Exception:log.warning("A forwarded card is only known in short")
         await process(self,**kw)
@@ -682,6 +736,7 @@ def install(cls):
         if self._ws_client is client:box(self).linked()
 
     cls._labtwin_entry=staticmethod(entry)
+    cls._mentions_self=lambda self,m:getattr(m,"_labtwin_meant",False) or room.named(self,m)
     cls._handle_message_event_data=arrive
     cls._is_duplicate=known
     cls._process_inbound_message=take

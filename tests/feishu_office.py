@@ -20,7 +20,7 @@ class TestOffice(unittest.TestCase):
     def setUp(self):
         env=patch.dict(os.environ,FEISHU_ALLOWED_USERS="ou_sender,ou_other")
         env.start();self.addCleanup(env.stop)
-        f.ROOMS.clear();f.PENDING.clear()
+        f.PENDING.clear()
         self.ctx={"user_id":"ou_sender","chat_id":"oc_group","chat_type":"group","user_name":"林"}
     def test_doc_full_chain(self):
         calls=[]
@@ -71,11 +71,6 @@ class TestOffice(unittest.TestCase):
             {"items":[{"name":"李","member_id":"ou_x"}],"has_more":True,"page_token":"next"},
             {"items":[{"name":"李","member_id":"ou_y"}]}]):
             self.assertTrue(f.request({"op":"people","name":"李"},self.ctx)["ambiguous"])
-        sender=N(sender_type="user",sender_id=N(open_id="ou_visitor"))
-        a=N(_mentions_self=lambda m:False,_bot_open_id="ou_self")
-        f.capture_group(a,sender,N(chat_id="oc_group",chat_type="group",message_type="text",content='{"text":"hello"}'))
-        self.assertEqual(f.request({"op":"context"},self.ctx)["reference_only"][0]["text"],"hello")
-        self.assertEqual(f.request({"op":"context"},{**self.ctx,"chat_id":"oc_private"})["reference_only"],[])
         with self.assertRaises(f.Problem):f.request({"op":"context"},{**self.ctx,"user_id":"ou_visitor"})
     def test_excluded_tools_and_no_cli_file_escape(self):
         with patch.object(f,"cli") as run:
@@ -84,7 +79,7 @@ class TestOffice(unittest.TestCase):
             for flags in [{"as":"user"},{"input":"secret"},{"json":"@/opt/data/.env"},{"output-path":"x"}]:
                 with self.assertRaises(f.Problem):f.shortcut({"command":"base +record-upsert","flags":flags})
             run.assert_not_called()
-        f.SCOPE_FILE=ROOT/"assets/image/feishu-scopes.json"
+        f.SCOPE_FILE=ROOT/"assets/runtime/policy/feishu-scopes.json"
         manifest=json.loads(f.SCOPE_FILE.read_text())["scopes"]
         self.assertEqual(manifest["user"],[])
         self.assertFalse(any(s.split(":")[0] in ("approval","okr","mail","moments","attendance") for s in manifest["tenant"]))

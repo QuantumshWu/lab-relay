@@ -75,7 +75,7 @@ def execute(task,venv,ticket):
     if not isinstance(command,str) or not command.strip() or len(command.encode())>256*1024 or "\0" in command:
         raise ValueError("Invalid shell input")
     username="root" if os.geteuid()==0 else "member"
-    env={"HOME":str(HOME),"USER":username,"LOGNAME":username,"SHELL":"/bin/bash",
+    env={"HOME":str(HOME),"USER":username,"LOGNAME":username,"SHELL":"/bin/bash","TZ":os.environ.get("TZ",""),
          "LANG":"C.UTF-8","LC_ALL":"C.UTF-8","TERM":"dumb","DEBIAN_FRONTEND":"noninteractive",
          "PATH":f"{venv}/bin:{HOME}/.local/bin:{PRIVATE if username=='root' else SHARED}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/opt/hermes/.venv/bin",
          "LABTWIN_WORKSPACE":str(WORK),"LABTWIN_REQUEST":str(ticket),

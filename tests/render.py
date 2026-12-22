@@ -53,13 +53,13 @@ with sync_playwright() as playwright:
       if(op==="saveAssistant")window.bot=args
       if(op==="saveMaterials")window.entries[0].materials=args.materials
       if(op==="claudeStatus")values.claudeStatus={ready:false}
-      if(op==='create'){const e={...args,users:[],appReady:false,configReadable:true,runtimeCurrent:true,version:1};window.entries.push(e);values.create=e}
+      if(op==='create'){const e={...args,users:[],appReady:false,configReadable:true,runtimeCurrent:true,permitted:true,version:1};window.entries.push(e);values.create=e}
       if(op==='agentStart'){
         window.starts++;window.job={...args,started:Date.now(),rev:1,kind:'codex',run:'smoke-'+window.starts,active:true,status:'starting',steps:[],events:[],notice:"正在连接…"}
         values.agentStart=structuredClone(job)
         if(args.new&&args.task==="deploy"&&!args.operator){
           if(args.id in disk)throw Error("Existing profile must not be overwritten")
-          const entry={...args,users:[],appReady:true,configReadable:true,runtimeCurrent:true,version:1}
+          const entry={...args,users:[],appReady:true,configReadable:true,runtimeCurrent:true,permitted:true,version:1}
           disk[args.id]=entry;entries.push(entry);window.bot=args.robot
           Object.assign(job,{rev:2,active:false,status:"completed",quick:true,creating:true,created:true,notice:"已完成模拟部署。"})
         }else Object.assign(job,{rev:2,status:"waiting",steps:[{title:"核对部署目标",state:"done",detail:"确认单独创建实例"},{title:"配置飞书应用",state:"running",detail:"等待确认应用来源"},{title:"验证收发",state:"pending"}],

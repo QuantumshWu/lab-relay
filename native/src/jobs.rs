@@ -3,7 +3,7 @@
 mod session;
 pub(crate) mod study;
 mod quick;
-mod permissions;
+pub(crate) mod permissions;
 use crate::{bridge,cli,workspace};
 use serde_json::{Value,json};
 use std::{collections::BTreeSet, fs, io::{Read,Write},path::PathBuf,process::Child,

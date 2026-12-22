@@ -150,6 +150,7 @@ class Bridge:
         self.waiting = deque()
         self.compile_waiting = deque()
         self.job_waiting = deque()
+        self.quick_waiting = deque()
         self.pending = {}
         self.preview = {}
         self.outgoing = queue.Queue()  # What is pending limits it.
@@ -159,7 +160,8 @@ class Bridge:
         key = uuid.uuid4().hex
         answer = queue.Queue(maxsize=1)
         frame = {**payload, "request_id": key}
-        lane = payload["type"]
+        # For whom something is said in a group: a short question that must not wait for long tasks.
+        lane = "quick" if payload.get("quick") else payload["type"]
         active=getattr(ACTIVE,"current",None) if lane=="completion" else None
         budget=getattr(ACTIVE,"deadline",None) if active else None
         caller=getattr(ACTIVE,"caller",None) if active or lane=="job" else None
@@ -168,6 +170,8 @@ class Bridge:
         if active and not payload.get("coder") and not payload.get("learn"):frame["live"]=True
         if lane=="job":
             waiting,width,timeout=self.job_waiting,4,payload["timeout"]+245
+        elif lane=="quick":
+            waiting,width,timeout=self.quick_waiting,2,self.reply_timeout
         elif lane=="compile":
             waiting,width,timeout=self.compile_waiting,1,self.compile_timeout
         else:
@@ -361,7 +365,7 @@ def convert(body):
     if coder is not None and (coder not in ("codex","claude") or body.get("labtwin_research") is not True
                               or set(tools)!={"lab_shell"}):
         raise ValueError("Invalid coding tool")
-    return rows,{"type":"completion","learn":learn,"coder":coder,**{flag:name in tools for name,flag in TOOLS.items()},
+    return rows,{"type":"completion","learn":learn,"quick":learn and body.get("labtwin_quick") is True,"coder":coder,**{flag:name in tools for name,flag in TOOLS.items()},
                  "feishu":tools.get("lab_feishu",{}).get("description","")[:4000]},"lab_answer" in tools
 
 

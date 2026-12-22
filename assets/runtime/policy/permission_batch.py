@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 import sys
 
-MANIFEST = Path("/opt/labrelay/feishu-scopes.json")
+MANIFEST = Path(__file__).with_name("feishu-scopes.json")
 ROOT = Path("/opt/data")
 DOMAINS = {"feishu":"https://open.feishu.cn", "lark":"https://open.larksuite.com"}
 

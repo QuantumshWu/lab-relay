@@ -74,7 +74,7 @@ pub(crate) fn run_job(id:&str,req:&Value,given_up:&AtomicBool)->Res<Value>{
         "--cap-drop=NET_RAW","--memory=2g","--cpus=2","--pids-limit=1024",
         "--tmpfs","/opt/data:rw,nosuid,nodev,size=16m","--workdir","/workspace",
         "--label",&format!("io.labtwin.job={project}"),
-        "--env",&format!("LABTWIN_JOB_UID={}",if privileged{0}else{uid}),
+        "--env",&format!("LABTWIN_JOB_UID={}",if privileged{0}else{uid}),"--env",&format!("TZ={}",super::machine::zone()),
         "--mount",&volume(project,"workspace",&format!(".labtwin-spaces/{scope}/work"),"/workspace",false),
         "--mount",&volume(project,"workspace",".labtwin-system/state","/.labtwin",!privileged),
         "--mount",&volume(project,"work-link",".labtwin-python","/.labtwin-python",!privileged),

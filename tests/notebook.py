@@ -10,7 +10,7 @@ window.ch=ch
 window.book={revision:3,framework:5,finished:true,done:{},query:"",guide:"保留推导",before:{},updatedKeys:[],recentKeys:[],questions:[],log:[],sources:{},
   topics:[ch("a","冷却参数","A 原文"),ch("b","成像标定","B 原文，含同学姓名"),ch("c","未发表结果","C 原文")]}
 for(const x of book.topics)book.before[x.key]=x.hash
-window.robot={id:"bot-1",name:"测试机器人",avatar:"T",domain:"",scope:"",notes:"",users:["ou_owner"],appReady:true,configReadable:true,runtimeCurrent:true,canRollback:true,version:3}
+window.robot={id:"bot-1",name:"测试机器人",avatar:"T",domain:"",scope:"",notes:"",users:["ou_owner"],appReady:true,configReadable:true,runtimeCurrent:true,permitted:true,canRollback:true,version:3}
 window.deployed=[ch("a","冷却参数","A 原文"),ch("b","成像标定","B 原文，含同学姓名")]
 window.running=false;window.calls=[];window.refuse={};window.slow={};window.chats={selected:[]}
 const chat=(id,title)=>({id,title,source:"ChatGPT",project:"",modified:1765000000000,archived:false})

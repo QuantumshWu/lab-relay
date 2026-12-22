@@ -60,7 +60,7 @@ fn run(op:&str,a:&Value)->Result<Value,String>{
           fs::create_dir_all(&dir).map_err(|_|"无法创建实验程序目录。")?;
           open(dir.to_str().ok_or("实验程序路径无效。")?)
       }
-      "feishuScopes"=>Ok(json!({"manifest":include_str!("../../assets/image/feishu-scopes.json")})),
+      "feishuScopes"=>Ok(json!({"manifest":include_str!("../../assets/runtime/policy/feishu-scopes.json")})),
       "models"=>Ok(preferences::models(a["custom"].as_str().unwrap_or(""),a["fresh"]==true)),
       "discoverMaterials"=>materials::discover(),
       "knowledgeOpen"|"knowledgeEdit"|"knowledgeClear"|"knowledgePublished"|"knowledgeFolder"|"knowledgePin"=>knowledge::handle(op,a),
@@ -93,6 +93,7 @@ fn run(op:&str,a:&Value)->Result<Value,String>{
       "probe"|"status"|"setup"|"feishu"|"check"|"start"|"stop"|"logs"|"pull"=>docker::handle(op,a),
       "channel"|"subscribe"|"checkUpdate"|"installUpdate"|"forget"=>update::handle(op,a),
       "updateRobot"=>update_robot(id),
+      "permissions"=>jobs::permissions::renewed(id,a["open"]==true),
       "updateSkills"=>update::skills_update(),
       "skillsRevision"=>Ok(json!({"revision":update::active_skill("deploy")?.map(|s|s.0)})),
       "manual"=>{
@@ -202,7 +203,7 @@ fn boot()->Result<(),String>{
           break;
         }
         if smoke && !matches!(req["op"].as_str(),Some("manual"|"create"|"list"|"skills"|"publish"|"rollback"|"skill"|"backup"|"restore"|"access")){continue}
-        if matches!(req["op"].as_str(),Some("chatCatalog"|"chatSync"|"refreshBotName"|"status"|"probe"|"start"|"stop"|"setup"|"checkUpdate"|"installUpdate"|"updateRobot"|"models"|"claudeStatus")){
+        if matches!(req["op"].as_str(),Some("chatCatalog"|"chatSync"|"refreshBotName"|"status"|"probe"|"start"|"stop"|"setup"|"checkUpdate"|"installUpdate"|"updateRobot"|"permissions"|"models"|"claudeStatus")){
           // ZIP indexing, Docker, GitHub and the clients can take time. Keep window messages responsive.
           let dest=proxy.clone();
           std::thread::spawn(move||{tell(&dest,Signal::Reply(answer(&req)));});

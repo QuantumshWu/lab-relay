@@ -83,6 +83,24 @@ fn outputs(folder:&Path)->Res<Value>{
     }
     Ok(files)
 }
+/// Windows keeps the first name that a place had in the time zone database, the robot's Linux knows only the present one.
+const RENAMED:[(&str,&str);7]=[("America/Buenos_Aires","America/Argentina/Buenos_Aires"),("America/Godthab","America/Nuuk"),
+    ("America/Indianapolis","America/Indiana/Indianapolis"),("Asia/Calcutta","Asia/Kolkata"),("Asia/Katmandu","Asia/Kathmandu"),
+    ("Asia/Rangoon","Asia/Yangon"),("Europe/Kiev","Europe/Kyiv")];
+/// The name of this PC's time zone now, such as Asia/Shanghai. Empty: unknown.
+pub fn zone()->String{
+    use windows_sys::Win32::{Globalization::ucal_getTimeZoneIDForWindowsID,System::Time::{GetDynamicTimeZoneInformation,DYNAMIC_TIME_ZONE_INFORMATION}};
+    let mut now=unsafe{std::mem::zeroed::<DYNAMIC_TIME_ZONE_INFORMATION>()};
+    if unsafe{GetDynamicTimeZoneInformation(&mut now)}==u32::MAX{return String::new()}
+    // Summer time is switched off on this PC: always the same distance from UTC.
+    if now.DynamicDaylightTimeDisabled&&now.Bias!=0&&now.Bias%60==0{return format!("Etc/GMT{:+}",now.Bias/60)}
+    let (mut name,mut status)=([0u16;128],0);
+    let n=unsafe{ucal_getTimeZoneIDForWindowsID(now.TimeZoneKeyName.as_ptr(),-1,std::ptr::null(),name.as_mut_ptr(),name.len() as i32,&mut status)};
+    if status>0{return String::new()}
+    let name=String::from_utf16_lossy(&name[..(n.max(0) as usize).min(name.len())]);
+    let name=RENAMED.iter().find(|(old,_)|*old==name).map_or(name,|(_,present)|(*present).to_owned());
+    if name.bytes().all(|c|c.is_ascii_alphanumeric()||b"/_+-".contains(&c)){name}else{String::new()}
+}
 fn local_time()->String{
     let t=unsafe{let mut t=std::mem::zeroed();windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut t);t};
     format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}",t.wYear,t.wMonth,t.wDay,t.wHour,t.wMinute,t.wSecond)
@@ -209,6 +227,10 @@ mod tests{
     }
     fn rows(base:&Path)->Vec<Value>{
         fs::read_to_string(base.join("history.log")).unwrap().lines().map(|l|serde_json::from_str(l).unwrap()).collect()
+    }
+    #[test] fn windows_knows_the_name_of_its_time_zone(){
+        let name=zone();
+        assert!(name=="UTC"||name.contains('/'),"{name}");
     }
     #[test] fn history_is_bounded_and_readable(){
         let dir=scratch();

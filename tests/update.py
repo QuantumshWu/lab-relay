@@ -3,15 +3,16 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 root=Path(__file__).resolve().parents[1]
 STUB=r"""window.requests=[];window.release={version:"9.9.9",available:false,detail:"已是最新版本。"}
-const bot=(id,name,more)=>({id,name,users:["ou_one"],appReady:true,configReadable:true,runtimeCurrent:false,version:1,...more})
+const bot=(id,name,more)=>({id,name,users:["ou_one"],appReady:true,configReadable:true,runtimeCurrent:false,permitted:true,version:1,...more})
 window.bots=[bot("bot-a","甲"),bot("bot-b","乙"),bot("bot-c","丙",{runtimeCurrent:true}),bot("bot-d","草稿",{appReady:false})]
 window.ipc={postMessage(raw){
   const {op,seq,args}=JSON.parse(raw);requests.push({op,args})
   const values={list:bots,localRobots:[],models:[],agentLast:null,discoverMaterials:{items:[]},materials:[],knowledgeOpen:{topics:[]},checkUpdate:release,
     installUpdate:window.blocked?{version:release.version,detail:"没有权限替换当前程序。",path:"C:/updates/LabTwin.exe"}:{version:release.version,installed:true},
-    agentDiscover:[{kind:"codex",version:"1",available:true,path:"C:/codex.exe"}],updateRobot:{changed:args?.id==="bot-a"}}
+    agentDiscover:[{kind:"codex",version:"1",available:true,path:"C:/codex.exe"}],updateRobot:{changed:!!args?.id},permissions:{left:window.needs?.[args?.id]??0,declared:false,note:"",opened:args?.open===true}}
   const error=op==="updateRobot"&&args.id==="bot-b"?"模型未登录。":op==="checkUpdate"&&window.offline?"无法连接 GitHub。":undefined
   if(op==="updateRobot"&&!error)bots.find(b=>b.id===args.id).runtimeCurrent=true
+  if(op==="permissions"&&!values.permissions.left)bots.find(b=>b.id===args.id).permitted=true
   setTimeout(()=>window.deliver(error?{seq,error}:{seq,value:Object.hasOwn(values,op)?structuredClone(values[op]):{}}))
 }}
 """
@@ -72,6 +73,27 @@ with sync_playwright() as playwright:
     assert [a["id"] for a in calls(page,"updateRobot")]==["bot-a","bot-b"]
     page.get_by_role("button",name="知道了",exact=True).click()
     page.get_by_text("机器人 甲 已换成新版。",exact=False).wait_for()
+    page.close()
+
+    # Both robots lack permissions this version needs: each page opens once by itself, in one dialog. Put off, the button
+    # stays with the robot until everything is granted, and then the dialog closes by itself.
+    both="window.needs={'bot-a':2,'bot-e':1};bots[1]=bot('bot-e','戊',{permitted:false});bots[0].permitted=false;"
+    page=start(both,hash="#updated")
+    page.get_by_text("还差 2 项。已在浏览器打开申请页。",exact=True).wait_for();shot(page,"permit")
+    assert page.locator("dialog[open]").count()==1 and page.get_by_text("还差 1 项。已在浏览器打开申请页。",exact=True).count()==1
+    assert calls(page,"permissions")==[{"id":"bot-a","open":True},{"id":"bot-e","open":True}]
+    page.get_by_role("button",name="以后再说",exact=True).click()
+    page.get_by_text("机器人 甲、戊 已换成新版。",exact=False).wait_for()
+    again=page.get_by_role("button",name="开通新权限",exact=True);again.wait_for();shot(page,"permit-later")
+    again.click();page.get_by_text("还差 2 项。",exact=False).wait_for()
+    page.evaluate("window.needs={}")
+    page.get_by_role("button",name="打开申请页",exact=True).click()
+    page.wait_for_function("!document.querySelector('dialog[open]')");again.wait_for(state="hidden")
+    # The window's X closes the dialog, asks for no other robot and then ends the program.
+    page.close();page=start(both,hash="#updated")
+    page.get_by_role("button",name="以后再说",exact=True).wait_for();seen=len(calls(page,"permissions"))
+    page.evaluate("window.tryClose()");page.wait_for_function("requests.some(r=>r.op==='exit')")
+    assert len(calls(page,"permissions"))==seen
     page.close();browser.close()
     assert not errors,errors
 print("update UI ok")

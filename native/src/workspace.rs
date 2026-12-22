@@ -747,6 +747,7 @@ fn summary(dir:&Path,mut p:Value) -> Value {
     p["canRollback"] = json!(p["previous"].as_u64().unwrap_or(0)>0);
     p["users"] = json!(users);
     p["appReady"] = json!(ready);
+    p["permitted"] = json!(crate::jobs::permissions::complete(dir));
     if ready{p["feishuName"]=json!(bot_name(dir));}
     p["selectedClient"] = child(dir,"assistant.json").and_then(|f|read(&f)).ok()
         .and_then(|raw|serde_json::from_str::<Value>(&raw).ok())

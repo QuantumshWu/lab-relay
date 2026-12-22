@@ -4,6 +4,7 @@ An answer is read by the CommonMark rules and written again in the form Feishu's
 everything a model can write: what is formatting there is formatting here, and every other character stands for itself.
 What is no text in a card gets a component of its own: a table is a table, a formula is a picture.
 """
+import html
 import json
 import re
 import unicodedata
@@ -291,8 +292,8 @@ def said(node):
         rows=[[str(c.get("display_name") or "") for c in node["columns"]],["---"]*len(names),*[[str(r.get(n) or "") for n in names] for r in node.get("rows") or []]]
         return "\n".join("| "+" | ".join(v.replace("\n"," ").replace("|","\\|") for v in row)+" |" for row in rows)
     if kind=="img":
-        alt=(node.get("alt") or {}).get("content") if isinstance(node.get("alt"),dict) else ""
+        alt=str((node["alt"].get("content") if isinstance(node.get("alt"),dict) else "") or "")
         return "$$"+alt[3:]+"$$" if alt.startswith("公式 ") else "[图片"+(" "+alt if alt else "")+"]"
     own=node.get("content") if isinstance(node.get("content"),str) else node.get("text") if isinstance(node.get("text"),str) else node.get("user_name") or ""
-    if own:return re.sub(r"&#(\d+);",lambda m:chr(int(m[1])),str(own))
+    if own:return re.sub(r"&#\d+;",lambda m:html.unescape(m[0]),str(own))
     return "\n".join(x for k,v in node.items() if k not in ("config","behaviors","value","header_style","style","card_link") and isinstance(v,(dict,list)) for x in (said(v),) if x)
