@@ -45,7 +45,10 @@ fn claude_list(models:&Value)->Vec<Value>{
         let (value,title,id)=(text("value"),text("displayName"),text("resolvedModel"));
         if value.is_empty()||!model_name(value){return None}
         let version=text("description").split(" · ").next().filter(|s|s.len()>title.len()&&s.len()<48&&s.starts_with(title));
-        let label=version.map(str::to_owned).unwrap_or_else(||[title,id].iter().filter(|s|!s.is_empty()).copied().collect::<Vec<_>>().join(" · "));
+        // The id is only added to a name that does not say the version: claude-opus-5-6 is 5.6.
+        let number=id.split(|c:char|!c.is_ascii_alphanumeric()).filter(|s|matches!(s.len(),1..=2)&&s.bytes().all(|b|b.is_ascii_digit())).collect::<Vec<_>>().join(".");
+        let id_too=number.is_empty()||!title.contains(&number);
+        let label=version.map(str::to_owned).unwrap_or_else(||[title,if id_too{id}else{""}].iter().filter(|s|!s.is_empty()).copied().collect::<Vec<_>>().join(" · "));
         let efforts=m["supportedEffortLevels"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|s|name(s)).collect::<Vec<_>>();
         Some(json!({"model":if value=="default"{""}else{value},"id":id,"label":label.chars().take(80).collect::<String>(),
             "efforts":efforts,"speeds":if m["supportsFastMode"]==true{json!(["fast"])}else{json!([])}}))
@@ -151,9 +154,10 @@ mod tests{
             {"value":"opus","resolvedModel":"claude-opus-5-6","displayName":"Opus","description":"Opus 5.6 · For complex work","supportedEffortLevels":["low","max"]},
             {"value":"fable","resolvedModel":"claude-fable-5-2","displayName":"Fable","description":"Fable 5.2 · For","supportsFastMode":true},
             {"value":"sonnet[1m]","resolvedModel":"claude-sonnet-5-6[1m]","displayName":"Sonnet (1M context)","description":"For long sessions"},
+            {"value":"haiku","resolvedModel":"claude-haiku-5-5-20261001","displayName":"Haiku 5.5","description":"Fastest for quick answers"},
             {"value":"--bad","displayName":"Bad"},{"displayName":"No value"}]));
         assert_eq!(list.iter().map(|m|(m["model"].as_str().unwrap(),m["label"].as_str().unwrap())).collect::<Vec<_>>(),
-            [("","Default (recommended) · claude-opus-5-6"),("opus","Opus 5.6"),("fable","Fable 5.2"),("sonnet[1m]","Sonnet (1M context) · claude-sonnet-5-6[1m]")]);
+            [("","Default (recommended) · claude-opus-5-6"),("opus","Opus 5.6"),("fable","Fable 5.2"),("sonnet[1m]","Sonnet (1M context) · claude-sonnet-5-6[1m]"),("haiku","Haiku 5.5")]);
         assert!(list[1]["efforts"]==json!(["low","max"])&&list[1]["speeds"]==json!([])&&list[2]["speeds"]==json!(["fast"]));
         assert!(claude_list(&Value::Null).is_empty());
     }

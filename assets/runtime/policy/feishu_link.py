@@ -1,18 +1,24 @@
 """Observability and transport for the pinned Lark SDK in this gateway only."""
-from collections import deque
 from datetime import datetime, timezone
 import asyncio
+import contextlib
 import contextvars
+from http.cookiejar import DefaultCookiePolicy
 import json
 import logging
 import os
 from pathlib import Path
 import re
+import socket
+import struct
 import tempfile
 import threading
 from urllib.parse import urlsplit
 
 import requests
+from requests.adapters import HTTPAdapter
+from urllib3.connection import HTTPConnection
+from urllib3.util.retry import Retry
 
 if __package__:
     from . import delivery
@@ -72,14 +78,27 @@ class LinkFilter(logging.Filter):
         return True
 
 
+class Pool(HTTPAdapter):
+    def init_poolmanager(self, *args, **kwargs):
+        super().init_poolmanager(*args, socket_options=[*HTTPConnection.default_socket_options,
+            (socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))], **kwargs)
+
+
 class Client:
-    """Keep verified TLS connections warm. Do not replay outgoing messages."""
+    """One pool of verified TLS connections for this gateway. Requests run side by side, so a slow one delays nobody.
+
+    What never reached Feishu is sent again, whatever it is. What may have arrived is only repeated here when doing it
+    twice is the same as doing it once. A new message is repeated by the adapter, under an id that Feishu uses against
+    doubles, and an upload by delivery.py.
+    """
     def __init__(self, transport):
         self.base = transport
         self.session = requests.Session()
-        self.lock = threading.Lock()
-        self.feedback = requests.Session()
-        self.feedback_lock = threading.Lock()
+        self.session.cookies.set_policy(DefaultCookiePolicy(allowed_domains=[]))
+        # read=False: once a request is on its way, the rules below decide.
+        # A request that is given up is dropped at once, with all that the system has not sent of it yet.
+        self.session.mount("https://", Pool(pool_maxsize=16, max_retries=Retry(
+            total=2, connect=2, read=False, redirect=0, status=0, other=0, allowed_methods=None, backoff_factor=.2)))
 
     def __getattr__(self, name):
         return getattr(self.base, name)
@@ -91,44 +110,49 @@ class Client:
         parsed = urlsplit(url)
         if parsed.scheme != "https" or parsed.netloc not in ALLOWED_HOSTS:
             return self.base.request(method, url, **kwargs)
-        # Only repeat a read, credential exchange or endpoint discovery. The
-        # Feishu adapter controls retry and UUID deduplication for messages.
         path = parsed.path
         bootstrap = path in ("/callback/ws/endpoint", "/open-apis/auth/v3/tenant_access_token/internal",
                              "/open-apis/auth/v3/app_access_token/internal")
-        attempts = 2 if bootstrap or method=="GET" else 1
-        timeout = kwargs.get("timeout")
-        if timeout is None or isinstance(timeout, (int, float)):
-            limit = float(timeout or 30)
-            kwargs["timeout"] = (min(limit, 3.5), min(limit, 8 if bootstrap else 25))
-        elif isinstance(timeout, tuple) and len(timeout)==2:
-            kwargs["timeout"] = (min(timeout[0] or 30, 3.5), min(timeout[1] or 30, 8 if bootstrap else 25))
-        side = FEEDBACK.get() or "/reactions" in path
-        session = self.feedback if side else self.session
-        if side:
-            attempts = 1
+        brief = BRIEF.get()
+        attempts = 1 if brief else 2 if bootstrap or method != "POST" else 1
+        if brief or "/reactions" in path:
             kwargs["timeout"] = (2, 4)
-        with self.feedback_lock if side else self.lock:
-            for attempt in range(attempts):
-                session.cookies.clear()
-                try:
-                    response = session.request(method, url, **kwargs)
-                    break
-                except (requests.exceptions.ConnectionError, requests.exceptions.Timeout):
-                    if attempt + 1 == attempts:
-                        raise
-            if path.rstrip("/") == "/open-apis/bot/v3/info" and response.status_code == 200:
-                try:
-                    bot = response.json().get("bot") or {}
-                    name = bot.get("app_name") or bot.get("name")
-                    if isinstance(name, str) and name.strip() and len(name) <= 100 and name.isprintable():
-                        publish(name=name.strip())
-                except (ValueError, AttributeError):
-                    pass
-            return response
+        else:
+            timeout = kwargs.get("timeout")
+            connect, read = timeout if isinstance(timeout, tuple) and len(timeout) == 2 else (timeout, timeout)
+            kwargs["timeout"] = (min(connect or 30, 3.5), min(read or 30, 8 if bootstrap else 25))
+        for attempt in range(attempts):
+            try:
+                response = self.session.request(method, url, **kwargs)
+                break
+            except (requests.exceptions.ConnectionError, requests.exceptions.Timeout):
+                if attempt + 1 == attempts:
+                    raise
+        if path.rstrip("/") == "/open-apis/bot/v3/info" and response.status_code == 200:
+            try:
+                bot = response.json().get("bot") or {}
+                name = bot.get("app_name") or bot.get("name")
+                if isinstance(name, str) and name.strip() and len(name) <= 100 and name.isprintable():
+                    publish(name=name.strip())
+            except (ValueError, AttributeError):
+                pass
+        return response
 
 
-FEEDBACK = contextvars.ContextVar("labrelay_feedback", default=False)
+BRIEF = contextvars.ContextVar("labrelay_brief", default=False)
+
+
+@contextlib.contextmanager
+def brief():
+    """For a status that the next one replaces within a second. Never for anything a person waits for: whatever starts
+    inside, a task or a thread, keeps this limit for good."""
+    cookie = BRIEF.set(True)
+    try:
+        yield
+    finally:
+        BRIEF.reset(cookie)
+
+
 BACKGROUND = set()
 
 
@@ -139,30 +163,7 @@ def spawn(coro):
     return task
 
 
-async def feedback(adapter, event, done):
-    # Use the pinned plugin's own SDK types and tenant. Never block a turn
-    # behind the reaction or race deletion against an unfinished create.
-    FEEDBACK.set(True)
-    mid = event.message_id
-    try:
-        reaction = await adapter._add_reaction(mid, "Typing")
-    except Exception:
-        reaction = None
-    try:
-        outcome = await asyncio.wait_for(asyncio.shield(done), 7200)
-    except asyncio.TimeoutError:
-        outcome = "TIMEOUT"
-    try:
-        if reaction:
-            await adapter._remove_reaction(mid, reaction)
-        if outcome == "FAILURE":
-            await adapter._add_reaction(mid, "CrossMark")
-    except Exception:
-        pass
-
-
 async def progress(adapter, event, done):
-    FEEDBACK.set(True)
     turn=delivery.find({"chat_id":event.source.chat_id,"message_id":event.message_id,"user_id":event.source.user_id})
     if not turn:return
     try:
@@ -176,21 +177,11 @@ async def progress(adapter, event, done):
         await delivery.finish(adapter,event,outcome,expected=turn)
 
 
-UNASKED = deque(maxlen=512)  # Messages of a group that did not mention the robot.
-
-
-def replayed(event):
-    """A message that Hermes takes from its queue again after a restart. It comes back without the data of Feishu."""
-    text = str(getattr(event, "text", "") or "")
-    return (not getattr(event, "internal", False) and str(event.message_id).startswith("om_") and
-            event.message_id not in UNASKED and bool(text) and not text.startswith(("/", "!", "reaction:")))
-
-
 async def settle(adapter, event, done, outcome):
     """A queued message reports a failure just before the text that explains it. Leave its card open for that text."""
     turn = delivery.find({"chat_id":event.source.chat_id,"message_id":event.message_id,"user_id":event.source.user_id})
     for _ in range(40):
-        if outcome == "SUCCESS" or not turn or not turn.waits or turn.result:
+        if outcome == "SUCCESS" or not turn or not turn.waits or turn.first.finishing:
             break
         await asyncio.sleep(.25)
     if not done.done():
@@ -216,27 +207,28 @@ async def processing(adapter, hook, event, outcome=None):
     # The official adapter has already checked @mentions. Exclude synthetic
     # events such as card clicks and incoming emoji notifications as well.
     raw = getattr(getattr(event.raw_message, "event", None), "message", None)
-    if not (getattr(raw, "message_id", None) == mid if raw else replayed(event)):
+    if getattr(raw, "message_id", None) != mid:
         return
-    if raw and getattr(raw,"chat_type",None) == "group" and not adapter._mentions_self(raw):
-        UNASKED.append(mid)
+    if getattr(raw,"chat_type",None) == "group" and not adapter._mentions_self(raw):
         return
     if len(pending) >= 256:
         return
     done = pending[mid] = asyncio.get_running_loop().create_future()
-    def expire():
-        if pending.get(mid) is done:
-            pending.pop(mid)
-            done.set_result("TIMEOUT")
-    timer = asyncio.get_running_loop().call_later(7200, expire)
-    done.add_done_callback(lambda _: timer.cancel())
     turn=delivery.begin(event)
+    async def expire():
+        """Hermes always says when it is done. If it ever does not, the card must not stay busy for good. A long task may
+        take as long as it likes."""
+        while not done.done():
+            await asyncio.wait([done], timeout=600)
+            if delivery.idle(turn) > 5400 and not done.done():
+                pending.pop(mid, None)
+                done.set_result("TIMEOUT")
+    spawn(expire())
     if __package__ and hasattr(adapter,"_event_session_key"):
         turn.adapter=adapter
         turn.session=adapter._event_session_key(event)
         from . import live
         live.install_model_headers()
-    spawn(feedback(adapter, event, done))
     spawn(progress(adapter, event, done))
 
 
@@ -264,6 +256,8 @@ def install_feedback():
 def install():
     from .audience import install_gateway
     install_gateway()
+    from .inbox import install_recovery
+    install_recovery()
     from lark_oapi.core.http import transport
     from lark_oapi.ws import client
     install_feedback()

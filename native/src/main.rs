@@ -131,6 +131,30 @@ fn reply(req:&Value)->String {
     let mut data=match result {Ok(v)=>json!({"value":v}), Err(e)=>json!({"error":e})};
     data["seq"]=json!(req["seq"].as_u64());data.to_string()
 }
+/// Everything reaches the window through its event loop. Without the loop the window
+/// would stay on the screen and answer nothing, so the program ends.
+fn tell(to:&tao::event_loop::EventLoopProxy<Signal>,signal:Signal){
+    if to.send_event(signal).is_err(){std::process::exit(1)}
+}
+/// The page waits for every request. One that crashes is answered as well, with its place.
+fn answer(req:&Value)->String {
+    std::thread_local!{static PLACE:std::cell::RefCell<String>=const{std::cell::RefCell::new(String::new())}}
+    static HOOK:std::sync::Once=std::sync::Once::new();
+    HOOK.call_once(||{
+        let before=std::panic::take_hook();
+        std::panic::set_hook(Box::new(move|info|{
+            if let Some(at)=info.location(){
+                let file=at.file().rsplit(['/','\\']).next().unwrap_or_default();
+                PLACE.with(|p|*p.borrow_mut()=format!("{file}:{}",at.line()));
+            }
+            before(info)
+        }));
+    });
+    std::panic::catch_unwind(||reply(req)).unwrap_or_else(|_|{
+        let place=PLACE.with(|p|p.borrow().clone());
+        json!({"seq":req["seq"],"error":format!("LabTwin 内部出错（{place}），这次操作没有完成，可以重试。")}).to_string()
+    })
+}
 fn resource(_:wry::WebViewId, req:Request<Vec<u8>>)->Response<Cow<'static,[u8]>>{
     let name=match req.uri().path(){"/"=>"index.html",s=>s.trim_start_matches('/')};
     let content=assets::WEB.iter().find(|(key,_)|*key==name);
@@ -165,23 +189,23 @@ fn boot()->Result<(),String>{
       .with_inner_size(LogicalSize::new(750.,555.)).with_min_inner_size(LogicalSize::new(460.,340.))
       .build(&events).map_err(|_|"无法创建桌面窗口。")?;
     let caption_proxy=events.create_proxy();
-    frame::install(&window,move |v|{let _=caption_proxy.send_event(Signal::Caption(v));})?;
+    frame::install(&window,move |v|{tell(&caption_proxy,Signal::Caption(v));})?;
     let mut context=WebContext::new(Some(app_dir.join("ChatUI")));
-    let (tx,rx)=mpsc::sync_channel::<String>(32);
+    let (tx,rx)=mpsc::channel::<String>();
     let proxy=events.create_proxy();
     std::thread::spawn(move||{
       let reading=std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
       for raw in rx {
         let Ok(req)=serde_json::from_str::<Value>(&raw) else {continue};
         if req["op"]=="exit" {
-          let _=proxy.send_event(Signal::Exit(if req["args"]["ok"]==true{0}else{2}));
+          tell(&proxy,Signal::Exit(if req["args"]["ok"]==true{0}else{2}));
           break;
         }
         if smoke && !matches!(req["op"].as_str(),Some("manual"|"create"|"list"|"skills"|"publish"|"rollback"|"skill"|"backup"|"restore"|"access")){continue}
         if matches!(req["op"].as_str(),Some("chatCatalog"|"chatSync"|"refreshBotName"|"status"|"probe"|"start"|"stop"|"setup"|"checkUpdate"|"installUpdate"|"updateRobot"|"models"|"claudeStatus")){
           // ZIP indexing, Docker, GitHub and the clients can take time. Keep window messages responsive.
           let dest=proxy.clone();
-          std::thread::spawn(move||{let _=dest.send_event(Signal::Reply(reply(&req)));});
+          std::thread::spawn(move||{tell(&dest,Signal::Reply(answer(&req)));});
           continue
         }
         if matches!(req["op"].as_str(),Some("agentDirectory"|"audienceDirectory")){
@@ -189,19 +213,19 @@ fn boot()->Result<(),String>{
           // Feishu directory is slow. At most one lookup per window.
           use std::sync::atomic::Ordering;
           if reading.swap(true,Ordering::AcqRel){
-            let _=proxy.send_event(Signal::Reply(json!({"seq":req["seq"],"error":"正在读取通讯录，请稍后刷新。"}).to_string()));
+            tell(&proxy,Signal::Reply(json!({"seq":req["seq"],"error":"正在读取通讯录，请稍后刷新。"}).to_string()));
           }else{
             let busy=reading.clone();
             let dest=proxy.clone();
             std::thread::spawn(move||{
-              let response=reply(&req);
+              let response=answer(&req);
               busy.store(false,Ordering::Release);
-              let _=dest.send_event(Signal::Reply(response));
+              tell(&dest,Signal::Reply(response));
             });
           }
           continue
         }
-        let _=proxy.send_event(Signal::Reply(reply(&req)));
+        tell(&proxy,Signal::Reply(answer(&req)));
       }
     });
     let url=if smoke{"http://labrelay.localhost/#self-test"}else if updated{"http://labrelay.localhost/#updated"}else{"http://labrelay.localhost/"};
@@ -209,14 +233,14 @@ fn boot()->Result<(),String>{
     let view=WebViewBuilder::new_with_web_context(&mut context)
       .with_custom_protocol("labrelay".into(),resource)
       .with_on_page_load_handler(move |phase,_|{
-          if matches!(phase,wry::PageLoadEvent::Finished){let _=ready_proxy.send_event(Signal::PageReady);}
+          if matches!(phase,wry::PageLoadEvent::Finished){tell(&ready_proxy,Signal::PageReady);}
       })
       .with_navigation_handler(|s|matches!(s.as_str(),"http://labrelay.localhost/"|"http://labrelay.localhost/#self-test"|"http://labrelay.localhost/#updated"|"labrelay://localhost/"|"labrelay://localhost/#self-test"|"labrelay://localhost/#updated"))
       .with_download_started_handler(|_,_|false)
       .with_new_window_req_handler(|_,_|wry::NewWindowResponse::Deny)
       .with_ipc_handler(move|msg|{
           if msg.body().len()<=16*1024*1024 && matches!(msg.uri().host(),Some("labrelay.localhost"|"localhost")){
-             let _=tx.try_send(msg.into_body());
+             let _=tx.send(msg.into_body());
           }
       })
       .with_devtools(false).with_url(url).build(&window)

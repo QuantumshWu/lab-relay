@@ -64,10 +64,11 @@ pub(crate) fn run_job(id:&str,req:&Value)->Res<Value>{
     // comma in a local folder name from being interpreted as another option.
     let bind=format!(r#"type=bind,"source={source}",destination=/references,readonly"#);
     let project=&target.project;
+    let library=workspace::child(&target.root,"policy")?.join("pypdfium2.whl");
     let mut cmd=cli(&target.exe);
     cmd.args(["run","--rm","-i","--init","--pull","never","--user","0:0",
         "--network",if offline{"none"}else{"bridge"},"--security-opt=no-new-privileges",
-        "--cap-drop=NET_RAW","--memory=2g","--cpus=2","--pids-limit=256",
+        "--cap-drop=NET_RAW","--memory=2g","--cpus=2","--pids-limit=1024",
         "--tmpfs","/opt/data:rw,nosuid,nodev,size=16m","--workdir","/workspace",
         "--label",&format!("io.labtwin.job={project}"),
         "--env",&format!("LABTWIN_JOB_UID={}",if privileged{0}else{uid}),
@@ -75,6 +76,9 @@ pub(crate) fn run_job(id:&str,req:&Value)->Res<Value>{
         "--mount",&volume(project,"workspace",".labtwin-system/state","/.labtwin",!privileged),
         "--mount",&volume(project,"work-link",".labtwin-python","/.labtwin-python",!privileged),
         "--mount",&bind]);
+    if library.is_file(){ // A robot that has not been updated yet does not have it.
+        cmd.args(["--mount",&format!(r#"type=bind,"source={}",destination=/opt/labtwin/pypdfium2.whl,readonly"#,library.display())]);
+    }
     if privileged{
         cmd.args(["--env",&format!("LABTWIN_OWNER_KEY={}",pin.as_deref().ok_or(FOREIGN)?),
           "--mount",&volume(project,"workspace",".labtwin-system/home","/root",false),

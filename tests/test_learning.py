@@ -1,5 +1,5 @@
 """What is kept for everybody: decided by two readers, never by single words. No model, no network."""
-import json,os,queue,sys,tempfile,threading,time,unittest
+import os,queue,sqlite3,sys,tempfile,threading,unittest
 from pathlib import Path
 from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"assets/runtime/policy"))
@@ -11,13 +11,23 @@ class Learning(unittest.TestCase):
     def setUp(self):
         folder=tempfile.TemporaryDirectory(ignore_cleanup_errors=True);self.addCleanup(folder.cleanup)
         for p in (patch.object(L,"DB",Path(folder.name)/"l.sqlite3"),patch.object(L,"INBOX",queue.Queue()),
-                  patch.object(L,"WORKER",None),patch.dict(os.environ,LABRELAY_GATEWAY="1")):p.start();self.addCleanup(p.stop)
+                  patch.object(L,"WORKER",None),patch.object(L,"GONE",[]),patch.dict(os.environ,LABRELAY_GATEWAY="1")):p.start();self.addCleanup(p.stop)
 
-    def read(self,item,quote,source="human",evidence="verified",verdict="publish",title="AOM 驱动"):
-        draft=dict(kind="memory",title=title,body="保险丝断开会让 AOM 没有射频输出。",quote=quote,source=source,evidence=evidence)
-        answers=iter([{"items":[draft]},{"decisions":[verdict]}]);asked=[]
-        L.process(item,lambda rule,data:asked.append(data) or next(answers))
+    def read(self,item,quote,source="human",evidence="verified",verdict="publish",title="AOM 驱动",body="保险丝断开会让 AOM 没有射频输出。",
+             known="",same="",kind="memory",during=lambda:0):
+        draft=dict(known=known,kind=kind,title=title,body=body,quote=quote,source=source,evidence=evidence)
+        answers=iter([{"items":[draft]},{"decisions":[{"verdict":verdict,"same":same}]}]);asked=[]
+        def ask(rule,data):
+            if asked:during()
+            asked.append(data);return next(answers)
+        L.process(item,ask)
         with L.notebook() as db:return [x[0] for x in db.execute("SELECT status FROM entries ORDER BY updated,id")],asked
+
+    def rows(self,status="published"):
+        with L.notebook() as db:return db.execute("SELECT id,title,body,source FROM entries WHERE status=? ORDER BY rowid",(status,)).fetchall()
+
+    def witnesses(self,uid):
+        with L.notebook() as db:return {x[0] for x in db.execute("SELECT witness FROM evidence WHERE id=?",(uid,))}
 
     def item(self,who,text,channel="dm",chat=""):
         with patch.object(L.threading,"Thread"):L.enqueue("om_"+who+text,who,channel,text,chat=chat)
@@ -51,6 +61,90 @@ class Learning(unittest.TestCase):
             with self.subTest(quote):
                 before=self.count();self.read((quote,*talk[1:]),quote,title="主题 "+quote[:2]);self.assertEqual(self.count()-before,kept)
         with L.notebook() as db:self.assertEqual(db.execute("SELECT witness FROM evidence").fetchall(),[(L.digest("b"),)])
+
+    SAID="换掉保险丝以后射频输出恢复、示波器看过"
+
+    def test_what_is_known_is_not_learned_again(self):
+        self.read(self.item("a",self.SAID),self.SAID);(first,)=self.rows();asked=[]
+        L.process(self.item("b","AOM 没有射频、又是保险丝"),lambda rule,data:asked.append(data) or {"items":[]})
+        self.assertEqual([[(e["id"],e["state"],e["body"]) for e in x["known"]] for x in asked],[[(first[0],"published",first[2])]])
+        # The second reader notices what the first one did not. Both see the same entries.
+        _,asked=self.read(self.item("c",self.SAID+"、AOM"),self.SAID,title="另一个标题",body="AOM 没有射频输出时先查保险丝是不是断了。",same=first[0])
+        self.assertEqual((asked[0]["known"],len(asked)),(asked[1]["known"],2))
+        self.assertEqual((self.rows(),self.count(),self.witnesses(first[0])),([first],1,{L.digest("a"),L.digest("c")}))
+
+    def test_a_second_person_confirms_what_waited(self):
+        self.read(self.item("a",self.SAID),self.SAID,evidence="uncertain");(first,)=self.rows("pending")
+        for who,status in (("a","pending"),("b","published")):
+            self.read(self.item(who,self.SAID+"、AOM"+who),self.SAID,evidence="uncertain",body="AOM 的保险丝断开就没有射频。",same=first[0])
+            self.assertEqual((self.count(),self.rows(status)),(1,[first]))
+        # The same when the second one makes the text better.
+        self.read(self.item("a",self.SAID+"、镜"),self.SAID,evidence="uncertain",title="镜架",body="镜架松了会让耦合效率下降。");(waits,)=self.rows("pending")
+        self.read(self.item("b",self.SAID+"、镜架"),self.SAID,evidence="uncertain",title="镜架",body="镜架松了会让耦合效率下降，拧紧即可。",known=waits[0])
+        self.assertEqual(([r[2] for r in self.rows()],self.rows("pending")),([first[2],"镜架松了会让耦合效率下降，拧紧即可。"],[]))
+
+    def test_an_update_takes_the_place_of_the_entry(self):
+        self.read(self.item("a",self.SAID),self.SAID);(first,)=self.rows();better="保险丝断开会让 AOM 没有射频输出，换 2 A 的即可。"
+        self.read(self.item("b",self.SAID+"、AOM","group"),self.SAID,title="AOM 驱动的保险丝",body=better,known=first[0])
+        (now,),(old,)=self.rows(),self.rows("superseded")
+        self.assertEqual((now[1:],old,self.witnesses(now[0])),(("AOM 驱动的保险丝",better,"dm/human,group/human"),first,{L.digest("a"),L.digest("b")}))
+        self.assertEqual((L.reference(first[0]),L.reference(now[0])),("AOM 驱动的保险丝\n"+better,)*2)
+        # Only a claim: the entry stays, the other version waits, and stays the only one that does until a person decides.
+        self.read(self.item("c",self.SAID+"、AOM"),self.SAID,evidence="uncertain",title="保险丝",body=better+"也可能是 3 A。",known=now[0])
+        self.assertEqual(self.rows(),[now]);(waits,)=self.rows("pending");self.assertIn(waits[0]+"，采纳后取代 "+now[0],L.manage("!待核实"))
+        self.read(self.item("d",self.SAID+"、AOM"),self.SAID,title="保险丝",body=better+"3 A 的也行。",known=waits[0])
+        (waits,)=self.rows("pending");self.assertEqual(self.rows(),[now]);L.manage("!采纳 "+waits[0])
+        self.assertEqual(([r[2] for r in self.rows()],self.rows("pending"),len(self.rows("superseded"))),([better+"3 A 的也行。"],[],3))
+        # The id of an earlier version removes only that one and says so. The history goes with the last version.
+        self.assertIn(self.rows()[0][0],L.manage("!遗忘 "+first[0]));L.manage("!遗忘 "+self.rows()[0][0])
+        with L.notebook() as db:self.assertEqual(db.execute("SELECT DISTINCT status,title,body FROM entries").fetchall()+db.execute("SELECT * FROM evidence").fetchall(),[("forgotten","","")])
+
+    def test_what_a_person_adopted_is_only_replaced_by_a_person(self):
+        self.read(self.item("a",self.SAID),self.SAID,verdict="pending");(first,)=self.rows("pending");L.manage("!采纳 "+first[0])
+        for n,known in enumerate((first[0],"")):  # As an update, and as something new with the same title.
+            self.read(self.item("b",f"{self.SAID}、AOM {n}"),self.SAID,body=f"保险丝断开会让 AOM 没有射频输出，换 {n+2} A 的。",known=known)
+            self.assertEqual((self.rows(),len(self.rows("pending"))),([first],n+1))
+        waits=self.rows("pending")[0];L.manage("!采纳 "+waits[0])
+        self.assertEqual(([r[:3] for r in self.rows()],self.rows("superseded"),self.witnesses(waits[0])),([waits[:3]],[first],{L.digest("a"),L.digest("b")}))
+
+    def test_an_id_that_cannot_be_meant_counts_as_new(self):
+        self.read(self.item("a",self.SAID),self.SAID);(first,)=self.rows()
+        for n,more in enumerate((dict(known="0"*16),dict(same="0"*16),dict(known=first[0],kind="skill"),dict(known=[first[0]]),dict(known="",same=None))):
+            with self.subTest(more):
+                _,asked=self.read(self.item("b",f"{self.SAID}、AOM {n}"),self.SAID,title=f"主题 {n}",**more)
+                self.assertEqual((asked[1]["drafts"][0]["known"],self.count(),self.rows()[0]),("",n+2,first))
+
+    def test_the_next_conversation_sees_what_the_last_one_left(self):
+        seen=[];done=threading.Event()
+        def ask(rule,data):
+            if "drafts" in data:return {"decisions":[{"verdict":"publish","same":""}]}
+            seen.append([e["body"] for e in data["known"]])
+            if len(seen)==2:done.set();return {"items":[]}
+            return {"items":[dict(known="",kind="memory",title="AOM 驱动",body="保险丝断开会让 AOM 没有射频输出。",quote=self.SAID,source="human",evidence="verified")]}
+        with patch.object(L,"review",lambda item:L.process(item,ask)):
+            for who in "ab":L.enqueue("om_"+who,who,"dm",self.SAID+"、AOM")
+            self.assertTrue(done.wait(5));L.INBOX.join()
+        self.assertEqual(seen,[[],["保险丝断开会让 AOM 没有射频输出。"]])
+
+    def test_what_was_forgotten_does_not_come_back_from_older_messages(self):
+        self.read(self.item("a",self.SAID),self.SAID);(first,)=self.rows();waiting,reading=(self.item(who,self.SAID+"、AOM") for who in "bc")
+        more=dict(title="另一个标题",body="AOM 没有射频输出时先查保险丝是不是断了。",known=first[0])
+        self.read(reading,self.SAID,**more,during=lambda:L.manage("!遗忘 "+first[0]));self.assertEqual((self.rows(),self.rows("pending")),([],[]))
+        _,asked=self.read(waiting,self.SAID,**more);self.assertEqual((asked[0]["known"][0]["id"],self.rows(),self.rows("pending")),(first[0],[],[]))
+        # Somebody who says it again afterwards is heard.
+        _,asked=self.read(self.item("d",self.SAID+"、AOM"),self.SAID,**more);self.assertEqual((asked[0]["known"],len(self.rows())),([],1))
+
+    def test_a_database_of_an_earlier_version_goes_on(self):
+        old=("a"*16,"memory","AOM 驱动","保险丝断开会让 AOM 没有射频输出。","memory:aom驱动","published","dm/human",1)
+        with sqlite3.connect(L.DB) as db:
+            db.executescript("""CREATE TABLE entries(id TEXT PRIMARY KEY,kind TEXT,title TEXT,body TEXT,topic TEXT,status TEXT,source TEXT,updated INTEGER);
+                CREATE TABLE evidence(id TEXT,witness TEXT,source TEXT,PRIMARY KEY(id,witness));CREATE TABLE processed(id TEXT PRIMARY KEY,created INTEGER);""")
+            db.execute("INSERT INTO entries VALUES(?,?,?,?,?,?,?,?)",old)
+        db.close()
+        # Nobody knows whether a person adopted it, so it stays and the better text waits.
+        self.read(self.item("b",self.SAID+"、AOM"),self.SAID,body=old[3]+"换 2 A 的。",known=old[0])
+        self.assertEqual(([r[0] for r in self.rows()],[r[2] for r in self.rows("pending")]),([old[0]],[old[3]+"换 2 A 的。"]))
+        with L.notebook() as db:db.execute("INSERT OR REPLACE INTO entries VALUES(?,?,?,?,?,?,?,?)",old)  # What that version writes still fits.
 
     def test_what_somebody_keeps_private_is_not_read(self):
         with patch.object(L.threading,"Thread"):

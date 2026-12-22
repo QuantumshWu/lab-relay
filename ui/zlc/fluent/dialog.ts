@@ -1,5 +1,6 @@
 import { command, type Role } from "./button.js";
 import { element } from "./dom.js";
+import { StatusLine } from "./status.js";
 
 /** FluentCardDialog: THE chrome every modal wears -- a white rounded card
  * with the DIVIDER edge, no platform frame, centred on the window and kept
@@ -11,11 +12,18 @@ export class Dialog {
   readonly content = element("div", "dialog-content");
   readonly actions = element("div", "dialog-actions");
   private answer: (value: string) => void = () => {};
+  /** The open ones, the top one last. */
+  private static readonly standing: Dialog[] = [];
+  /** The operation that runs in it, in words; none runs while this is undefined. */
+  private doing?: string;
+  private notice?: HTMLElement;
 
   constructor(title: string) {
     const heading = element("div", "dialog-title", title);
     this.root.append(heading, this.content, this.actions);
-    this.root.addEventListener("cancel", event => { event.preventDefault(); this.close("cancel"); });
+    this.root.addEventListener("cancel", event => { event.preventDefault(); this.leave(); });
+    // Chromium closes on a second Escape whatever `cancel` says, and `open` would never resolve.
+    this.root.addEventListener("close", () => { if (this.root.isConnected) this.root.showModal(); });
     this.root.addEventListener("pointerdown", event => this.drag(event));
   }
 
@@ -27,6 +35,7 @@ export class Dialog {
   }
 
   open(): Promise<string> {
+    Dialog.standing.push(this);
     document.body.append(this.root);
     this.root.showModal();
     // As wide as it first stands -- once the library's own fitting of what it holds is done (number boxes, elided
@@ -39,9 +48,42 @@ export class Dialog {
 
   close(value: string): void {
     if (!this.root.open) return;
+    Dialog.standing.splice(Dialog.standing.indexOf(this), 1);
     this.root.close();
     this.root.remove();
     this.answer(value);
+  }
+
+  /** An operation runs in it: until it is over (no argument) neither Escape nor the window's X leaves the dialog. */
+  hold(doing?: string): void {
+    this.doing = doing;
+    if (doing !== undefined) return;
+    this.notice?.remove();
+    this.notice = undefined;
+  }
+
+  /** What Escape does. False: an operation runs in it. */
+  private leave(): boolean {
+    if (this.doing !== undefined) return false;
+    this.close("cancel");
+    return true;
+  }
+
+  /** The window is to close: the open dialogs go first, the top one before the one below it, each as Escape closes it.
+   * One with an operation running in it stays and says so, in `words`. True: none is left. */
+  static async leaveAll(words: (doing: string) => string): Promise<boolean> {
+    for (let top; (top = Dialog.standing.at(-1)); ) {
+      if (!top.leave()) {
+        top.notice?.remove();
+        top.notice = new StatusLine(words(top.doing ?? ""), "task").root;
+        top.notice.setAttribute("role", "status");
+        top.actions.before(top.notice);
+        return false;
+      }
+      // Who waited for its answer goes on first: it may be what holds the dialog below.
+      await new Promise(done => setTimeout(done));
+    }
+    return true;
   }
 
   /** The card is its own title bar: a press nothing inside wanted drags it (a popup of one of

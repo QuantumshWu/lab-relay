@@ -6,8 +6,10 @@ import json
 import os
 from pathlib import Path
 import sys
+import threading
+import time
 import unittest
-from unittest.mock import AsyncMock,patch
+from unittest.mock import AsyncMock,Mock,patch
 from types import SimpleNamespace as N
 
 POLICY=Path(__file__).resolve().parents[1]/"assets/runtime/policy"
@@ -15,7 +17,8 @@ sys.path.insert(0,str(POLICY))
 spec=importlib.util.spec_from_file_location("lab_shell",POLICY/"lab_shell.py",submodule_search_locations=[str(POLICY)])
 sys.modules[spec.name]=importlib.util.module_from_spec(spec)
 spec.loader.exec_module(sys.modules[spec.name])
-from lab_shell import delivery as d,feishu_link as link,live
+from lab_shell import attachments as files_of,cards,delivery as d,feishu_link as link,inbox,live
+import attachments
 import learning
 import provider as p
 
@@ -43,46 +46,151 @@ async def key(adapter,name,data,inline):
     return ("img_" if inline else "file_")+name
 
 
-def answer(text,*files,covers=()):
-    return d.sealed(text,files,covers)
+def answer(text,*files,to=0):
+    return d.sealed(text,files,to)
+
+
+def body(payload):
+    return payload["body"]["elements"]
+
+
+def words(payload):
+    return "\n".join(e.get("content") or (e.get("text") or {}).get("content") or "" for e in body(payload))
+
+
+class Rows(dict):
+    """The inbox with a line for every message."""
+    def get(self,mid,default=None):
+        return self.setdefault(mid,N(message=None,asked=0,card="",tries=0,rounds=0,answer=""))
 
 
 class Delivery(unittest.IsolatedAsyncioTestCase):
-    def test_real_report_table_and_fenced_examples(self):
-        table="| 物理量 | 计算结果 |\n|---|---:|\n| 首峰时刻 | 115.402 ns |\n| 出射效率 | 79.2079% |"
-        answer=d.readable_tables("报告\n"+table+"\n见附件。")
-        self.assertNotIn("|",answer)
-        self.assertIn("首峰时刻　115.402 ns",answer)
-        self.assertIn("出射效率　79.2079%",answer)
-        for raw in ["~~~text\n"+table+"\n~~~", "A | B\n---\n\n", "普通 | 文本"]:
-            self.assertEqual(d.readable_tables(raw),raw)
-        compare=d.readable_tables("t (s) | 理论 | 实测\n---|---|---\n1 | 42 | 43")
-        self.assertIn("t (s) 1，理论 42，实测 43",compare)
+    def test_a_table_is_a_table_and_code_stays_code(self):
+        table="| 物理量 | 计算结果 |\n|---|---:|\n| 首峰时刻 | 115.402 ns |\n| 出射效率 | **79.2079%** |"
+        one,=cards.sheets("# 报告\n"+table+"\n\n见附件。")
+        grid=next(e for e in one if e["tag"]=="table")
+        self.assertEqual(([c["display_name"] for c in grid["columns"]],len(grid["rows"]),[e["tag"] for e in one]),(["物理量","计算结果"],2,["markdown","table","markdown"]))
+        self.assertNotIn("|---",str(one))
+        code,=cards.sheets("~~~text\n"+table+"\n~~~")
+        self.assertEqual(([e["tag"] for e in code],"| 首峰时刻 | 115.402 ns |" in code[0]["content"]),(["markdown"],True))
+        # Feishu takes five tables in one card, and no more than 30 KB.
+        self.assertEqual([sum(e["tag"]=="table" for e in s) for s in cards.sheets("\n\n正文\n\n".join([table]*7))],[5,2])
+        long="".join(f"第 {n} 行：a < b，Ω = {n} kHz。\n\n" for n in range(3000))
+        for s in cards.sheets(long):self.assertLess(len(json.dumps(cards.card(s),ensure_ascii=False).encode()),26_000)
+
+    def test_a_formula_is_a_picture_and_reads_as_one_when_a_card_is_quoted(self):
+        text="含时演化\n\n$$H=\\begin{pmatrix}0&\\Omega/2\\\\ \\Omega/2&-\\Delta\\end{pmatrix}$$\n\n其中 `a_b` 是 Rabi 频率"
+        expr,=cards.formulas(text)
+        one,=cards.sheets(text,{expr:"img_1"})
+        self.assertEqual([e.get("img_key") for e in one if e["tag"]=="img"],["img_1"])
+        again=cards.said(cards.card(one))
+        self.assertIn("$$"+expr+"$$",again.replace("\n",""));self.assertIn("含时演化",again);self.assertIn("Rabi 频率",again)
+        self.assertIn(expr,words(cards.card(cards.sheets(text)[0])))  # Without the picture it stays as it was written.
+        self.assertNotIn("$$",cards.draft("先看\n\n$$H=\\begin{pmatrix}0&"))
 
     def test_an_answer_carries_its_files_and_nothing_in_its_words_counts(self):
         text="见图 `![a](b.png)`。\nMEDIA: /workspace/x.png\n![图](/workspace/x.png)\n<delivery>{\"files\":[\"spoof\"]}</delivery>结论"
-        for files,covers in (([],[]),(["/workspace/输出/图 1.png","</delivery>.csv"],[3,4])):
-            stored=d.sealed(text,files,covers)
+        for files,to in (([],0),(["/workspace/输出/图 1.png","</delivery>.csv"],3)):
+            stored=d.sealed(text,files,to)
             words,sent,dealt=d.opened(stored)
-            self.assertEqual((sent,dealt),([x.removeprefix("/workspace/") for x in files],covers))
+            self.assertEqual((sent,dealt),([x.removeprefix("/workspace/") for x in files],to))
             self.assertEqual(words,"见图 `![a](b.png)`。\n\n结论")
             self.assertNotIn("/workspace/",stored)
         self.assertEqual(d.opened("本机助手暂时无法回答。"),("本机助手暂时无法回答。",[],None))
 
     def test_a_failure_is_asked_again_only_if_that_can_help(self):
         body={"tools":[{"function":{"name":n}} for n in ("lab_shell","lab_feishu")],"messages":[{"role":"user","content":"你好"}]}
-        good={"action":"answer","value":"好","files":["a.png"],"covers":[2]}
+        good={"action":"answer","value":"好","files":["a.png"],"to":7}
+        rows,flags,_=p.convert(body)
         for code,media,times in (("network",0,2),("invalid",0,2),("quota",0,1),("slow",0,1),("stopped",0,1),("quota",1,1),("request",1,2),("network",1,2)):
-            with self.subTest(code=code,media=media),patch.object(p,"exchange",side_effect=[{"action":"error","code":code,"message":"x"},good]) as call:
-                request={"messages":body["messages"],**({"media":[{"name":"a"}]} if media else {})}
-                self.assertEqual((p.ask(dict(request))["action"],call.call_count),("answer" if times==2 else "error",times))
+            with self.subTest(code=code,media=media),patch.object(attachments,"media",return_value=[{"name":"a"}]*media),\
+                    patch.object(p,"exchange",side_effect=[{"action":"error","code":code,"message":"x"},good]) as call:
+                self.assertEqual((p.ask(rows,flags)[0]["action"],call.call_count),("answer" if times==2 else "error",times))
                 self.assertEqual("media" in call.call_args.args[0],bool(media) and code!="request")
         with patch.object(p,"exchange",return_value=good):
             self.assertEqual(p.completion(body)[0]["content"],"好")  # Not a turn of the chat.
-            self.assertEqual(p.routed_completion(body,"b"*32)[0]["content"],answer("好","a.png",covers=[2]))
+            self.assertEqual(p.routed_completion(body,"b"*32)[0]["content"],answer("好","a.png"))  # No message has the number 7.
         with patch.object(p,"exchange",return_value={"action":"shell","value":"ls","say":"我先看一下文件。"}):
             message,end=p.routed_completion(body,"b"*32)
-        self.assertEqual((message["content"],end,p.flow("b"*32)["say"],p.flow("b"*32)["said"]),("我先看一下文件。","tool_calls","我先看一下文件。",1))
+        self.assertEqual((message["content"],end,p.flow("b"*32)["say"]),("我先看一下文件。","tool_calls",{"0":"我先看一下文件。"}))
+
+    def test_a_conversation_stays_in_one_session_and_only_brings_what_is_new(self):
+        body={"tools":[{"function":{"name":n}} for n in ("lab_shell","lab_reference","lab_answer")],"messages":[{"role":"system","content":"规则"},{"role":"user","content":"算 A"}]}
+        sent=[];replies=[];told=[""]
+        def exchange(frame):
+            sent.append(frame)
+            return replies.pop(0)
+        def ask(*rows,reply,token="c"*32,open=None,place="甲"):
+            """Hermes repeats the whole conversation at every step."""
+            body["messages"]+=rows;replies[:]=reply if isinstance(reply,list) else [reply]
+            message,_=p.routed_completion(body,token,open,place)
+            body["messages"].append(message)
+            return message
+        def new():return [r["content"] for r in sent[-1]["messages"]]
+        p.TALKS.clear()
+        with patch.object(p,"exchange",side_effect=exchange),patch.object(attachments,"media",return_value=[]),patch.object(learning,"context",side_effect=lambda q:told[0]):
+            told[0]="资料一"
+            ask(reply={"action":"shell","value":"python a.py","say":"先算 A。"})
+            self.assertEqual((new(),sent[-1].get("continues")),(["规则","资料一","算 A"],None))
+            ask({"role":"tool","content":"E = 1"},reply={"action":"shell","value":"python b.py"})
+            self.assertEqual((new(),sent[-1]["continues"],sent[-1]["session"]),(["E = 1"],True,sent[0]["session"]))
+            # Several messages wait: the answer to one of them ends nothing. The model gets to see its own words as they were.
+            told[0]="资料二"
+            message=ask({"role":"tool","content":"E = 2"},{"role":"user","content":'<added n="4">\n算 B\n</added>'},open=[0,4],reply={"action":"answer","value":"A 是 1","to":0,"files":["a.png"]})
+            self.assertEqual(new(),["资料二","E = 2",'<added n="4">\n算 B\n</added>'])
+            call=message["tool_calls"][0]["function"]
+            self.assertEqual((call["name"],json.loads(call["arguments"])),("lab_answer",{"to":0,"text":"A 是 1","files":["a.png"]}))
+            self.assertEqual(p.row(message)["content"],answer("A 是 1","a.png"))
+            # The last one ends the turn. Hermes may store blanks differently, and a new question has a new turn.
+            message=ask({"role":"tool","content":'{"answered":0}'},open=[4],reply={"action":"answer","value":"B 是 2","to":4,"files":[]})
+            self.assertEqual((message["content"],new()),(answer("B 是 2",to=4),['{"answered":0}']))
+            message["content"]=message["content"].replace("\n\n","\n")+" "
+            ask({"role":"user","content":"为什么？"},token="d"*32,reply={"action":"answer","value":"因为"})
+            self.assertEqual((new(),sent[-1]["continues"],len({f["session"] for f in sent})),(["为什么？"],True,1))
+            # A session that is gone, a changed history, another place and another reader get everything, in a session of their own.
+            whole=len(body["messages"])
+            ask({"role":"user","content":"再算 C"},reply=[{"action":"error","code":"gone"},{"action":"answer","value":"C"}])
+            self.assertEqual((sent[-2]["continues"],sent[-1].get("continues"),len(new()),len({f["session"] for f in sent})),(True,None,whole+2,2))
+            body["messages"][3]={"role":"tool","content":"（较早的结果已压缩）"}
+            ask({"role":"user","content":"D"},reply={"action":"answer","value":"D"})
+            # The PC ends the earlier program of a conversation when its name comes back.
+            self.assertEqual((sent[-1].get("continues"),sent[-1]["session"]==sent[-2]["session"],len(p.TALKS)),(None,True,1))
+            ask({"role":"user","content":"E"},place="乙",reply={"action":"answer","value":"E"})
+            self.assertEqual((sent[-1].get("continues"),len({f["session"] for f in sent}),len(p.TALKS)),(None,3,2))
+            # What fails is not continued. What has read very much besides the conversation starts afresh.
+            ask({"role":"user","content":"F"},place="乙",reply={"action":"error","code":"quota","message":"额度已用完。"})
+            ask({"role":"user","content":"G"},place="乙",reply={"action":"answer","value":"G"})
+            self.assertEqual((sent[-1].get("continues"),len({f["session"] for f in sent})),(None,4))
+            next(reversed(p.TALKS.values())).extra=p.EXTRA+1
+            ask({"role":"user","content":"H"},place="乙",reply={"action":"answer","value":"H"})
+            self.assertEqual((sent[-1].get("continues"),sent[-1]["session"]==sent[-2]["session"]),(None,True))
+            for _ in range(200):p.keep(p.Talk(),[{"role":"user","content":str(_)}],"")
+            self.assertEqual(len(p.TALKS),64)
+
+    def test_whoever_finds_all_places_taken_waits_and_says_so(self):
+        bridge=p.Bridge(1)
+        turn=p.Live();first=p.Live();got=[]
+        def ask(live,n):
+            p.ACTIVE.current=live;p.ACTIVE.deadline=None
+            try:got.append((n,bridge.exchange({"type":"completion","n":n})["value"]))
+            except ConnectionError:got.append((n,"left"))
+        def reply():
+            frame=bridge.outgoing.get(timeout=5)
+            bridge.accept({"request_id":frame["request_id"],"action":"answer","value":"好"})
+        run=[threading.Thread(target=ask,args=(first,1),daemon=True)];run[0].start()
+        frame=bridge.outgoing.get(timeout=5)
+        for live,n in ((turn,2),(p.Live(),3)):
+            run.append(threading.Thread(target=ask,args=(live,n),daemon=True));run[-1].start()
+            for _ in range(100):
+                if live.waits:break
+                time.sleep(.02)
+            self.assertTrue(live.waits)
+        live.stopped=True  # The third one was told to stop. It gives its place in the row away.
+        run[2].join(5)
+        bridge.accept({"request_id":frame["request_id"],"action":"answer","value":"好"})
+        reply()
+        for r in run:r.join(5)
+        self.assertEqual((got[0],set(got),turn.waits),((3,"left"),{(3,"left"),(1,"好"),(2,"好")},False))
 
     def test_a_host_failure_is_told_once_and_not_learned(self):
         said="服务限流或当前额度不足。请在对应 CLI 中确认可用额度或稍后重试。"
@@ -118,30 +226,42 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
         self.e=event()
         self.t=d.begin(self.e)
         self.ctx=context(self.e)
-        self.t.read=lambda path:image_bytes()
+        self.m=self.t.first
+        self.m.read=lambda path:image_bytes()
         self.normal=AsyncMock(return_value=success("normal"))
-        self.bot=N(_handle_message_with_guards=AsyncMock())
-        p=patch.object(d.tick,"__defaults__",(.001,));p.start();self.addCleanup(p.stop)
+        self.bot=N()
+        async def asked(row):
+            before,row.asked=row.asked,1
+            return bool(before)
+        self.box=N(open=Rows(),go=AsyncMock(),finished=AsyncMock(),close=Mock(),carded=Mock(),waits=Mock(),rest=Mock(),ask_card=asked)
+        base=type(sys)("gateway.platforms.base")
+        class SendResult(N):
+            def __init__(self,success,message_id=None,error=None):super().__init__(success=success,message_id=message_id,error=error)
+        base.SendResult=SendResult
+        for x in (patch.object(d.tick,"__defaults__",(.001,)),patch.object(live,"control",return_value={}),patch.object(inbox,"BOX",self.box),
+                  patch.object(d,"plainly",self.normal),patch.dict(sys.modules,{"gateway":type(sys)("gateway"),"gateway.platforms":type(sys)("p"),"gateway.platforms.base":base})):
+            x.start();self.addCleanup(x.stop)
 
     async def asyncTearDown(self):
         d.TURNS.clear()
 
-    async def test_text_only_no_extra_send_or_artifact(self):
+    async def test_text_only_is_one_card_and_nothing_else(self):
         done=asyncio.get_running_loop().create_future()
-        with patch.object(d,"create_card",new_callable=AsyncMock) as send:
+        with patch.object(d,"create_card",return_value=success("card")) as send:
             task=asyncio.create_task(link.progress(self.bot,self.e,done))
-            msg=await d.deliver(self.bot,self.t,"精确结果 42",self.normal)
+            msg=await d.deliver(self.bot,self.t,"精确结果 42")
             done.set_result("SUCCESS")
             await task
-            self.assertEqual(msg.message_id,"normal")
-            self.normal.assert_awaited_once_with("精确结果 42")
-            send.assert_not_called()
+            self.assertEqual((msg.message_id,words(send.await_args.args[2])),("card","精确结果 42"))
+            send.assert_awaited_once();self.normal.assert_not_called()
+            # Written down first, crossed out when it is there.
+            self.box.finished.assert_awaited_once_with(self.m.mid,"精确结果 42",[]);self.box.close.assert_called_once_with(self.m.mid)
             self.assertFalse(d.TURNS)
 
     async def test_race_first_card_in_flight_only_one_final(self):
         pending=asyncio.Event()
         release=asyncio.Event()
-        async def slow(adapter,turn,body):
+        async def slow(adapter,turn,body,name=""):
             pending.set()
             await release.wait()
             return success()
@@ -149,18 +269,18 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
             done=asyncio.get_running_loop().create_future()
             task=asyncio.create_task(link.progress(self.bot,self.e,done))
             await asyncio.wait_for(pending.wait(),1)
-            result=asyncio.create_task(d.deliver(self.bot,self.t,"答案",self.normal))
+            result=asyncio.create_task(d.deliver(self.bot,self.t,"答案"))
             await asyncio.sleep(.001)
             release.set()
             await result
             await asyncio.sleep(.015)
             self.assertIs(d.find(self.ctx),self.t)
-            self.assertEqual((await d.deliver(self.bot,self.t,"duplicate",self.normal)).message_id,"progress")
+            self.assertEqual((await d.deliver(self.bot,self.t,"duplicate")).message_id,"progress")
             done.set_result("SUCCESS")
             await task
             send.assert_awaited_once()
             edit.assert_awaited_once()
-            self.assertEqual(edit.await_args.args[2]["elements"][0]["content"],"答案")
+            self.assertEqual(words(edit.await_args.args[2]),"答案")
             self.normal.assert_not_called()
             self.assertFalse(d.TURNS)
 
@@ -184,126 +304,227 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
             if path.endswith("huge.h5"):raise Problem("文件超过 16 MB。")
             if path.endswith("lost.csv"):raise OSError("/workspace/.labtwin-spaces/secret")
             return image_bytes() if path.endswith((".png",".dat")) else b"x"*(17*1024*1024 if path.endswith("big.h5") else 9)
-        self.t.read=read;self.t.card_id="progress"
+        self.m.read=read;self.m.card_id="progress"
         async def refuse_long(adapter,name,data,inline):
             if name=="long.png" and inline:raise ValueError()  # Feishu does not take it as a picture.
             return await key(adapter,name,data,inline)
         files=["fit.py","run.bin","chip.gds","plot.png","really.dat","long.png","big.h5","huge.h5","lost.csv"]
         with patch.object(d,"upload",side_effect=refuse_long),patch.object(d,"send_key",new_callable=AsyncMock) as sent,patch.object(d,"patch_card",return_value=success()) as edit:
-            await d.deliver(self.bot,self.t,answer("已完成",*files),self.normal)
-        payload=edit.await_args_list[-2].args[-1]["elements"]
+            await d.deliver(self.bot,self.t,answer("已完成",*files))
+        payload=body(edit.await_args.args[-1])
         self.assertEqual([e["img_key"] for e in payload[1:]],["img_plot.png","img_really.dat"])
         self.assertTrue(payload[0]["content"].startswith("未能附上 lost.csv（一次最多 8 份）、big.h5（文件超过 16 MB）、huge.h5（文件超过 16 MB）。\n\n已完成"),payload[0])
         self.assertEqual([c.args[2].key for c in sent.await_args_list],["file_fit.py","file_run.bin","file_chip.gds","file_long.png"])
-        self.assertEqual((await d.carry(self.bot,read,"lost.csv"))[1],"读取或上传没有完成")
+        self.assertEqual((await d.carry(self.bot,read,"lost.csv"))[1],"没有读到")
+        self.assertIn("这些文件没有发出：fit.py、run.bin、chip.gds、long.png",str(self.normal.await_args))  # send_key says so.
 
     async def test_files_are_on_their_way_before_the_last_word(self):
-        self.t.began=True;self.t.card_id="progress"
+        self.t.began=True;self.m.card_id="progress"
         done=asyncio.get_running_loop().create_future()
-        state={"step":{"action":"answer","files":["plot.png"],"text":"先看"},"say":"","said":0}
+        state={"step":{"action":"answer","to":0,"files":["plot.png"],"text":"先看"},"say":{}}
         with patch.object(live,"control",return_value=state),patch.object(d,"upload",side_effect=key) as up,patch.object(d,"patch_card",return_value=success()):
             task=asyncio.create_task(d.tick(self.bot,self.t,done))
             for _ in range(200):
                 if up.await_count:break
                 await asyncio.sleep(.005)
-            self.assertEqual((up.await_count,self.t.shown),(1,"先看\n\n…"))
-            await d.deliver(self.bot,self.t,answer("先看图。","plot.png"),self.normal)
+            self.assertEqual((up.await_count,self.m.shown),(1,"先看\n\n…"))
+            await d.deliver(self.bot,self.t,answer("先看图。","plot.png"))
             up.assert_awaited_once()
             await task
 
-    async def test_every_message_gets_an_answer(self):
+    async def test_every_message_has_a_card_and_an_answer_of_its_own(self):
+        shown={}
+        async def create(adapter,m,payload,name=""):shown[m.mid]=[words(payload)];return success("card of "+m.mid)
+        async def edit(adapter,m,payload):shown[m.mid].append(words(payload));return success(m.card_id)
+        learned=[]
         def add(*seen):
-            self.t.finishing,self.t.result=False,None
-            self.t.added=[d.Added(n,N(n=n),f"第 {n} 句",s) for n,s in enumerate(seen,1)]
-            self.bot._handle_message_with_guards.reset_mock()
+            for n,s in enumerate(seen,len(self.t.added)+1):
+                m=d.known(event(f"m{n}"),n);m.seen=s;m.text=f"第 {n} 句";self.t.added.append(m)
         async def again():
             await asyncio.sleep(.01)
-            return [c.args[0].n for c in self.bot._handle_message_with_guards.await_args_list]
-        add(True,True,False,True)
-        await d.deliver(self.bot,self.t,answer("好",covers=[1,3,4]),self.normal)
-        self.assertEqual(await again(),[2,3])  # 3 was named without having been read.
-        self.assertEqual(self.t.whole([1]),self.e.text+"\n第 1 句")
-        # A failure is said once, for everything the model had been shown.
-        for text,back in ((answer("好"),[1,2]),("额度已用完。",[2])):
-            add(True,False)
-            await d.deliver(self.bot,self.t,text,self.normal)
-            self.assertEqual(await again(),back)
-        for outcome,back in (("FAILURE",[2]),("DROPPED",[2]),("CANCELLED",[])):
-            add(True,False)
-            await d.finish(self.bot,self.e,outcome)
-            self.assertEqual(await again(),back)
-            self.t=d.begin(self.e)
-        self.t.cancelled=True
-        add(True,False)
-        await d.deliver(self.bot,self.t,answer("好"),self.normal)
-        self.assertEqual(await again(),[])  # A stop ends all of it.
+            return [c.args[0].message_id for c in self.box.go.await_args_list]
+        async def begin(*seen):
+            d.TURNS.clear();self.box.open.clear();shown.clear();self.box.go.reset_mock()
+            self.t=d.begin(self.e);self.t.loop,self.t.adapter,self.t.began=asyncio.get_running_loop(),self.bot,True
+            add(*seen)
+            for m in self.t.all():await d.status(self.bot,m,"正在处理")
+        with patch.object(d,"create_card",side_effect=create),patch.object(d,"patch_card",side_effect=edit),\
+                patch.object(d,"note",side_effect=lambda turn,m,text:learned.append((m.mid,text))):
+            await begin(True,True,False)
+            # Two answers while the agent goes on, then the last one. The fourth message came too late for all of them.
+            for n,text in ((1,"一"),(0,"零"),(1,"twice")):await asyncio.to_thread(d.answer,self.t,self.t.all()[n],text,[])
+            self.assertEqual(([m.n for m in self.t.open()],self.t.at(0).n,self.t.at(3).n,self.t.finishing),([2,3],2,2,False))
+            await d.deliver(self.bot,self.t,answer("二",to=2))
+            self.assertEqual(await again(),[])
+            await d.finish(self.bot,self.e,"SUCCESS")
+            self.assertEqual(shown,{"incoming":["正在处理","零"],"m1":["正在处理","一"],"m2":["正在处理","二"],"m3":["正在处理"]})
+            self.assertEqual((sorted(learned),await again()),([("incoming","零"),("m1","一"),("m2","二")],["m3"]))
+            # It is a turn of its own now, in the card that it has.
+            t=d.begin(self.box.go.await_args.args[0])
+            self.assertEqual((t.first.n,t.first.seen,t.first.card_id,t.added),(0,True,"card of m3",[]))
+            await d.deliver(self.bot,t,answer("三"))
+            self.assertEqual((shown["m3"],self.normal.await_count),(["正在处理","三"],0))
+            # An answer that leaves something out, for example because Hermes allows no more steps.
+            await begin(True,False)
+            await d.deliver(self.bot,self.t,answer("一",to=1));await d.finish(self.bot,self.e,"SUCCESS")
+            self.assertEqual((await again(),shown["incoming"],shown["m1"]),(["incoming","m2"],["正在处理"],["正在处理","一"]))
+            # A failure is said below everything that the model had read, a stop below all of it.
+            await begin(True,False)
+            await d.deliver(self.bot,self.t,"额度已用完。");await d.finish(self.bot,self.e,"SUCCESS")
+            self.assertEqual((await again(),[shown[k][-1] for k in ("incoming","m1","m2")]),(["m2"],["额度已用完。","额度已用完。","正在处理"]))
+            for outcome,back,said in (("FAILURE",["m2"],"处理未完成，请重试。"),("CANCELLED",[],"任务已取消。")):
+                await begin(True,False)
+                await d.finish(self.bot,self.e,outcome)
+                self.assertEqual((await again(),shown["incoming"][-1],shown["m1"][-1]),(back,said,said))
+            # Hermes has not even begun with it. Everything is asked again, in the same cards. Not for ever.
+            await begin(True,False)
+            await d.finish(self.bot,self.e,"DROPPED")
+            self.assertEqual((await again(),{v[-1] for v in shown.values()}),(["incoming","m1","m2"],{"正在处理"}))
+            await begin(True)
+            for m in self.t.all():m.asked=3
+            await d.finish(self.bot,self.e,"DROPPED")
+            self.assertEqual((await again(),{v[-1] for v in shown.values()}),([],{"这条没有开始处理，请重发一次。"}))
+            # The robot goes down. Nothing is lost and nobody is told that it is over.
+            await begin(True,False)
+            with patch.object(inbox,"stopping",return_value=True):
+                self.assertIs(await d.deliver(self.bot,self.t,"Gateway shutting down"),True)
+                await d.finish(self.bot,self.e,"CANCELLED")
+                await d.leave(self.bot)
+            self.assertEqual((await again(),{v[-1] for v in shown.values()},self.box.rest.call_count),([],{"机器人停机了，恢复后会接着做这条。"},3))
+            await begin(True,False)
+            self.t.cancelled=True
+            await d.deliver(self.bot,self.t,answer("好"));await d.finish(self.bot,self.e,"SUCCESS")
+            self.assertEqual((await again(),{v[-1] for v in shown.values()}),([],{"已停止。已经完成的操作不会自动撤销。"}))
 
     async def test_one_failed_update_does_not_freeze_the_card(self):
         now=100.0
         with patch.object(d.time,"monotonic",side_effect=lambda:now),patch.object(d,"create_card",return_value=success()) as send,\
-                patch.object(d,"patch_card",side_effect=[N(success=False),TimeoutError(),success(),*[TimeoutError()]*20]) as edit:
-            await d.status(self.bot,self.t,"第 1 步")
+                patch.object(d,"patch_card",side_effect=[N(success=False),TimeoutError(),success(),*[TimeoutError()]*40]) as edit:
+            await d.status(self.bot,self.m,"第 1 步")
             for second,step,calls in ((101,"第 2 步",1),(102,"第 3 步",1),(103,"第 3 步",2),(106,"第 4 步",2),(107,"第 5 步",3)):
                 now=float(second)
-                await d.status(self.bot,self.t,step)
-                self.assertEqual((edit.await_count,self.t.disabled),(calls,False),second)
-            self.assertEqual((self.t.shown,self.t.failures),("第 5 步",0))
+                await d.status(self.bot,self.m,step)
+                self.assertEqual((edit.await_count,self.m.disabled),(calls,False),second)
+            self.assertEqual((self.m.shown,self.m.failures),("第 5 步",0))
             for second in range(108,400):
                 now=float(second)
-                await d.status(self.bot,self.t,f"第 {second} 步")
-            self.assertEqual((edit.await_count,self.t.disabled),(11,True))
+                await d.status(self.bot,self.m,f"第 {second} 步")
+            self.assertEqual((edit.await_count,self.m.disabled),(16,False))  # Without a connection it goes on trying, every 30 s.
             edit.side_effect=None;edit.return_value=success()
-            with patch.object(d,"composite",return_value=None) as formulas:await d.deliver(self.bot,self.t,"$$x$$",self.normal)
-            formulas.assert_awaited_once()  # The known card still gets its final form.
-            send.assert_awaited_once()
-            self.normal.assert_not_called()
-        other=d.Turn("oc","om","ou",{})
-        with patch.object(d,"create_card",side_effect=TimeoutError()) as send:
-            for step in "ab":await d.status(self.bot,other,step)
-            send.assert_awaited_once()  # The first card may exist. It is never sent twice.
+        with patch.object(d,"patch_card",return_value=success()) as edit,patch.object(files_of,"formulas",return_value={"x":b"png"}),patch.object(d,"upload",side_effect=key):
+            await d.deliver(self.bot,self.t,"$$x$$")
+            self.assertEqual([e["img_key"] for e in body(edit.await_args.args[2])],["img_formula.png"])
+            send.assert_awaited_once();self.normal.assert_not_called()
+
+    async def test_a_card_is_made_again_under_the_same_name_and_given_up_only_when_feishu_refuses_it(self):
+        names=[];lost=[TimeoutError(),success("card")]
+        async def raw(**kw):
+            names.append((d.ONCE.get(),kw["reply_to"]));r=lost.pop(0)
+            if isinstance(r,Exception):raise r
+            return r
+        self.bot=N(_feishu_send_with_retry=raw,_finalize_send_result=lambda r,_:r)
+        with patch.object(d,"patch_card",return_value=success("card")) as edit:
+            await d.status(self.bot,self.m,"a");self.m.retry_at=0;edit.assert_not_awaited()
+            await d.status(self.bot,self.m,"b")
+            # Feishu gives back the first card, which still says "a".
+            self.assertIn("b",words(edit.await_args.args[2]))
+        self.assertEqual((names,self.m.card_id),([("incoming#card","incoming")]*2,"card"))
+        self.box.carded.assert_called_once_with("incoming","card")
+        busy=N(success=False,raw_response=N(code=230020,raw=N(status_code=200)))
+        other=d.message(event("om_2"))
+        with patch.object(d,"create_card",side_effect=[busy]*4+[N(success=False)]*3) as send:
+            for n in range(9):other.retry_at=0;await d.status(self.bot,other,str(n))
+            self.assertEqual((send.await_count,other.disabled),(7,True))
 
     async def test_image_only_no_progress_one_card(self):
         with patch.object(d,"upload",side_effect=key),patch.object(d,"create_card",return_value=success()) as send:
-            await d.deliver(self.bot,self.t,answer("图如下\nMEDIA： /workspace/plot.png","plot.png"),self.normal)
+            await d.deliver(self.bot,self.t,answer("图如下\nMEDIA： /workspace/plot.png","plot.png"))
             send.assert_awaited_once()
             payload=send.await_args.args[-1]
             self.assertTrue(payload["config"]["update_multi"])
-            self.assertEqual(payload["elements"][1]["img_key"],"img_plot.png")
+            self.assertEqual(body(payload)[1]["img_key"],"img_plot.png")
             self.assertNotIn("MEDIA",str(payload))
             self.assertNotIn("/workspace",str(payload))
             self.normal.assert_not_called()
 
     async def test_rejected_markdown_retries_without_second_answer(self):
-        self.t.card_id="progress"
-        with patch.object(d,"patch_card",side_effect=[N(success=False),success()]) as edit:
-            res=await d.deliver(self.bot,self.t,"A * B",self.normal)
+        self.m.card_id="progress"
+        with patch.object(d,"patch_card",side_effect=[N(success=False,error=""),success()]) as edit:
+            res=await d.deliver(self.bot,self.t,"A * B")
             self.assertEqual(res.message_id,"progress")
             self.assertEqual(edit.await_count,2)
-            self.assertEqual(edit.await_args.args[-1]["elements"][0]["text"]["tag"],"plain_text")
+            self.assertEqual(body(edit.await_args.args[-1]),cards.bare("A * B"))
             self.normal.assert_not_called()
 
-    async def test_failed_image_fallback_and_error_disclosure(self):
-        self.t.card_id="progress"
-        with patch.object(d,"upload",side_effect=OSError("secret")),patch.object(d,"patch_card",return_value=success()) as edit:
-            await d.deliver(self.bot,self.t,answer("无耗散模型","plot.png"),self.normal)
-            text=edit.await_args.args[-1]["elements"][0]["content"]
-            self.assertIn("未能附上 plot.png（读取或上传没有完成）",text)
-            self.assertIn("无耗散",text)
-            self.normal.assert_not_called()
+    async def test_an_update_that_was_given_up_does_not_have_the_last_word(self):
+        self.m.card_id="progress";shown=[];late=[];pauses=[];lost=True;real=asyncio.sleep
+        async def run(_,req):
+            nonlocal lost
+            text=req.request_body.content
+            if lost:lost=False;late.append(text);raise TimeoutError()  # It is still on its way.
+            shown.append(text);return N(code=0)
+        async def soon(t):
+            pauses.append(t);await real(0)
+            if t>=120:shown.extend(late);late.clear()  # Now it has arrived, after the answer.
+        self.bot=N(_run_blocking=run,_client=N(im=N(v1=N(message=N(patch=None)))),_finalize_send_result=lambda r,_:N(success=True,message_id="",raw_response=r))
+        class Builder:
+            def __init__(self):self.said={}
+            def __getattr__(self,name):return (lambda:N(**self.said)) if name=="build" else lambda value:(self.said.update({name:value}),self)[1]
+        lark={k:N(PatchMessageRequest=N(builder=Builder),PatchMessageRequestBody=N(builder=Builder)) for k in ("lark_oapi","lark_oapi.api","lark_oapi.api.im","lark_oapi.api.im.v1")}
+        with patch.object(asyncio,"sleep",new=soon),patch.dict(sys.modules,lark):
+            await d.status(self.bot,self.m,"正在运行命令")
+            await d.deliver(self.bot,self.t,"答案是 795 nm")
+            for _ in range(20):await real(0)
+        self.assertEqual((["正在运行命令" in shown[-2],"795" in shown[-1]],pauses.count(130)),([True,True],1))
+
+    async def test_an_upload_is_tried_again_until_feishu_has_answered(self):
+        answers=[]
+        async def run(*_):
+            r=answers.pop(0)
+            if isinstance(r,Exception):raise r
+            return r
+        async def soon(t):pass
+        same=lambda *a,**k:k
+        bot=N(_run_blocking=run,_client=N(im=N(v1=N(image=N(create=None)))),_build_image_upload_body=same,_build_image_upload_request=same,
+            _response_succeeded=lambda r:r.code==0,_extract_response_field=lambda r,key:getattr(r,key,""))
+        with patch.object(asyncio,"sleep",new=soon):
+            answers[:]=[OSError(),N(code=99991400),N(code=0,image_key="img_1")]
+            self.assertEqual(await d.upload(bot,"a.png",b"x",True),"img_1")
+            for given,said,left in (([N(code=234006),N(code=0,image_key="img_2")],ValueError,1),([OSError(),OSError(),OSError(),N(code=0,image_key="img_3")],OSError,1)):
+                answers[:]=given
+                with self.assertRaises(said):await d.upload(bot,"a.png",b"x",True)
+                self.assertEqual(len(answers),left)
+
+    async def test_an_answer_waits_for_the_connection_and_says_at_last_what_is_missing(self):
+        self.m.card_id="progress";row=self.box.open.get(self.m.mid)
+        real=asyncio.sleep
+        async def soon(t):await real(0)
+        with patch.object(d,"upload",side_effect=OSError("secret")) as up,patch.object(d,"patch_card",return_value=success()) as edit,patch.object(asyncio,"sleep",new=soon):
+            for n in (1,2,3):
+                res=await d.render(self.bot,self.m,"无耗散模型",["plot.png"])
+                # Hermes is done with it. The inbox goes on.
+                self.assertEqual((res.success,self.box.waits.call_count,row.rounds,self.box.close.call_count),(True,n,n,0))
+                self.assertEqual(up.await_count,n)
+            row.rounds=4
+            await d.render(self.bot,self.m,"无耗散模型",["plot.png"])
+            text=words(edit.await_args.args[-1])
+            self.assertIn("未能附上 plot.png（上传没有完成）",text)
+            self.assertIn("无耗散",text);self.assertNotIn("secret",text)
+            self.box.close.assert_called_once_with(self.m.mid);self.normal.assert_not_called()
 
     async def test_card_rejected_keeps_picture_in_original_reply_context(self):
-        self.t.card_id="progress"
-        async def sent(bot,turn,item):
+        self.m.card_id="progress"
+        async def sent(bot,turn,item,n=0):
             self.assertEqual(turn.mid,self.e.message_id)
             self.assertEqual(turn.metadata["thread_id"],"topic")
             item.sent=True
-        with patch.object(d,"upload",side_effect=key),patch.object(d,"patch_card",return_value=N(success=False)),patch.object(d,"send_key",side_effect=sent) as media:
-            await d.deliver(self.bot,self.t,answer("文字","plot.png"),self.normal)
-            self.normal.assert_awaited_once_with("文字")
+        with patch.object(d,"upload",side_effect=key),patch.object(d,"patch_card",return_value=N(success=False,error="")),patch.object(d,"send_key",side_effect=sent) as media:
+            await d.deliver(self.bot,self.t,answer("文字","plot.png"))
+            self.assertEqual(self.normal.await_args.args,(self.bot,self.m,"文字"))
             media.assert_awaited_once()
 
     async def test_cancellation_closes_progress(self):
-        self.t.card_id="progress"
+        self.m.card_id="progress"
         done=asyncio.get_running_loop().create_future()
         done.set_result("CANCELLED")
         with patch.object(d,"patch_card",return_value=success()) as edit:
@@ -311,19 +532,21 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
             self.assertIn("已取消",str(edit.await_args))
         self.assertFalse(d.TURNS)
 
-    async def test_large_card_retains_full_text_as_file(self):
-        self.t.card_id="progress"
-        text="正文 123\n"*5000
-        async def sent(bot,turn,item):item.sent=True
-        async def whole(adapter,name,data,inline):
-            self.assertEqual((name,data.decode(),inline),("完整回答.md",text,False))
-            return "file"
-        with patch.object(d,"patch_card",return_value=success()) as edit,patch.object(d,"upload",side_effect=whole),patch.object(d,"send_key",side_effect=sent) as doc:
-            await d.deliver(self.bot,self.t,text,self.normal)
-            doc.assert_awaited_once()
-            self.assertLess(len(json.dumps(edit.await_args.args[2],ensure_ascii=False).encode()),22000)
-            self.normal.assert_not_called()
-
+    async def test_a_long_answer_goes_on_in_more_cards_and_a_very_long_one_as_a_file(self):
+        async def sent(bot,turn,item,n=0):item.sent=True
+        for lines,more,docs in ((5000,1,0),(40000,5,1)):
+            text="正文 123\n\n"*lines;up=[]
+            self.m.card_id,self.m.result="progress",None
+            async def whole(adapter,name,data,inline):up.append((name,data.decode(),inline));return "file"
+            with patch.object(d,"patch_card",return_value=success()) as edit,patch.object(d,"create_card",return_value=success()) as parts,\
+                    patch.object(d,"upload",side_effect=whole),patch.object(d,"send_key",side_effect=sent) as doc:
+                await d.render(self.bot,self.m,text,[])
+                self.assertEqual(doc.await_count,docs)
+                self.assertGreaterEqual(parts.await_count,more)
+                self.assertEqual(up,[("完整回答.md",text.strip() if up and up[0][1]==text.strip() else text,False)]*docs)
+                for c in (*edit.await_args_list,*parts.await_args_list):self.assertLess(len(json.dumps(c.args[2],ensure_ascii=False).encode()),26000)
+                self.assertEqual(len({c.args[3] for c in parts.await_args_list}),parts.await_count)  # Each part has a name of its own.
+                self.normal.assert_not_called()
 
 if __name__=="__main__":
     unittest.main(verbosity=2)

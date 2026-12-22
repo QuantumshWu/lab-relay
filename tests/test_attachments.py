@@ -41,6 +41,12 @@ class Attachments(unittest.TestCase):
         self.assertTrue("较早" in talk[0]["content"] and "较早" in talk[10]["content"])
         self.assertFalse(any(files.MARK.search(m["content"]) for m in talk))
 
+    def test_pictures_of_answered_questions_are_named_when_everything_is_read_again(self):
+        old,new=(files.keep(picture(w,30))[0] for w in (40,41))
+        talk=[{"role":"user","content":old},{"role":"assistant","content":"好"},{"role":"user","content":"这张呢 "+new}]
+        self.assertEqual(len(files.media(talk,6000,since=2)),1)
+        self.assertTrue("较早" in talk[0]["content"] and "图片 1" in talk[2]["content"])
+
     def test_a_picture_is_cut_only_when_the_client_would_make_it_unreadable(self):
         self.assertEqual(files.pieces(b:=picture(1200,2800),2000),[b])
         self.assertEqual(files.pieces(b:=picture(1200,8000),6000),[b])
@@ -49,27 +55,19 @@ class Attachments(unittest.TestCase):
         self.assertLessEqual(len(files.pieces(picture(300,60000),2000)),files.MANY)
 
     def test_words_arrive_with_their_file_and_without_it(self):
-        class Adapter:
-            async def _handle_message_with_guards(self,event):self.got=event
-            async def _add_reaction(self,*a):return "r"
-            async def _remove_reaction(self,*a):pass
-        files.install(Adapter)
         base=ModuleType("gateway.platforms.base");base.MessageType=N(TEXT="text")
-        def send(words,kind,**failure):
-            event=N(text=words,media_urls=["a.png"],media_types=["image/png"],message_id="om_1",source=N(chat_id="oc_1",user_id="ou_1"),
-                raw_message=N(event=N(message=N(message_type=kind,message_id="om_1"))))
-            adapter=Adapter()
+        def send(text,kind,**failure):
+            event=N(text=text,message_id="om_1",media_urls=[] if kind=="merge_forward" else ["/tmp/a.png"],media_types=["image/png"],
+                source=N(user_id="u",chat_id="c",chat_type="dm",thread_id=None),raw_message=N(event=N(message=N(message_type=kind,message_id="om_1"))))
             with mock.patch.dict(sys.modules,{"gateway":ModuleType("gateway"),"gateway.platforms":ModuleType("gateway.platforms"),"gateway.platforms.base":base}), \
-                    mock.patch.object(files,"receive",**(failure or {"return_value":"<attachments>[1] 图片</attachments>"})):
-                asyncio.run(adapter._handle_message_with_guards(event))
-            return adapter.got
+                    mock.patch.object(files,"receive",**(failure or {"return_value":[("图片","/workspace/a.png","<shown>")]})):
+                files.put(event,asyncio.run(files.take_in(None,event)))
+            return event
         got=send("这个报错的问题出在哪","post")
-        self.assertEqual((got.text,got._labtwin_files,got.media_urls),("这个报错的问题出在哪\n\n<attachments>[1] 图片</attachments>",1,[]))
-        self.assertEqual(send("","image")._labtwin_files,2)
-        self.assertEqual(send("甲：看这张图","merge_forward")._labtwin_files,2)
+        self.assertTrue(got.text.startswith("这个报错的问题出在哪\n\n<attachments"));self.assertIn("/workspace/a.png",got.text)
+        self.assertEqual((got.media_urls,got.media_types,got.message_type),([],[],"text"))  # Nothing is left that Hermes would act on.
+        for kind in ("image","merge_forward"):self.assertTrue(send("",kind).text.startswith("（发言人只发了附件，没有写文字）\n\n<attachments"))
         self.assertIn("重发一次",send("看图","post",side_effect=OSError).text)
-        base.MessageType=None
-        with self.assertLogs(files.log,"ERROR"):self.assertEqual(send("看图","post").text,"看图\n\n<attachments>[1] 图片</attachments>")
 
     def test_other_files_are_left_to_the_agent(self):
         text=files.joined({},["inbox/论文.pdf","inbox/scan.h5"],{"inbox/论文.pdf":(2048,None),"inbox/scan.h5":(1,None)},[("图片","","没有取到")])

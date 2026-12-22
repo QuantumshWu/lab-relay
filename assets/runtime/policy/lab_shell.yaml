@@ -10,6 +10,7 @@ provides_tools:
   - lab_host
   - lab_instrument
   - lab_report
+  - lab_answer
 provides_hooks:
   - post_gateway_admission
   - pre_llm_call

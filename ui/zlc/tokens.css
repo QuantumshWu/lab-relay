@@ -123,6 +123,7 @@
   --data-label-min: calc(max(48px, round(calc(68px * var(--fluent)), 1px)) * var(--qt));       /* the data editor's setting_label_width(minimum=68) */
   --data-label-cap: calc(max(1px, round(calc(224px * var(--fluent)), 1px)) * var(--qt));       /* ... and its cap: past it an axis name elides */
   --button-pad-h: calc(max(6px, round(calc(10px * var(--fluent)), 1px)) * var(--qt)); /* BUTTON_PADDING_H */
+  --reach: calc(var(--button-pad-h) + var(--edge));                               /* a quiet command's face outside its words: a button's padding and its edge */
   --combo-width: calc(max(1px, round(calc(16px * var(--fluent)), 1px)) * var(--qt)); /* COMBO_WIDTH: stepper / drop column */
   /* A combo's own room around its words: padding, the drop column, its edges. */
   --combo-chrome: calc(2 * var(--edit-pad-h) + var(--qline-margin) + var(--combo-width) + 3 * var(--edge));

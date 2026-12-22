@@ -71,3 +71,9 @@ their dependencies. Package names, Debian pool paths, versions and checksums
 are listed in assets/image/debian-packages.json. See the installed packages'
 copyright and licensing files under /usr/share/doc/<package>/copyright.
 The LabTwin style and editable sample reports are included in assets/tex.
+
+pypdfium2 5.16.0 with PDFium, unmodified from https://pypi.org/project/pypdfium2/
+(assets/runtime/policy/pypdfium2.whl). pypdfium2: Apache-2.0 or BSD-3-Clause.
+PDFium: BSD-3-Clause and Apache-2.0, Copyright The PDFium Authors. The licenses
+of both and of the libraries inside are in the file under
+pypdfium2-5.16.0.dist-info/licenses.

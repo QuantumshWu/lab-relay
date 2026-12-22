@@ -45,17 +45,13 @@ WHY={234037:"超过飞书 100 MB 的下载上限",234038:"所在会话开启了�
      234004:"机器人不在这个会话里",234003:"飞书没有提供这个附件",234043:"飞书不支持下载这类消息的附件",
      99991672:"机器人没有下载附件的权限，请在飞书后台开通 im:resource 并发布"}
 FAILED={}
-LOCKS={}
-RUNNING=set()
+AHEAD={}  # Downloads that have begun before Hermes asks for them.
+DOWNLOADS=asyncio.Semaphore(AT_ONCE)
 
 
 def words(text):
     """What the person wrote, without the attachments that came with it."""
     return BLOCK.sub("",str(text or "")).strip()
-
-
-def sender(src):
-    return getattr(src,"chat_id",""),getattr(src,"user_id",""),getattr(src,"thread_id",None) or ""
 
 
 # Pictures and recordings for the model. The text only carries an unguessable marker.
@@ -129,13 +125,16 @@ def pieces(data,side):
         return out
 
 
-def media(messages,side,budget=18_000_000):
-    """Replace the markers in a conversation. The newest pictures travel with the request, older ones are named."""
+def media(messages,side,shown=None,since=0,budget=18_000_000):
+    """Replace the markers in a conversation. The newest pictures travel with the request, older ones are named.
+    So are those before the row since, which belong to questions that have their answer.
+    shown counts the pictures and the recordings that the reader has got before. A name is never used twice."""
     import base64
+    shown=[0,0] if shown is None else shown
     order=[(i,m[1]) for i,msg in enumerate(messages) for m in MARK.finditer(msg["content"])]
     chosen={}
     for i,key in reversed(order):
-        if key in chosen or len(chosen)>=MANY:continue
+        if i<since or key in chosen or len(chosen)>=MANY:continue
         path=next(iter(STORE.glob(key+".*")),None)
         try:
             data=path.read_bytes()
@@ -150,7 +149,8 @@ def media(messages,side,budget=18_000_000):
     for _,key in order:
         if key not in chosen or key in names:continue
         mime,parts=chosen[key]
-        names[key]=("语音 " if mime else "图片 ")+str(1+sum(v.startswith("语音" if mime else "图片") for v in names.values()))
+        shown[bool(mime)]+=1
+        names[key]=("语音 " if mime else "图片 ")+str(shown[bool(mime)])
         for n,p in enumerate(parts,1):
             kind=mime or {b"\x89PNG":"image/png",b"GIF8":"image/gif",b"RIFF":"image/webp"}.get(p[:4],"image/jpeg")
             out.append({"name":names[key]+(f"，第 {n} 段，共 {len(parts)} 段" if len(parts)>1 else ""),"mime":kind,"data":base64.b64encode(p).decode()})
@@ -188,22 +188,32 @@ def size(n):
     return f"{n/1048576:.1f} MB" if n>=1048576 else f"{max(1,round(n/1024))} KB"
 
 
-def inspect(ctx,files,pages=""):
-    """Draw PDF pages and convert recordings in a disposable container without the gateway's files."""
+def sandbox(ctx,order):
+    """Run this file in a disposable container without the gateway's files. Gives what it has written down."""
     from . import run
     from .feishu_actions import work_file
-    order=json.dumps({"files":files,"pages":pages},ensure_ascii=False)
     program=Path(__file__).read_text("utf8")
     result=json.loads(run({"command":"mkdir -p .labtwin-read && cat > .labtwin-read/read.py <<'LABTWIN_END'\n"+program+
-        "\nLABTWIN_END\n/opt/hermes/.venv/bin/python -IB .labtwin-read/read.py "+shlex.quote(order),"timeout":120},ctx=ctx,background=True))
+        "\nLABTWIN_END\n/opt/hermes/.venv/bin/python -IB .labtwin-read/read.py "+shlex.quote(json.dumps(order,ensure_ascii=False)),"timeout":120},ctx=ctx,background=True))
     found=re.search(r"LABTWIN_READ (\{.*\})",str(result.get("output") or ""))
-    if not found:return {}
-    rows=json.loads(work_file(json.loads(found[1])["result"],ctx=ctx))
+    return json.loads(work_file(json.loads(found[1])["result"],ctx=ctx)) if found else {}
+
+
+def inspect(ctx,files,pages=""):
+    """Draw PDF pages and convert recordings."""
+    from .feishu_actions import work_file
+    rows=sandbox(ctx,{"files":files,"pages":pages})
     for row in rows.values():
         for item in row.get("media",[]):
             try:item["mark"]=keep(work_file(item["file"],ctx=ctx))[0]
             except Exception:item["mark"]="（没有取到）"
     return rows
+
+
+def formulas(ctx,wanted):
+    """Formulas as pictures. One that LaTeX does not understand is missing in the answer."""
+    from .feishu_actions import work_file
+    return {expr:work_file(file,ctx=ctx) for expr,file in sandbox(ctx,{"formulas":wanted}).items()}
 
 
 def block(entries):
@@ -314,16 +324,24 @@ def from_message(ctx,mid):
     return files,{file:row for file,row in got if file},entries
 
 
-def joined(ctx,files,known,entries):
+def gathered(ctx,files,known,entries):
     """Pictures and recordings go straight to the agent. It opens every other file itself."""
     direct=[f for f in files if Path(f).suffix.lower() in PICTURES|SOUNDS][:MANY]
     shown=dict(zip(direct,view(ctx,direct,known=known))) if direct else {}
-    rows=[shown.get(f) or (f"文件 {Path(f).name}（{size(known[f][0])}）",f,"") for f in files]+entries
+    return [shown.get(f) or (f"文件 {Path(f).name}（{size(known[f][0])}）",f,"") for f in files]+entries
+
+
+def joined(ctx,files,known,entries):
+    rows=gathered(ctx,files,known,entries)
     return block(rows) if rows else ""
 
 
+def raw_of(event):
+    return getattr(getattr(getattr(event,"raw_message",None),"event",None),"message",None)
+
+
 def receive(ctx,event):
-    """Convert one incoming event to plain text. Runs outside the event loop."""
+    """Store the files of one message in its sender's workspace. Runs outside the event loop."""
     from .feishu_actions import Problem
     files=[];known={};entries=[]
     for path in event.media_urls:
@@ -338,35 +356,45 @@ def receive(ctx,event):
         except Exception as e:entries.append((simple(Path(path).name),"","没有存入工作区："+(str(e) if isinstance(e,Problem) else "请稍后重发")))
         finally:
             if Path(path).parent.name.startswith("labtwin-in-"):shutil.rmtree(Path(path).parent,ignore_errors=True)
-    raw=getattr(getattr(getattr(event,"raw_message",None),"event",None),"message",None)
-    if getattr(raw,"message_type","")=="merge_forward":
+    if getattr(raw_of(event),"message_type","")=="merge_forward":
         try:
             f,k,e=from_message(ctx,event.message_id)
             files+=f;known.update(k);entries+=e
         except Exception:entries.append(("转发的消息","","其中的图片和文件没有取到。请发言人单独转发原图或原文件"))
-    return joined(ctx,files,known,entries)
+    return gathered(ctx,files,known,entries)
+
+
+async def take_in(adapter,event):
+    """The files of one message, as rows for block(). The message itself keeps nothing that Hermes would act on."""
+    src=event.source;rows=[]
+    if event.media_urls or getattr(raw_of(event),"message_type","")=="merge_forward":
+        ctx={"user_id":src.user_id,"chat_id":src.chat_id,"chat_type":getattr(src,"chat_type",""),"thread_id":getattr(src,"thread_id",None) or "",
+             "message_id":event.message_id,"platform":"feishu"}
+        try:rows=await asyncio.wait_for(asyncio.to_thread(receive,ctx,event),240)
+        except Exception:
+            log.warning("Attachments of a Feishu message could not be taken in")
+            rows=[("附件","","没有存入工作区。请告诉发言人重发一次")]
+    event.media_urls=[];event.media_types=[];event.media_text_inlined=[]
+    return rows
+
+
+def put(event,rows):
+    """Files become words: where they are, and what the agent is shown of them."""
+    from gateway.platforms.base import MessageType
+    said=(event.text or "").strip()
+    event.text=(said or "（发言人只发了附件，没有写文字）")+"\n\n"+block(rows)
+    event._labtwin_files=True
+    event.message_type=MessageType.TEXT
 
 
 def card_text(payload):
-    card=payload.get("card") if isinstance(payload.get("card"),dict) else payload
-    rows=card.get("elements")
-    if not isinstance(rows,list) or not any(isinstance(row,list) for row in rows):return ""
-    lines=[card.get("title") if isinstance(card.get("title"),str) else ""]
-    for row in rows:
-        line=""
-        for piece in row if isinstance(row,list) else [row]:
-            if not isinstance(piece,dict):continue
-            text=piece.get("text") or piece.get("content") or piece.get("user_name") or ""
-            if isinstance(text,dict):text=text.get("content") or ""
-            line+="[图片]" if piece.get("tag")=="img" else str(text)
-        lines.append(line)
-    text="\n".join(line for line in lines if line.strip())
+    from . import cards
+    text=cards.said(payload.get("card") if isinstance(payload.get("card"),dict) else payload).strip()
     return text if len(text)<=6000 else text[:6000]+"…（卡片太长，后面省略）"
 
 
 def readable_cards(module):
-    """By its id Feishu returns a card as paragraphs of small pieces. Hermes does not read that form, and a quoted
-    or forwarded answer of the robot arrived as "[Interactive message]"."""
+    """Hermes reads few kinds of cards. A quoted or forwarded answer of the robot arrived as "[Interactive message]"."""
     original=module._normalize_interactive_message
     def normalize(kind,payload):
         result=original(kind,payload)
@@ -376,27 +404,55 @@ def readable_cards(module):
     module._normalize_interactive_message=normalize
 
 
+async def fetch(adapter,message_id,key,kinds,name):
+    """Keep the bytes as they are. Hermes refuses some kinds, and drops a message whose download failed."""
+    code=0
+    async with DOWNLOADS:
+        for pause in (0,1,4):
+            await asyncio.sleep(pause)
+            lost=False
+            for kind in dict.fromkeys(kinds):
+                try:
+                    response=await adapter._fetch_message_resource(message_id=message_id,file_key=key,resource_type=kind)
+                    if response and response.success() and (data:=adapter._read_binary_response(response)):
+                        path=Path(tempfile.mkdtemp(prefix="labtwin-in-"))/simple(named(name or ("" if kind=="image" else getattr(response,"file_name",None) or ""),data))
+                        await asyncio.to_thread(path.write_bytes,data)
+                        return str(path)
+                    code=getattr(response,"code",0) or code
+                except Exception:
+                    lost=True
+                    log.warning("A Feishu attachment could not be downloaded")
+            if not lost:break  # Feishu has said no.
+    token="lost:"+secrets.token_hex(8)
+    FAILED[token]=(simple(name) if name else "",WHY.get(code,"下载失败，可以重发一次"))
+    while len(FAILED)>256:FAILED.pop(next(iter(FAILED)))
+    return token
+
+
+def fetch_ahead(adapter,raw):
+    """All files of a message side by side. Hermes would take one after the other."""
+    from . import live
+    for key,kind,name in resources(getattr(raw,"message_type",""),getattr(raw,"content","")):
+        if (raw.message_id,key) in AHEAD:continue
+        AHEAD[raw.message_id,key]=live.spawn(fetch(adapter,raw.message_id,key,[kind],name))
+        while len(AHEAD)>256:AHEAD.pop(next(iter(AHEAD)))
+
+
 def install(cls):
     if getattr(cls,"_labtwin_files",False):return
     module=sys.modules.get(cls.__module__)
     if hasattr(module,"_normalize_interactive_message"):readable_cards(module)
-    guards=cls._handle_message_with_guards
+    asks=getattr(cls,"_build_get_message_request",None)
+    if asks:
+        def whole(message_id):
+            """A card as it was made. Otherwise Feishu only gives a summary of it."""
+            request=asks(message_id)
+            request.add_query("card_msg_content_type","user_card_content")
+            return request
+        cls._build_get_message_request=staticmethod(whole)
     async def take(self,message_id,key,kinds,name):
-        """Keep the bytes as they are. Hermes refuses some kinds, and drops a message whose download failed."""
-        code=0
-        for kind in dict.fromkeys(kinds):
-            try:
-                response=await self._fetch_message_resource(message_id=message_id,file_key=key,resource_type=kind)
-                if response and response.success() and (data:=self._read_binary_response(response)):
-                    path=Path(tempfile.mkdtemp(prefix="labtwin-in-"))/simple(named(name or ("" if kind=="image" else getattr(response,"file_name",None) or ""),data))
-                    await asyncio.to_thread(path.write_bytes,data)
-                    return str(path)
-                code=getattr(response,"code",0) or code
-            except Exception:log.warning("A Feishu attachment could not be downloaded")
-        token="lost:"+secrets.token_hex(8)
-        FAILED[token]=(simple(name) if name else "",WHY.get(code,"下载失败，可以重发一次"))
-        while len(FAILED)>256:FAILED.pop(next(iter(FAILED)))
-        return token
+        task=AHEAD.pop((message_id,key),None)
+        return await (task or fetch(self,message_id,key,kinds,name))
     async def get_image(self,*,message_id,image_key):
         return await take(self,message_id,image_key,["image"],""),"image/png"
     async def get_resource(self,*,message_id,file_key,resource_type,fallback_filename):
@@ -404,64 +460,15 @@ def install(cls):
         ext=Path(path).suffix.lower()
         return path,"audio/ogg" if resource_type=="audio" or ext in SOUNDS else "video/mp4" if ext in VIDEOS else "image/png" if ext in PICTURES else "application/octet-stream"
     async def nothing(self,cached_path,media_type):return ""
-    async def handle(self,event):
-        # The adapter cancels the task that delivers one file when the next file arrives. The work must go on.
-        task=asyncio.create_task(work(self,event));RUNNING.add(task);task.add_done_callback(RUNNING.discard)
-        await asyncio.shield(task)
-    async def work(self,event):
-        src=event.source
-        raw=getattr(getattr(getattr(event,"raw_message",None),"event",None),"message",None)
-        if raw is not None:raw.message_id=event.message_id  # Several messages in one event carry the last id.
-        from . import live
-        async def on():
-            # One place decides, whatever Hermes takes for busy: what is said while an answer is under way
-            # belongs to that answer, or gets one of its own.
-            try:
-                if await live.follow(self,event):return
-            except Exception:log.exception("A Feishu message goes its normal way")
-            await guards(self,event)
-        if not event.media_urls and live.stops(event.text):return await on()
-        key=sender(src)
-        # A question typed right after a file must not overtake it.
-        lock=LOCKS.setdefault(key,asyncio.Lock())
-        async with lock:
-            if ((event.media_urls or getattr(raw,"message_type","")=="merge_forward") and not getattr(event,"_labtwin_files",0)
-                    and not getattr(src,"is_bot",False) and not getattr(event,"internal",False)):
-                try:await convert(self,event,src,getattr(raw,"message_type","")=="merge_forward")
-                except Exception:log.exception("A Feishu attachment was left out")  # The words still have to arrive.
-            await on()
-        if len(LOCKS)>512:
-            for k in [k for k,v in LOCKS.items() if not v.locked()][:256]:LOCKS.pop(k,None)
-    async def convert(self,event,src,forward):
-        from gateway.platforms.base import MessageType
-        ctx={"user_id":src.user_id,"chat_id":src.chat_id,"chat_type":getattr(src,"chat_type",""),"thread_id":getattr(src,"thread_id",None) or "",
-             "message_id":event.message_id,"platform":"feishu"}
-        reaction=None
-        try:reaction=await self._add_reaction(event.message_id,"Typing")
-        except Exception:pass
-        try:text=await asyncio.wait_for(asyncio.to_thread(receive,ctx,event),240)
-        except Exception:
-            log.warning("Attachments of a Feishu message could not be taken in")
-            text=block([("附件","","没有存入工作区。请告诉发言人重发一次")])
-        if text:
-            said=(event.text or "").strip()
-            event.text=(said or "（发言人只发了附件，没有写文字）")+"\n\n"+text
-            event._labtwin_files=1 if said and not forward else 2
-            event.message_type=MessageType.TEXT
-        event.media_urls=[];event.media_types=[];event.media_text_inlined=[]
-        if reaction:
-            try:await self._remove_reaction(event.message_id,reaction)
-            except Exception:pass
     cls._download_feishu_image=get_image
     cls._download_feishu_message_resource=get_resource
     cls._maybe_extract_text_document=nothing
-    cls._handle_message_with_guards=handle
     cls._labtwin_files=True
 
 
 # From here on: runs in the disposable work container, with the sender's own files only.
 OUT=".labtwin-read"
-CHROME="/opt/hermes/tools/chromium-1254/chrome-linux64/chrome"
+PDFIUM="/opt/labtwin/pypdfium2.whl"  # The image has nothing that draws PDF pages. This comes with LabTwin.
 
 
 def wanted(pages,total):
@@ -471,55 +478,84 @@ def wanted(pages,total):
     return [n for n in dict.fromkeys(out) if 1<=n<=total]
 
 
-async def shots(pdf,pages,stem):
-    """Draw PDF pages with the browser in this image. Its PDF viewer needs a moment in real time."""
-    import base64,websockets
-    home=tempfile.mkdtemp()
-    p=subprocess.Popen([CHROME,"--headless=new","--no-sandbox","--disable-gpu","--disable-dev-shm-usage","--hide-scrollbars","--no-first-run",
-        "--user-data-dir="+home,"--remote-debugging-port=0","about:blank"],stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
-    try:
-        url=next(line.split()[-1].decode() for line in p.stderr if b"DevTools listening on" in line)
-        async with websockets.connect(url,max_size=None) as ws:
-            n=0
-            async def call(method,session=None,**params):
-                nonlocal n;n+=1;k=n
-                await ws.send(json.dumps({"id":k,"method":method,"params":params,**({"sessionId":session} if session else {})}))
-                while True:
-                    r=json.loads(await ws.recv())
-                    if r.get("id")==k:return r["result"]
-            out=[]
-            for page in pages:
-                target=(await call("Target.createTarget",url="about:blank"))["targetId"]
-                s=(await call("Target.attachToTarget",targetId=target,flatten=True))["sessionId"]
-                await call("Emulation.setDeviceMetricsOverride",s,width=1000,height=1414,deviceScaleFactor=1.5,mobile=False)
-                await call("Page.navigate",s,url=Path(pdf).resolve().as_uri()+f"#page={page}&toolbar=0&navpanes=0&view=Fit")
-                last=None
-                for _ in range(40):
-                    await asyncio.sleep(.15)
-                    data=(await call("Page.captureScreenshot",s,format="png"))["data"]
-                    if data==last and len(data)>20000:break
-                    last=data
-                name=f"{OUT}/{stem}-p{page}.png";Path(name).write_bytes(base64.b64decode(data))
-                out.append({"file":name,"title":f"第 {page} 页"})
-                await call("Target.closeTarget",targetId=target)
-            return out
-    finally:p.kill();p.wait();shutil.rmtree(home,ignore_errors=True)
+def pages(pdf,scale,chosen=lambda total:range(total)):
+    """How many pages a PDF has, and the chosen ones as pictures: (number, picture)."""
+    import zipfile
+    with tempfile.TemporaryDirectory() as home:
+        zipfile.ZipFile(PDFIUM).extractall(home);sys.path.insert(0,home)
+        import pypdfium2
+        with pypdfium2.PdfDocument(pdf) as book:
+            book.init_forms()
+            return len(book),[(n,book[n].render(scale=scale(*book[n].get_size())).to_pil().convert("RGB")) for n in chosen(len(book))]
+
+
+# The notation of physics, as people and models write it. A display environment becomes the form that may stand inside.
+TEX=r"""\documentclass[multi=page,border=6pt]{standalone}
+\usepackage{amsmath,amssymb,bm,mathtools,xcolor,cancel,siunitx,xeCJK}
+\setCJKmainfont{Noto Sans CJK SC}
+\usepackage{physics,braket}
+\let\div\divisionsymbol
+\makeatletter
+\let\onebraket\braket
+\def\braket#1{\@ifnextchar\bgroup{\twobraket{#1}}{\onebraket{#1}}}
+\def\twobraket#1#2{\left\langle#1\middle|#2\right\rangle}
+\newfontface\unitletters{Latin Modern Math}
+\let\oldbb\mathbb
+\def\one@{1}
+\renewcommand{\mathbb}[1]{\def\it@{#1}\ifx\it@\one@\text{\unitletters\symbol{"1D7D9}}\else\oldbb{#1}\fi}
+\makeatother
+\newsavebox{\formula}
+\begin{document}
+"""
+INNER={"align":"aligned","flalign":"aligned","eqnarray":"aligned","split":"aligned","alignat":"alignedat","gather":"gathered","multline":"gathered","equation":"","displaymath":"","math":""}
+
+
+def formula(expr):
+    expr=re.sub(r"\\(begin|end)\{("+"|".join(INNER)+r")\*?\}",lambda m:"\\"+m[1]+"{"+INNER[m[2]]+"}" if INNER[m[2]] else "",expr)
+    expr=re.sub(r"\\tag\*?\{([^{}]*)\}",r"\\qquad(\\text{\1})",re.sub(r"\\(?:label\{[^{}]*\}|nonumber|notag)","",expr))
+    expr=re.sub(r"\n\s*\n+","\n",expr.strip())  # TeX allows no empty line here.
+    return ("\\begin{page}\\sbox{\\formula}{$\\displaystyle "+expr+"$}\\ifdim\\wd\\formula<360pt\\makebox[360pt]{\\usebox{\\formula}}"
+            "\\else\\usebox{\\formula}\\fi\\end{page}\n")
+
+
+def typeset(exprs):
+    """Formulas as pictures, all in one go. If LaTeX stops, each on its own, and what it refuses is left out."""
+    import pypdf
+    stem=secrets.token_hex(4)
+    with tempfile.TemporaryDirectory() as home:
+        def tex(chosen,name):
+            (Path(home)/(name+".tex")).write_text(TEX+"".join(map(formula,chosen))+r"\end{document}",encoding="utf8")
+            done=subprocess.run(["xelatex","-interaction=nonstopmode","-halt-on-error","-no-shell-escape",name+".tex"],cwd=home,
+                stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=40,env={**os.environ,"openin_any":"p","openout_any":"p"})
+            pdf=Path(home)/(name+".pdf")
+            return pdf if done.returncode==0 and pdf.is_file() and len(pypdf.PdfReader(pdf).pages)==len(chosen) else None
+        whole=tex(exprs,"all")
+        if whole:done=[(exprs,whole)]
+        else:
+            with ThreadPoolExecutor(6) as pool:done=[([e],pdf) for e,pdf in zip(exprs,pool.map(lambda x:tex([x[1]],f"f{x[0]}"),enumerate(exprs))) if pdf]
+        out={}
+        for chosen,pdf in done:
+            for n,im in pages(pdf,lambda w,h:min(3.15,3000/w,2100/h))[1]:
+                out[chosen[n]]=file=f"{OUT}/{stem}-{len(out)}.png";im.save(file)
+        return out
 
 
 def tool(*args,seconds=60):
     return subprocess.run(args,capture_output=True,timeout=seconds,check=False).stdout
 
 
-def look(file,pages,stem):
+def look(file,numbers,stem):
     """One file: facts, media, note."""
     p=Path(file);ext=p.suffix.lower();r={"facts":size(p.stat().st_size),"media":[],"note":""}
     with p.open("rb") as f:head=f.read(1024)
     if b"%PDF" in head:
-        import pypdf
-        total=len(pypdf.PdfReader(p).pages);r["facts"]+=f"，{total} 页"
-        chosen=wanted(pages,total) or list(range(1,total+1))
-        r["media"]=asyncio.run(shots(p,chosen[:4],stem))
-        if len(chosen)>4:r["note"]="一次画 4 页，其余用 pages 指定"
+        # The whole page in view. One that is very long keeps a width in which it can be read.
+        asked=lambda total:wanted(numbers,total) or list(range(1,total+1))
+        total,shown=pages(p,lambda w,h:1.5*max(1390/max(w,h),min(900/w,7000/h)),lambda total:[n-1 for n in asked(total)[:4]])
+        for n,im in shown:
+            name=f"{OUT}/{stem}-p{n+1}.png";im.save(name);r["media"].append({"file":name,"title":f"第 {n+1} 页"})
+        r["facts"]+=f"，{total} 页"
+        if len(asked(total))>4:r["note"]="一次画 4 页，其余用 pages 指定"
     elif ext in SOUNDS:
         length=float(tool("ffprobe","-v","error","-show_entries","format=duration","-of","csv=p=0",str(p)).strip() or 0)
         r["facts"]+=f"，{length:.1f} 秒";name=f"{OUT}/{stem}.wav"
@@ -535,8 +571,8 @@ def main():
     order=json.loads(sys.argv[1]);os.makedirs(OUT,exist_ok=True)
     for old in Path(OUT).iterdir():
         if time.time()-old.stat().st_mtime>86400:old.unlink(missing_ok=True)
-    out={}
-    for file in order["files"]:
+    out=typeset(order["formulas"]) if order.get("formulas") else {}
+    for file in order.get("files",[]):
         stem=secrets.token_hex(4)
         try:r=look(file,order["pages"],stem)
         except FileNotFoundError:r={"note":"工作区里没有这个文件"}

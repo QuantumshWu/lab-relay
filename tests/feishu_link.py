@@ -91,30 +91,6 @@ class FeedbackTest(unittest.IsolatedAsyncioTestCase):
         self.event=N(message_id="om_test",source=N(chat_id="oc_test",user_id="ou_fixture",is_bot=False),
             raw_message=N(event=N(message=N(message_id="om_test",chat_type="p2p"))))
 
-    async def test_slow_create_never_blocks_and_completion_does_not_leave_a_badge(self):
-        gate=asyncio.Event()
-        async def slow(mid,emoji):
-            await gate.wait()
-            return "receipt"
-        self.adapter._add_reaction.side_effect=slow
-        for _ in range(2):
-            await asyncio.wait_for(link.processing(self.adapter,"on_processing_start",self.event),.5)
-        await link.processing(self.adapter,"on_processing_complete",self.event,N(name="SUCCESS"))
-        gate.set()
-        await asyncio.gather(*link.BACKGROUND)
-        self.adapter._add_reaction.assert_awaited_once_with("om_test","Typing")
-        self.adapter._remove_reaction.assert_awaited_once_with("om_test","receipt")
-        self.adapter.send.assert_not_awaited()
-
-    async def test_failure_and_missing_permission(self):
-        for rejected in [False,True]:
-            self.adapter._add_reaction.side_effect=PermissionError() if rejected else None
-            await link.processing(self.adapter,"on_processing_start",self.event)
-            await link.processing(self.adapter,"on_processing_complete",self.event,N(name="FAILURE"))
-            await asyncio.gather(*link.BACKGROUND)
-            self.adapter._add_reaction.assert_awaited_with("om_test","CrossMark")
-        self.adapter._remove_reaction.assert_awaited_once()
-
     async def test_no_unauthorized_or_unmentioned_receipts(self):
         for kind,uid in [("group","ou_fixture"),("p2p","ou_unknown")]:
             self.event.raw_message.event.message.chat_type=kind

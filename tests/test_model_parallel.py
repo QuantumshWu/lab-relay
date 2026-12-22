@@ -81,7 +81,7 @@ class Multiplex(unittest.TestCase):
                 with self.assertRaises(ValueError):p.convert(body)
                 child=message("child",["lab_shell"])
                 child.update(labtwin_coder=agent,labtwin_research=True)
-                self.assertEqual(p.convert(child)["coder"],agent)
+                self.assertEqual(p.convert(child)[1]["coder"],agent)
                 with self.assertRaises(ValueError):p.completion(child)
         with self.assertRaises(ValueError):
             p.convert(dict(message("test",["lab_shell"]),labtwin_coder="other",labtwin_research=True))
@@ -122,12 +122,16 @@ class HTTPBridge(unittest.TestCase):
             self.reader.join(timeout=2)
             self.proc.stdout.close()
 
-    def post(self, body, path="/v1/chat/completions"):
+    def post(self, body, path="/v1/chat/completions", headers={}):
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=6)
         try:
-            connection.request("POST", path, json.dumps(body).encode())
+            connection.request("POST", path, json.dumps(body).encode(), headers)
             response = connection.getresponse()
-            return response.status, json.loads(response.read())
+            raw = response.read().decode()
+            if not body.get("stream"):return response.status, json.loads(raw)
+            *parts, end = [line[6:] for line in raw.splitlines() if line]
+            self.assertEqual(end, "[DONE]")
+            return response.status, [json.loads(part) for part in parts]
         finally:
             connection.close()
 
@@ -170,10 +174,33 @@ class HTTPBridge(unittest.TestCase):
             status, body = ask({"action": "error", "message": said})
             self.assertEqual((status, body["choices"][0]["finish_reason"]), (200, "stop"))
             self.assertTrue(body["choices"][0]["message"]["content"].startswith(said + "\n"))
+            self.assertNotIn("usage", body)
             status, body = ask({"action": "error", "message": said}, labtwin_coder="codex", labtwin_research=True)
             self.assertEqual((status, body), (200, {"labtwin_error": said + "不要重复有副作用的任务。"}))
             self.assertEqual(ask({"action": "answer"})[0], 502)
             self.assertEqual(ask(None)[0], 502)
+
+    def test_the_size_of_a_step_reaches_hermes_with_every_kind_of_answer(self):
+        # Hermes reads usage from the answer or from any chunk of the stream. A number that nobody said must not look like a zero.
+        whole = {"prompt_tokens": 8604, "completion_tokens": 70, "total_tokens": 8674,
+                 "prompt_tokens_details": {"cached_tokens": 8000, "cache_write_tokens": 600}}
+        sizes = (({"input": 8604, "cached": 8000, "written": 600, "output": 70}, whole), ({"input": 50}, {"prompt_tokens": 50}), (None, None))
+        two = {"X-LabTwin-Turn": "a" * 32, "X-LabTwin-Open": "0,3"}  # Two messages are open, so the answer becomes a tool call.
+        with ThreadPoolExecutor(1) as pool:
+            for action, tools, headers, name in (("answer", [], {}, None), ("shell", ["lab_shell"], {}, "lab_shell"),
+                                                 ("answer", ["lab_answer"], two, "lab_answer")):
+                for size, usage in sizes:
+                    for stream in (False, True):
+                        with self.subTest(action=action, name=name, size=size, stream=stream):
+                            job = pool.submit(self.post, {**message("你好", tools), "stream": stream}, headers=headers)
+                            key = self.inbox.get(timeout=3)["request_id"]
+                            self.send({"request_id": key, "action": action, "value": "完成", **({"usage": size} if size else {})})
+                            body = job.result(timeout=4)[1]
+                            parts = body if stream else [body]
+                            said = parts[0]["choices"][0]["delta" if stream else "message"]
+                            self.assertEqual(said["tool_calls"][0]["function"]["name"] if name else said["content"], name or "完成")
+                            self.assertEqual([part["usage"] for part in parts if "usage" in part], [usage] if usage else [])
+                            self.assertEqual(parts[-1]["choices"][0]["finish_reason"], "tool_calls" if name else "stop")
 
     def test_compile_validates_source_before_forwarding(self):
         for bad in (None, "", "文" * 50001):

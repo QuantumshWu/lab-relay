@@ -216,7 +216,7 @@ def check_runtime():
     discover_plugins()
     require(set(_get_platform_tools(config, "feishu")) == {"lab_shell"}, 24)
     from tools.registry import registry
-    require(all(registry.get_entry(t) is not None for t in ("lab_shell", "lab_reference", "lab_feishu", "lab_delegate", "lab_host", "lab_instrument", "lab_report")), 24)
+    require(all(registry.get_entry(t) is not None for t in ("lab_shell", "lab_reference", "lab_feishu", "lab_delegate", "lab_host", "lab_instrument", "lab_report", "lab_answer")), 24)
     from hermes_cli.lifecycle import has_hook
     require(has_hook("post_gateway_admission"), 24)
     gateway = load_gateway_config(strict=True)
@@ -243,6 +243,20 @@ def record_bundled_platform():
         atomic_config_write(path, cfg)
 
 
+def renew_instructions():
+    """Hermes keeps the instructions and the catalog that a conversation began with. After an update every conversation
+    takes over the new ones on its next turn. Otherwise it goes on looking for entries that are gone."""
+    import hashlib
+    from persistence_assembly import open_persistence, profile_scope
+    now = hashlib.sha256((HOME / "SOUL.md").read_bytes() + (MANAGED / "config.yaml").read_bytes()).hexdigest()
+    mark = HOME / "labtwin-instructions.sha256"
+    if not (HOME / "state.db").is_file() or mark.is_file() and mark.read_text() == now:
+        return
+    with open_persistence(profile_scope(home=HOME), eager=True) as store:
+        store.sessions.request_prompt_refresh()
+    mark.write_text(now)
+
+
 def main(args):
     try:
         require(args in ([], ["--check"]), 25)
@@ -252,6 +266,8 @@ def main(args):
             office.bootstrap()
             if not args:
                 record_bundled_platform()
+                with contextlib.suppress(Exception):  # The old instructions are no reason not to start.
+                    renew_instructions()
     except Refused as error:
         code = error.args[0]
     except Exception:

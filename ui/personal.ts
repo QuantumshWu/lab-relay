@@ -4,7 +4,7 @@ import {action,area,ask,el,field,input,note,row,space,studyLog,summaryLabel,word
 import {ComboBox,Dialog,Segmented,checkBox,setChecked,form,row as setting,ruledList} from "./zlc/fluent/index.js"
 
 type Settings = {model:string;effort:string;access:string;speed:string}
-type Model = {model:string;label?:string;efforts:string[];speeds:string[]}
+type Model = {model:string;id?:string;label?:string;efforts:string[];speeds:string[]}
 export type Saved = {kind:string;custom:string;settings:Settings}
 const defaults=():Settings=>({model:"",effort:"",access:"",speed:""})
 const names:Record<string,string>={fast:"Fast",priority:"Fast",ultrafast:"Ultra Fast",standard:"标准",full:"Full Access",workspace:"工作区写入",readonly:"只读",inherit:"跟随客户端",auto:"Auto",manual:"手动批准",acceptEdits:"自动编辑"}
@@ -20,11 +20,19 @@ export class Preferences {
   constructor(private role:"operator"|"robot"){}
   private catalog:Record<string,Model[]>={}
   private listing?:Promise<void>
+  /** The client whose list was asked for last. */
+  asked?:string
   private settings:Record<string,Settings>={}
   private key(kind:string){return "labrelay."+this.role+".2."+kind}
   /** Each client names its own models. Its next version, or a login, can change them. */
   find(custom="",fresh=false){
+    this.asked=custom
     return this.listing=api<Record<string,Model[]>>("models",{custom,fresh}).then(v=>{this.catalog=v??{}}).catch(()=>{})
+  }
+  /** A model as its client calls it. The stored value stands in while the list is not there or does not know it. */
+  label(kind:string,model:string){
+    const list=this.catalog[kind]??[]
+    return (list.find(m=>m.model===model)??list.find(m=>m.id===model))?.label||model
   }
   async load(id:string){
     const record=id?await api<Saved|null>("assistant",{id}).catch(()=>null):null
@@ -235,10 +243,10 @@ export class Review {
     dialog.addAction("取消","no")
     const issue=note("")
     const yes=keep?action("保存并选中",async()=>{
-      dialog.root.inert=true;issue.textContent="正在保存…"
+      dialog.root.inert=true;dialog.hold(issue.textContent="正在保存…")
       try{await keep(body.value.trim());paint();dialog.close("kept")}
       catch(e){issue.textContent="没有保存。"+(e instanceof Error?e.message:String(e))+"文字仍在这里。"}
-      finally{dialog.root.inert=false}
+      finally{dialog.root.inert=false;dialog.hold()}
     },"primary"):dialog.addAction("保存并选中","yes","primary")
     if(keep){dialog.content.append(issue);dialog.actions.append(yes)}
     const valid=()=>yes.disabled=!body.value.trim()||!title.value.trim()
@@ -388,7 +396,7 @@ export class Review {
     // Show at once where a prepared selection differs from the robot.
     const expanded=new Set([...this.chosen.values()].filter(x=>x.source==="AI 蒸馏"&&this.saved.get(x.key)!==x).map(x=>x.domain||"其他"))
     const render=()=>{
-      const scroll=results.scrollTop
+      const frame=results.closest(".dialog-content"),scroll=frame?.scrollTop??0
       results.replaceChildren()
       const groups=new Map<string,Material[]>()
       const topics=new Map(saved.topics.map(x=>[x.key,x] as const))
@@ -531,7 +539,7 @@ export class Review {
         extras.append(summaryLabel("可选，附带研究原件 · "+candidates.length),body)
         results.append(extras)
       }
-      results.scrollTop=scroll
+      if(frame)frame.scrollTop=scroll
     }
     const take=(data:Save)=>{
       saved=data;data.revised=this.rewrites(data);this.rewritten.clear();this.shown=data.topics.filter(x=>!x.stale).map(x=>x.key)
@@ -583,7 +591,7 @@ export class Review {
         localChats.disabled=changeChats.disabled=false
         apply(data)
       }).catch(e=>{status.textContent=String(e)})
-    ai.append(deployed,results,row(found,space(),allStart),sourceNote,row(localChats,space(),changeChats),privacy,files,status,extra,row(history,space(),folder,reset))
+    ai.append(deployed,results,wrap("vbox study-actions",row(found,space(),allStart),sourceNote,row(localChats,space(),changeChats)),privacy,files,status,extra,row(history,space(),folder,reset))
     page.append(ai)
     return wrap("review-list",row(tabs.root),page)
   }

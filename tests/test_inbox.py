@@ -1,0 +1,136 @@
+"""The inbox on its own: what is written down, what is left after a restart, and what the robot shows below a message.
+Whole conversations with crashes and breaks are in live_talk.py."""
+import asyncio
+import importlib.util
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest import mock
+from types import ModuleType,SimpleNamespace as N
+
+POLICY=Path(__file__).resolve().parents[1]/"assets/runtime/policy"
+sys.path.insert(0,str(POLICY))
+spec=importlib.util.spec_from_file_location("lab_shell",POLICY/"lab_shell.py",submodule_search_locations=[str(POLICY)])
+sys.modules[spec.name]=importlib.util.module_from_spec(spec)
+spec.loader.exec_module(sys.modules[spec.name])
+from lab_shell import inbox,live
+
+
+real=asyncio.sleep
+async def soon(t):await real(0)
+
+
+def message(mid,at,text="你好",kind="text",chat="oc_1",thread=None):
+    return N(event=N(sender=N(sender_id=N(open_id="ou_1",union_id="on_1"),tenant_key="t"),
+        message=N(message_id=mid,chat_id=chat,chat_type="p2p",thread_id=thread,create_time=str(at),message_type=kind,content=json.dumps({"text":text}))))
+
+
+class Adapter(N):
+    _labtwin_entry=None
+
+
+class Inbox(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        home=tempfile.TemporaryDirectory(ignore_cleanup_errors=True);self.addCleanup(home.cleanup)
+        lark=ModuleType("lark_oapi");lark.JSON=N(marshal=lambda d:json.dumps({"mid":d.event.message.message_id}))
+        for p in (mock.patch.object(inbox,"FILE",Path(home.name)/"inbox.sqlite3"),mock.patch.object(inbox,"STORE",None),mock.patch.dict(sys.modules,{"lark_oapi":lark})):
+            p.start();self.addCleanup(p.stop)
+        self.adapter=Adapter(_add_reaction=mock.AsyncMock(return_value="receipt"),_remove_reaction=mock.AsyncMock(return_value=True),gateway_runner=None,_app_id="cli_me")
+        self.boxes=[]
+        self.box=self.open()
+
+    def open(self):
+        inbox.STORE=None
+        self.boxes.append(inbox.Box(self.adapter))
+        self.addCleanup(self.boxes[-1].store.db.close)
+        return self.boxes[-1]
+
+    async def put(self,box,*data):
+        for d in data:
+            row=box.note(d)
+            await box.save("insert or ignore into messages(mid,chat,created,event,seen) values(?,?,?,?,?)",row.mid,row.chat,row.created,row.event,0 if row.mid=="om_old" else 9e9)
+
+    async def settled(self):
+        for _ in range(3):await asyncio.gather(*live.BACKGROUND)
+
+    async def test_what_has_no_answer_is_there_after_a_restart(self):
+        await self.put(self.box,message("om_2",2000),message("om_1",1000),message("om_3",3000),message("om_4",4000))
+        self.box.carded("om_1","card_1");await self.box.finished("om_2","好了",["a.png"]);self.box.once(self.box.open["om_4"]);self.box.close("om_3")
+        await self.settled()
+        box=self.open()
+        self.assertEqual([(r.mid,r.card,r.answer) for r in box.left],[("om_1","card_1",""),("om_2","",json.dumps({"text":"好了","files":["a.png"]},ensure_ascii=False))])
+        self.assertEqual(set(box.closed),{"om_3","om_4"})  # Feishu may send them again. A command is never repeated.
+        self.assertEqual(box.talks["oc_1"][4],4000)
+
+    async def test_the_reaction_goes_with_the_answer_whatever_happens_to_it(self):
+        gate=asyncio.Event()
+        async def slow(mid,emoji):
+            await gate.wait();return "receipt"
+        self.adapter._add_reaction.side_effect=slow
+        await self.put(self.box,message("om_1",1000))
+        row=self.box.open["om_1"];row.marking=live.spawn(self.box.mark(row));self.box.close("om_1");gate.set()
+        await self.settled()
+        self.adapter._remove_reaction.assert_awaited_once_with("om_1","receipt")
+        # Whatever got lost, Feishu itself knows which are there.
+        self.adapter._add_reaction.side_effect=[None,"cross"];self.adapter._remove_reaction.side_effect=[False,True]
+        listed=[{"items":[{"reaction_id":r,"operator":{"operator_id":who}} for r,who in (("mine","cli_me"),("other","cli_you"))]}]*2
+        await self.put(self.box,message("om_2",2000));row=self.box.open["om_2"];await self.box.mark(row)
+        self.assertEqual(row.reaction,"?")
+        with mock.patch.object(asyncio,"sleep",new=soon),mock.patch.object(self.box,"ask",side_effect=listed):
+            self.box.close("om_2",failed=True);await self.settled()
+        self.adapter._add_reaction.assert_awaited_with("om_2","CrossMark")
+        self.assertEqual(self.adapter._remove_reaction.await_args_list[1:],[mock.call("om_2","mine")]*2)
+        self.assertEqual((row.reaction,self.open().marked),("",[]))
+        # It stays while Feishu cannot be reached, and goes with the next connection or the next start.
+        await self.put(self.box,message("om_3",3000));row=self.box.open["om_3"];row.reaction="r"
+        self.box.marks(row,"r");self.adapter._remove_reaction.side_effect=ConnectionError()
+        with mock.patch.object(asyncio,"sleep",new=soon),mock.patch.object(self.box,"ask",side_effect=ConnectionError()):
+            self.adapter._remove_reaction.side_effect=[False]
+            self.box.close("om_3");await self.settled()
+        self.assertEqual((self.box.marked,[(r.mid,r.reaction) for r in self.open().marked]),([row],[("om_3","r")]))
+
+    async def test_a_conversation_is_complete_only_where_it_has_been_looked_up(self):
+        await self.put(self.box,message("om_1",5000))
+        asked=[];answers=[ConnectionError(),{"items":[{"message_id":m,"create_time":at,"sender":{"sender_type":who}} for m,at,who in (("om_b","7001","app"),("om_7","7000","user"),("om_1","5000","user"))]}]
+        async def ask(uri,**q):
+            asked.append(q["start_time"]);a=answers.pop(0)
+            if isinstance(a,Exception):raise a
+            return a
+        entered=[]
+        async def rebuild(item,kind):return item["message_id"]
+        async def enter(data,entry):entered.append(data)
+        with mock.patch.multiple(self.box,ask=ask,rebuild=rebuild,enter=enter),mock.patch.object(inbox,"OLD",9e12),mock.patch.object(asyncio,"sleep",new=soon):
+            self.box.search(["oc_1"])
+            self.box.note(message("om_9",9000))
+            self.assertEqual(self.box.talks["oc_1"][4],5000)  # A new message does not hide what is missing before it.
+            await self.settled()
+        self.assertEqual((len(asked),entered,self.box.talks["oc_1"][4],self.box.looking),(2,["om_7"],9000,{}))
+        # The first message of somebody who has written before while the robot was away.
+        self.box.away=6000
+        with mock.patch.object(self.box,"search") as search:await self.put(self.box,message("om_a",9500,chat="oc_2"))
+        search.assert_called_once_with(["oc_2"]);self.assertEqual(self.box.talks["oc_2"][3],6000)
+
+    async def test_a_name_does_not_come_and_go(self):
+        ask=mock.AsyncMock(side_effect=[None,"小组"])
+        with mock.patch.object(asyncio,"sleep",new=soon):
+            self.assertEqual(await asyncio.gather(*(self.box.lasting("chat oc_1",ask) for _ in range(3))),["小组"]*3)
+        self.assertEqual(ask.await_count,2)  # The three have asked together.
+        box=self.open();ask=mock.AsyncMock(return_value=None)
+        self.assertEqual(await box.lasting("chat oc_1",ask),"小组");ask.assert_not_awaited()
+        box.facts["chat oc_1"][1]=0  # Long ago. Nobody waits for the new look, and no answer changes nothing.
+        with mock.patch.object(asyncio,"sleep",new=soon):
+            self.assertEqual(await box.lasting("chat oc_1",ask),"小组");await self.settled()
+        self.assertEqual((ask.await_count,box.facts["chat oc_1"][0]),(3,"小组"))
+
+    async def test_who_wrote_first_comes_first(self):
+        rows=[self.box.note(message(f"om_{n}",n*1000)) for n in (3,1,2)]
+        places=[self.box.line_up(r,message(r.mid,r.created).event) for r in rows]
+        self.assertEqual([p.row.mid for p in places[0].line],["om_1","om_2","om_3"])
+        self.assertEqual([p.more.is_set() for p in places[0].line],[True,True,False])
+        places[1].inside=True;late=self.box.note(message("om_0",500))
+        self.assertEqual([p.row.mid for p in self.box.line_up(late,message("om_0",500).event).line],["om_1","om_0","om_2","om_3"])
+
+
+if __name__=="__main__":unittest.main(verbosity=2)

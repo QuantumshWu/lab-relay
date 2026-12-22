@@ -9,7 +9,7 @@ fn embed(path:&Path,root:&Path,src:&mut String){
         let rel = p.strip_prefix(root).unwrap().to_str().unwrap().replace('\\',"/");
         if rel.contains("__pycache__") || rel.starts_with('.') {continue}
         let ext=p.extension().unwrap_or_default().to_str().unwrap();
-        assert!(matches!(ext,"js"|"html"|"css"|"md"|"yaml"|"py"|"env"),"unexpected file {rel}");
+        assert!(matches!(ext,"js"|"html"|"css"|"md"|"yaml"|"py"|"sh"|"env"|"whl"),"unexpected file {rel}");
         let mut file=p.canonicalize().unwrap();
         if rel=="compose.yaml" {
             // Every version differs here, so an update always renews the robots and their model process.

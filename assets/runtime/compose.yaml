@@ -88,6 +88,16 @@ services:
         read_only: true
         bind: {create_host_path: false}
       - type: bind
+        source: ./policy/inbox.py
+        target: /opt/hermes/plugins/lab_shell/inbox.py
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ./policy/cards.py
+        target: /opt/hermes/plugins/lab_shell/cards.py
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
         source: ./policy/feishu_actions.py
         target: /opt/hermes/plugins/lab_shell/feishu_actions.py
         read_only: true
@@ -95,6 +105,11 @@ services:
       - type: bind
         source: ./policy/live.py
         target: /opt/hermes/plugins/lab_shell/live.py
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ./policy/compile.sh
+        target: /opt/hermes/plugins/lab_shell/compile.sh
         read_only: true
         bind: {create_host_path: false}
       - type: bind

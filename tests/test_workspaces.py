@@ -87,7 +87,7 @@ class WorkspaceAPI(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(.02)
             self.assertFalse(job.done())
             release.set()
-            self.assertEqual(delivery.opened((await job)["reply"]),("退出码 0\ndone",["a.png"],[]))
+            self.assertEqual(delivery.opened((await job)["reply"]),("退出码 0\ndone",["a.png"],0))
 
     def test_the_helper_works_where_the_attachments_are(self):
         text="拟合这个\n\n<attachments note=\"x\">\n[1] 文件 T1.xlsx（5 KB） → /workspace/inbox/T1.xlsx\n</attachments>"

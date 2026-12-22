@@ -12,10 +12,11 @@ import secrets
 import shlex
 import time
 import unicodedata
+import urllib.error
 import urllib.request
 import zipfile
 
-from . import attachments, audience, delivery, feishu_actions as office, run, caller, clip
+from . import attachments, audience, cards, delivery, feishu_actions as office, run, caller, clip
 
 SHELL={"type":"function","function":{"name":"lab_shell","description":
     "Execute a complete Bash program in the work directory of the conversation. Return status and output.",
@@ -43,6 +44,16 @@ If the task is underspecified, identify missing inputs; do not claim experimenta
 WAITING={"waiting_for_user":True,"instruction":"命令尚未执行。网关已把完整命令和确认方法发给本人。请结束本轮，只说明正在等待本人确认，不要代为确认，也不要换一种写法再试。本人确认后会有新消息，届时再调用一次。"}
 
 def post(path,data,timeout,token=None):
+    """A question to provider.py. What it never got, for want of the computer behind it, is sent when that is back."""
+    from . import live
+    until=time.monotonic()+(0 if path=="live" else timeout)
+    while True:
+        try:return send(path,data,timeout,token)
+        except urllib.error.URLError as e:
+            if not isinstance(e.reason,ConnectionRefusedError) or time.monotonic()>=until:raise
+            live.await_models(limit=max(1,until-time.monotonic()))
+
+def send(path,data,timeout,token=None):
     headers={"Content-Type":"application/json"}
     if token:headers["X-LabTwin-Turn"]=token
     req=urllib.request.Request("http://127.0.0.1:18761/v1/"+path,
@@ -84,7 +95,7 @@ def consent(ctx,actor,private,command):
               "回复「取消 "+code+"」放弃。"+("" if private else "群里需 @ 机器人，")+"十分钟内有效。")
         # A plain-text card shows the command literally. A text message would interpret tags and links in it.
         office.api("POST","im/v1/messages/"+office.ident(ctx["message_id"],"om_")+"/reply",
-            body={"msg_type":"interactive","content":encode(delivery.card(text,plain=True)),"uuid":secrets.token_hex(16)})
+            body={"msg_type":"interactive","content":encode(cards.card(cards.bare(text))),"uuid":secrets.token_hex(16)})
         return WAITING
     except Exception as e:
         office.PENDING.pop(code,None)
@@ -104,7 +115,7 @@ def local_task(args,target,field):
             raise ValueError()
         if target=="windows" and (answer:=consent(ctx,actor,private,args[field])):return encode(answer)
         result=post("job",{"target":target,"actor":actor,"private":private,
-            "scope":office.workspace_id(ctx),"timeout":180,"command":args[field]},235)
+            "scope":office.workspace_id(ctx),"timeout":180,"command":args[field]},1380)
         files=result.pop("files",None) or {}
         folder="windows-"+secrets.token_hex(4)
         for name,data in files.items():office.work_file(folder+"/"+name,base64.b64decode(data,validate=True),ctx=ctx)
@@ -134,7 +145,7 @@ def delegate(args,job=None,**kwargs):
                 heard=len(job.words)
             response=post("chat/completions",{"model":"labrelay-local","messages":messages,
                 "tools":[SHELL],"tool_choice":"auto","stream":False,"labtwin_research":True,"labtwin_coder":agent,
-                "labtwin_deadline":deadline},min(875, max(1, deadline-time.monotonic()+5)),parent.token)
+                "labtwin_deadline":deadline},max(1,deadline-time.monotonic()+5),parent.token)
             if parent.cancelled:break
             if response.get("labtwin_error"):return result(error=response["labtwin_error"])
             msg=response["choices"][0]["message"]
@@ -208,7 +219,8 @@ def report(args,**kwargs):
         folder="report-"+secrets.token_hex(4)
         pdf,source=f"{folder}/{title}.pdf",f"{folder}/{title}-source.zip"
         office.work_file(folder+"/main.tex",src.encode(),ctx=ctx)
-        data=json.loads(run({"command":f"set -o pipefail; TEXINPUTS=.:/workspace: sh /opt/labrelay/tex/compile.sh <{folder}/main.tex | base64 -d >"+shlex.quote(pdf),
+        script=Path(__file__).with_name("compile.sh").read_text("utf8")
+        data=json.loads(run({"command":f'set -o pipefail; TEXINPUTS=.:/workspace: sh -c {shlex.quote(script)} <{folder}/main.tex | base64 -d >'+shlex.quote(pdf),
             "timeout":150},ctx=ctx))
         if data.get("status")!=0:
             return encode({"error":"排版未通过。"+str(data.get("error") or data.get("output") or "")[-600:],"source":folder+"/main.tex"})

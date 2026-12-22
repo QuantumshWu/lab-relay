@@ -2,10 +2,12 @@
 
 The sole upstream transport is the Windows owner's 'docker exec -i' pipe.
 Frames carry a request ID and a model turn, report or container task.
+A conversation stays in one session of Codex or Claude Code. Each step only brings what that session has not read.
 The client cannot supply executable names, host options or request IDs.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import sys
 import time
@@ -15,7 +17,7 @@ import queue
 import re
 import selectors
 import socket
-from collections import deque
+from collections import OrderedDict, deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 MODEL = "labrelay-local"
@@ -55,13 +57,20 @@ class Live:
     def __init__(self,helper=True):
         self.at=time.monotonic()
         self.stopped=False
+        self.place=""  # Of the conversation. Nobody else continues its session.
+        self.open=[0]  # The numbers of the messages that wait for an answer. The model has read all of them.
+        self.to=0  # The one that the last step was for.
         self.step={}  # The part that is written so far. Empty while the model thinks.
-        self.say=""
-        self.said=0  # Finished steps that said something.
+        self.say={}  # What the model said last, by message.
+        self.waits=False  # All places are taken.
         self.request=None
         self.helper=Live(False) if helper else None  # It can work while the model itself thinks.
 
-    def view(self):return {"step":self.step,"say":self.say,"said":self.said}
+    def aim(self,to):
+        """A step for a message that is not open is for the oldest one that is."""
+        return to if to in self.open else self.open[0]
+
+    def view(self):return {"step":self.step,"to":self.to,"say":self.say,"waits":self.waits}
 
 
 def flow(token,op="status"):
@@ -88,12 +97,16 @@ def flow(token,op="status"):
 STOPPED={"role":"assistant","content":"已停止接收后续操作。"},"stop"
 
 
-def routed_completion(body,token):
+def routed_completion(body,token,open=None,place=""):
     if not token:return completion(body)
     flow(token)
     coder=bool(body.get("labtwin_coder"))
-    r=ROUTES[token].helper if coder else ROUTES[token]
+    turn=ROUTES[token]
+    r=turn.helper if coder else turn
     r.step={}
+    if open:turn.open=open
+    if place:turn.place=place
+    r.place=turn.place
     deadline=body.get("labtwin_deadline") if coder else None
     if deadline is not None:
         if type(deadline) not in (int,float) or not 0<deadline-time.monotonic()<=1101:
@@ -108,12 +121,7 @@ def routed_completion(body,token):
     finally:
         ACTIVE.current=None
         ACTIVE.deadline=None
-    if r.stopped:return STOPPED
-    with ROUTE_LOCK:
-        if coder or result[1]!="stop":  # The text of an answer stays until it is delivered.
-            r.step={}
-            if result[1]!="stop" and result[0].get("content"):r.say,r.said=result[0]["content"],r.said+1
-    return result
+    return STOPPED if r.stopped else result
 
 
 def gone(sock):
@@ -129,8 +137,9 @@ def gone(sock):
 class Bridge:
     """Bound waiting callers separately from active work. Serialize writes,
     never the model calls. A late, duplicate or unknown reply has no recipient.
+    Whoever finds all places taken waits for one. config.yaml and research.py allow for both times.
     """
-    def __init__(self, width, queue_timeout=60, reply_timeout=790, compile_timeout=180):
+    def __init__(self, width, queue_timeout=900, reply_timeout=790, compile_timeout=180):
         if type(width) is not int or not 1 <= width <= 16:
             raise ValueError("invalid parallelism")
         self.width = width
@@ -174,12 +183,15 @@ class Bridge:
                 raise Busy()
             waiting.append(key)
             try:
-                admitted = self.changed.wait_for(ready, timeout=bounded(self.queue_timeout))
-                if budget is not None and time.monotonic()>=budget:raise TimeoutError("delegate expired")
+                until=time.monotonic()+bounded(self.queue_timeout)
+                while not self.changed.wait_for(ready,timeout=max(0,min(.5,until-time.monotonic()))):
+                    if budget is not None and time.monotonic()>=budget:raise TimeoutError("delegate expired")
+                    if time.monotonic()>=until:raise Busy()
+                    if active:
+                        active.waits=True
+                        if active.stopped or gone(getattr(ACTIVE,"caller",None)):raise ConnectionError("the caller has left")
                 if self.closed:
                     raise ConnectionError("owner disconnected")
-                if not admitted:
-                    raise Busy()
                 try:
                     self.outgoing.put_nowait(frame)
                 except queue.Full:
@@ -187,6 +199,7 @@ class Bridge:
                 self.pending[key] = (lane,answer)
                 if active:self.preview[key]=active
             finally:
+                if active:active.waits=False
                 waiting.remove(key)
                 self.changed.notify_all()
         try:
@@ -236,8 +249,9 @@ class Bridge:
             if active:
                 with ROUTE_LOCK:
                     if active.request==(self,key) and not active.stopped:
-                        active.step={k:frame[k] for k in ("action","say","files","lines","text") if k in frame}
-                        if frame.get("say"):active.say=str(frame["say"])
+                        active.to=active.aim(frame.get("to"))
+                        active.step={**{k:frame[k] for k in ("action","files","lines","text") if k in frame},"to":active.to}
+                        if frame.get("say"):active.say[str(active.to)]=str(frame["say"])
             return
         with self.changed:
             target = self.pending.pop(key, None)
@@ -296,8 +310,7 @@ def flatten(content):
 
 
 # Words that arrived during the task (live.py), with what Hermes puts around them.
-_ADDED=re.compile(r"\s*(?:\[Context from the interrupted assistant response\](?:(?!<added\b).)*)?(?:\[(?:OUT-OF-BAND USER MESSAGE|Additional user correction\])[^\n]*\n)?"
-                  r"<added\b[^>]*>\n(.*?)\n</added>(?:\n\[/OUT-OF-BAND USER MESSAGE\])?",re.S)
+_ADDED=re.compile(r"\s*(?:\[OUT-OF-BAND USER MESSAGE[^\n]*\n)?<added\b[^>]*>\n(.*?)\n</added>(?:\n\[/OUT-OF-BAND USER MESSAGE\])?",re.S)
 
 
 def asked(messages):
@@ -312,25 +325,31 @@ def asked(messages):
     return "\n".join(reversed(said))
 
 
+TOOLS={"lab_shell":"shell","lab_reference":"reference","lab_delegate":"delegate","lab_host":"host","lab_instrument":"instrument",
+       "lab_report":"report","lab_feishu":"feishu"}
+
+
+def row(item):
+    """A message as the model reads it. An answer always looks the same, whether or not the turn went on after it."""
+    text=flatten(item.get("content"))
+    for tool in item.get("tool_calls") or []:
+        function=tool.get("function") or {}
+        name,given=function.get("name"),function.get("arguments") or ""
+        try:given=json.loads(given)
+        except ValueError:pass
+        if name=="lab_answer" and isinstance(given,dict):
+            import delivery
+            text+="\n"+delivery.sealed(given.get("text") or "",given.get("files") or [],given.get("to") or 0)
+        elif name in TOOLS:text+="\n"+name+" "+(given if isinstance(given,str) else json.dumps(given,ensure_ascii=False))
+    return {"role":item.get("role"),"content":text.strip("\n")}
+
+
 def convert(body):
+    """The conversation, what the model may do, and whether it can answer without ending the turn."""
     # Do not forward optional SDK fields, raw headers, identities or paths.
-    messages = []
-    for item in body.get("messages", []):
-        role = item.get("role")
-        if role not in ("system","developer","user","assistant","tool"):
-            continue
-        content = flatten(item.get("content"))
-        for tool in item.get("tool_calls") or []:
-            function = tool.get("function") or {}
-            if function.get("name") in ("lab_shell", "lab_reference", "lab_feishu", "lab_delegate", "lab_host", "lab_instrument", "lab_report"):
-                content += "\n" + function["name"] + " " + function.get("arguments", "")
-        if content:
-            messages.append({"role":role,"content":content})
-    if not messages:
+    rows=[r for r in map(row,body.get("messages",[])) if r["content"] and r["role"] in ("system","developer","user","assistant","tool")]
+    if not rows:
         raise ValueError("empty prompt")
-    import attachments
-    side=getattr(globals().get("bridge"),"side",2000)
-    media=attachments.media(messages,min(side,2000) if body.get("labtwin_coder")=="claude" else side)
     tools = {f.get("name"): f for t in body.get("tools") or [] if (f := t.get("function"))}
     if body.get("tool_choice") == "none":
         tools.clear()
@@ -340,11 +359,37 @@ def convert(body):
     if coder is not None and (coder not in ("codex","claude") or body.get("labtwin_research") is not True
                               or set(tools)!={"lab_shell"}):
         raise ValueError("Invalid coding tool")
-    return {"type":"completion","messages":messages,**({"media":media} if media else {}),"learn":learn,
-            "host":"lab_host" in tools, "instrument":"lab_instrument" in tools, "coder":coder,
-            "shell":"lab_shell" in tools, "reference":"lab_reference" in tools,
-            "delegate":"lab_delegate" in tools, "report":"lab_report" in tools,
-            "feishu":tools.get("lab_feishu",{}).get("description","")[:4000]}
+    return rows,{"type":"completion","learn":learn,"coder":coder,**{flag:name in tools for name,flag in TOOLS.items()},
+                 "feishu":tools.get("lab_feishu",{}).get("description","")[:4000]},"lab_answer" in tools
+
+
+class Talk:
+    """A session of Codex or Claude Code on the PC that has read every row of one conversation so far."""
+    def __init__(self,place=""):
+        self.id=uuid.uuid4().hex
+        self.place=place  # Of a conversation with the robot. Helpers have none, several can work in the same one.
+        self.knowledge=""  # As it was told last.
+        self.shown=[0,0]  # Pictures and recordings.
+        self.extra=0  # Characters beyond the conversation itself.
+
+
+TALKS=OrderedDict()  # The fingerprint of all that a session has read and said, and the session.
+EXTRA=30_000  # It counts for the length of the conversation, and Hermes sums up a long one.
+
+
+def prints(rows,seed):
+    """A fingerprint of the conversation after every row. Blanks do not count, Hermes may store them differently."""
+    mark=hashlib.sha256(seed.encode());out=[]
+    for r in rows:
+        mark.update(json.dumps([r["role"]," ".join(r["content"].split())]).encode())
+        out.append(mark.hexdigest())
+    return out
+
+
+def keep(talk,rows,seed):
+    with ROUTE_LOCK:
+        TALKS[prints(rows,seed)[-1]]=talk
+        while len(TALKS)>64:TALKS.popitem(last=False)
 
 
 class CodingError(Exception):
@@ -371,65 +416,123 @@ PASSING={"network","invalid"}
 REFUSED={"request","length","policy","invalid","other"}
 
 
-def ask(request):
-    reply=exchange(request)
-    if reply.get("action")=="error" and reply.get("code") in PASSING:reply=exchange(request)
-    if reply.get("action")=="error" and request.get("media") and reply.get("code") in REFUSED:
+def afresh(place):
+    """A new session. If the conversation had one already, the new one takes its name, and the PC ends the old program."""
+    talk=Talk(place)
+    with ROUTE_LOCK:
+        for key in [k for k,v in TALKS.items() if place and v.place==place]:talk.id=TALKS.pop(key).id
+    return talk
+
+
+def ask(rows,flags,knowledge="",live=None):
+    """One step of the model. It goes on in the session that has read the conversation so far and gets what is new.
+    Whenever there is no such session, a new one gets all of it. So a lost session costs time, never content."""
+    import attachments
+    side=getattr(globals().get("bridge"),"side",2000)
+    if flags["coder"]=="claude":side=min(side,2000)
+    talk=None;at=0;stays=live is not None
+    place=live.place if stays and not flags["coder"] else ""
+    if stays:
+        marks=prints(rows,live.place+str(flags["coder"]))
+        with ROUTE_LOCK:
+            at=next((n for n in range(len(rows)-1,0,-1) if marks[n-1] in TALKS),0)
+            if at and TALKS[marks[at-1]].extra<=EXTRA:talk=TALKS.pop(marks[at-1])
+        if not talk and flags["coder"]:live.say.clear()  # Another helper.
+    def step(talk,new,goes_on=False,shows=True):
+        new=[dict(r) for r in new]
+        if knowledge and knowledge!=talk.knowledge:
+            new.insert(next((i for i,r in enumerate(new) if r["role"] not in ("system","developer")),0),{"role":"tool","content":knowledge})
+            talk.knowledge=knowledge;talk.extra+=len(knowledge)
+        # A session that reads everything again gets the pictures of the present question. It can open earlier ones.
+        since=0 if goes_on else max((i for i,r in enumerate(new) if r["role"]=="user"),default=0)
+        media=attachments.media(new,side,talk.shown,since)
+        reply=exchange({**flags,"messages":new,**({"media":media} if media and shows else {}),
+                        **({"session":talk.id} if stays else {}),**({"continues":True} if goes_on else {})})
+        return reply,reply.get("code") if reply.get("action")=="error" else None,bool(media)
+    if talk:
+        reply,code,_=step(talk,rows[at:],True)
+        if code!="gone":return reply,talk
+    talk=afresh(place);reply,code,media=step(talk,rows)
+    if code in PASSING:talk=afresh(place);reply,code,media=step(talk,rows)
+    if code in REFUSED and media:
         note={"role":"developer","content":"The attached pictures or recordings could not be delivered. Say so plainly and answer what is possible without them."}
-        reply=exchange({**{k:v for k,v in request.items() if k!="media"},"messages":[*request["messages"],note]})
-    return reply
+        talk=afresh(place);reply,code,_=step(talk,[*rows,note],shows=False)
+    return reply,talk
 
 
 def completion(body):
-    request = convert(body)
-    latest = request["messages"][-1]
-    if request["reference"] and not request["learn"] and not request["coder"]:
+    rows,flags,answers=convert(body)
+    live=getattr(ACTIVE,"current",None)
+    knowledge=""
+    if flags["reference"] and not flags["learn"] and not flags["coder"]:
         try:
             import attachments,learning
-            question=attachments.words(asked(request["messages"]))
-            knowledge=learning.context(question)
-            if knowledge:request["messages"].insert(0,{"role":"tool","content":knowledge})
+            knowledge=learning.context(attachments.words(asked(rows)))
         except Exception:
             # An unavailable notebook must not interrupt normal messages.
             pass
-    if latest["role"]=="user" and latest["content"].startswith(("!run ","!run\n","!run\r\n")):
+    if rows[-1]["role"]=="user" and rows[-1]["content"].startswith(("!run ","!run\n","!run\r\n")):
         # A timed-out plugin must never be replayed as an LLM-generated tool call.
         return {"role":"assistant","content":"未能确认本次执行结果。请核对工作文件，避免重复执行。"}, "stop"
     try:
-        reply = ask(request)
+        reply,talk=ask(rows,flags,knowledge,live)
     except TimeoutError:
-        if request["coder"]:raise CodingError("编程助手等待超时，请先检查已有结果。")
+        if flags["coder"]:raise CodingError("编程助手等待超时，请先检查已有结果。")
         return failed("本轮模型等待超时。请让我根据已有结果继续，避免重复执行任务。")
     if reply.get("action")=="error":
         said=reason(reply.get("message"))
-        if request["coder"]:raise CodingError((said or "编程助手当前不可用，请核对登录与额度。")+"不要重复有副作用的任务。")
+        if flags["coder"]:raise CodingError((said or "编程助手当前不可用，请核对登录与额度。")+"不要重复有副作用的任务。")
         if reply.get("code")=="slow":return failed("本轮模型生成超时。请让我从已有结果继续，未自动重做计算。")
         # An auxiliary call, such as the compression of a long history, has neither
         # tools nor a turn. The sentence would be stored as its result.
-        if not request["shell"] and not getattr(ACTIVE,"current",None):raise ValueError("no model output")
+        if not flags["shell"] and not live:raise ValueError("no model output")
         return failed(said or "本机助手暂时无法回答。")
-    if not isinstance(reply.get("value"),str) or not reply["value"].strip():
+    ACTIVE.usage=reply.get("usage")
+    message,finish=spoken(reply,flags,answers,live)
+    if live:keep(talk,[*rows,row(message)],live.place+str(flags["coder"]))
+    return message,finish
+
+
+def spoken(reply,flags,answers,live):
+    """The step of the model as Hermes stores it."""
+    value,action=reply.get("value"),reply.get("action")
+    if not isinstance(value,str) or not value.strip():
         raise ValueError("no model output")
-    action = reply.get("action")
-    # What the model says beside a step stays in the history. The gateway shows it.
+    # What the model says beside a step stays in the history. The gateway shows it below the message it is for.
     say=str(reply.get("say") or "").strip() or None
-    if action in ("codex","claude") and request["delegate"]:
-        arguments=json.dumps({"agent":action,"task":reply["value"]},ensure_ascii=False)
+    to=live.aim(reply.get("to")) if live else 0
+    if live:
+        with ROUTE_LOCK:
+            live.to=to
+            if action!="answer":  # The text of an answer stays until it is delivered.
+                live.step={}
+                if say:live.say[str(to)]=say
+    def call(name,**arguments):
         return {"role":"assistant","content":say,"tool_calls":[{"type":"function","id":"call_"+uuid.uuid4().hex,
-                "function":{"name":"lab_delegate","arguments":arguments}}]}, "tool_calls"
+                "function":{"name":name,"arguments":json.dumps(arguments,ensure_ascii=False)}}]},"tool_calls"
+    if action in ("codex","claude") and flags["delegate"]:return call("lab_delegate",agent=action,task=value)
     fields = {"host":"command", "instrument":"request", "report":"source", "feishu":"request", "reference":"id", "shell":"command"}
-    if action in fields and request[action]:
-        arguments = json.dumps({fields[action]:reply["value"]}, ensure_ascii=False)
-        call = {"type":"function","id":"call_"+uuid.uuid4().hex,
-                "function":{"name":"lab_"+action,"arguments":arguments}}
-        return {"role":"assistant","content":say,"tool_calls":[call]}, "tool_calls"
-    if reply.get("action") != "answer":
+    if action in fields and flags[action]:return call("lab_"+action,**{fields[action]:value})
+    if action!="answer":
         raise ValueError("invalid model turn")
-    text=reply["value"]
-    if getattr(ACTIVE,"current",None):
+    if live:
         import delivery
-        text=delivery.sealed(text,reply.get("files") or [],reply.get("covers") or [])
-    return {"role":"assistant","content":text}, "stop"
+        files=reply.get("files") or []
+        if len(live.open)>1 and answers:
+            say=None
+            return call("lab_answer",to=to,text=value,files=files)
+        value=delivery.sealed(value,files,to)
+    return {"role":"assistant","content":value}, "stop"
+
+
+def counted(size):
+    """The size of the model step in the form of the OpenAI interface. Hermes decides with it when a long conversation needs a
+    summary. The input is all that the session has read, not only the new rows. What the client did not say is left out."""
+    if not size:return {}
+    parts={name:size[key] for name,key in (("cached_tokens","cached"),("cache_write_tokens","written")) if key in size}
+    return {"usage":{"prompt_tokens":size["input"],
+                     **({"completion_tokens":size["output"],"total_tokens":size["input"]+size["output"]} if "output" in size else {}),
+                     **({"prompt_tokens_details":parts} if parts else {})}}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -489,19 +592,22 @@ class Handler(BaseHTTPRequestHandler):
                     return self.result({"ok":True,"pdf":pdf})
                 return self.result({"ok":False,"error":str(report.get("error","报告编译未完成。"))[:4096]})
             ACTIVE.caller=self.connection
-            msg, finish=routed_completion(body,self.headers.get("X-LabTwin-Turn"))
+            ACTIVE.usage=None
+            waiting=[int(n) for n in (self.headers.get("X-LabTwin-Open") or "").split(",") if n.isdigit()]
+            msg, finish=routed_completion(body,self.headers.get("X-LabTwin-Turn"),waiting,self.headers.get("X-LabTwin-Place") or "")
+            usage=counted(ACTIVE.usage)
             stream=bool(body.get("stream"))
             fields={"id":"chatcmpl-"+uuid.uuid4().hex, "created":int(time.time()), "model":MODEL,
                     "object":"chat.completion.chunk" if stream else "chat.completion"}
             if stream:
                 if finish=="tool_calls":
                     msg["tool_calls"][0]["index"]=0
-                def part(delta,reason=None):
-                    packet={**fields,"choices":[{"index":0,"delta":delta,"finish_reason":reason}]}
+                def part(delta,reason=None,**more):
+                    packet={**fields,"choices":[{"index":0,"delta":delta,"finish_reason":reason}],**more}
                     return "data: "+json.dumps(packet,ensure_ascii=False)+"\n\n"
-                data=part(msg)+part({},finish)+"data: [DONE]\n\n"
+                data=part(msg)+part({},finish,**usage)+"data: [DONE]\n\n"
                 return self.result(data.encode(),mime="text/event-stream")
-            self.result({**fields,"choices":[{"index":0,"message":msg,"finish_reason":finish}]})
+            self.result({**fields,"choices":[{"index":0,"message":msg,"finish_reason":finish}],**usage})
         except CodingError as exc:
             return self.result({"labtwin_error":str(exc)})
         except Exception as exc:

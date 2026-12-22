@@ -1,9 +1,12 @@
-"""Messages, long work and the card of a running Feishu turn. The same rules hold for every message and every tool.
+"""Messages, long work and the cards of a running Feishu turn. The same rules hold for every message and every tool.
 
-1. What a person writes while an answer is under way is added to it under a number. The model decides what it means.
-2. Every message gets an answer. One that an answer does not name as covered is asked again on its own.
-3. Nothing that runs blocks the conversation. A tool returns as soon as somebody writes, and its work goes on.
-4. The card shows what the model says about its step and what the program knows for certain, nothing else.
+1. Every message has its own card and its own answer. Nothing is moved, emptied or replaced.
+2. What a person writes while a turn is under way is added to it under a number. The model decides what it means, and the
+   turn goes on until everything it has read is answered. What comes too late for that is asked again on its own.
+3. Nothing interrupts the step under way, and nothing that runs blocks the conversation. A tool returns as soon as there
+   is something new, and its work goes on.
+4. A card shows what the model says about its step and what the program knows for certain, nothing else.
+5. Without the computer that runs the models a turn waits. It goes on when that computer is back.
 
 The model endpoint is on the same container's loopback interface. A random per-turn key links its state to the turn.
 """
@@ -18,6 +21,7 @@ import re
 import secrets
 import threading
 import time
+import urllib.request
 from . import attachments,delivery,feishu_actions as office,feishu_link,research
 
 log=logging.getLogger(__name__)
@@ -28,6 +32,7 @@ WRITING={"answer":"正在写回答","shell":"正在写脚本","host":"正在写 
          "feishu":"正在准备飞书操作","reference":"正在查阅资料","codex":"正在给 Codex 写任务说明","claude":"正在给 Claude Code 写任务说明"}
 RUNNING={"lab_shell":"正在运行命令","lab_host":"正在等这台电脑的结果","lab_instrument":"正在等仪器程序的结果",
          "lab_report":"正在排版 PDF","lab_delegate":"编程助手正在计算"}
+OUTSIDE={"lab_host","lab_instrument"}  # They act beyond the workspace. New words are read before they start.
 BACKGROUND=set()
 
 
@@ -41,6 +46,29 @@ def spawn(coro):
     return task
 
 
+def connected():
+    """provider.py listens on the loopback of this container as long as the computer with the models is connected."""
+    try:
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open("http://127.0.0.1:18761/v1/models",timeout=5) as r:return r.status==200
+    except OSError:return False
+
+
+def await_models(turn=None,agent=None,limit=86400):
+    """Before every request to a model. Nothing has been asked yet, so nothing can happen twice."""
+    until=time.monotonic()+limit;told=False
+    while not connected() and time.monotonic()<until:
+        if turn and (turn.cancelled or turn.finishing):return
+        if turn:
+            turn.alive=time.monotonic()
+            for m in turn.open():m.stage="运行 LabTwin 的电脑没有连上。在那台电脑上打开 LabTwin，会自动接着做"
+        # Hermes would otherwise end a turn in which nothing happens.
+        if hasattr(agent,"_touch_activity"):agent._touch_activity("waiting for the computer with the models")
+        told=True
+        time.sleep(1)
+    if told and turn:
+        for m in turn.open():m.stage=""
+
+
 def install_model_headers():
     # The pinned Hermes conversation loop builds a fresh request on every
     # model turn. Attach routing only on the loopback model request.
@@ -52,13 +80,16 @@ def install_model_headers():
         turn=None
         if str(agent.base_url or "").rstrip("/")=="http://127.0.0.1:18761/v1":
             try:
-                turn=delivery.find(office.identity())
-                if turn:hand_over(turn,agent,kwargs)
-            except office.Problem:pass
+                ctx=office.identity()
+                turn=delivery.find(ctx)
+                await_models(turn,agent)
+                if turn:hand_over(turn,kwargs)
+            except office.Problem:await_models(None,agent,600)
             except Exception:log.warning("Words said during a running task wait for the next step")
         built=original(agent,**kwargs)
         if turn and not turn.finishing and isinstance(built.api_kwargs,dict):
-            built.api_kwargs["extra_headers"]={**(built.api_kwargs.get("extra_headers") or {}),"X-LabTwin-Turn":turn.token}
+            built.api_kwargs["extra_headers"]={**(built.api_kwargs.get("extra_headers") or {}),"X-LabTwin-Turn":turn.token,
+                "X-LabTwin-Place":office.workspace_id(ctx),"X-LabTwin-Open":",".join(str(m.n) for m in turn.open() if m.seen)}
         return built
     build._labtwin_stream=True
     loop.build_api_request=build
@@ -71,53 +102,58 @@ def fresh(turn):
     return [m for m in turn.added if not m.seen]
 
 
+AGAIN=("机器人刚才中断过，这条消息还没有回答。上面如果有为它做的步骤和文件，都还在，接着做完，不要重复已经做过的、有外部作用的操作。"
+       "上面为它写的内容对方都没有收到，请给出完整的回答。")
+
+
 def rows(messages):
     """As the model reads them. provider.py knows these rows by their tag."""
-    return "\n".join(f'<added n="{m.n}">\n'+m.text.replace("</added","＜/added")+"\n</added>" for m in messages)
+    return "\n".join(f'<added n="{m.n}">\n'+(f"（{AGAIN}）\n" if m.again else "")+m.text.replace("</added","＜/added")+"\n</added>" for m in messages)
 
 
 def take(turn):
-    """The words the model reads next. What it says after that is its reply to them."""
-    if not fresh(turn):return []
-    try:state=control(turn)
-    except Exception:state={}
+    """What is new, as a row of the conversation in the words of Hermes."""
     with delivery.GUARD:
         new=[] if turn.finishing else fresh(turn)
         for m in new:m.seen=True
-        if new:turn.reacts,turn.said,turn.told=True,state.get("said",0),preview(state.get("say"))
-    return new
-
-
-def hand_over(turn,agent,request):
-    """Runs before every question to the model. New words become a row of the conversation, so that Hermes keeps them."""
-    with delivery.GUARD:
-        if turn.finishing:return
-        delivery.start(turn)
-        turn.stage="正在思考"
-        agent._labtwin_turn=turn.token  # One agent serves every turn of a conversation.
-        turn.agent=agent
-        turn.files.clear()  # A new step can change every file.
-    new=take(turn)
-    if not new:return
+    if not new:return None
     try:
         from agent.prompt_builder import steer_user_row
-        row=steer_user_row(rows(new))
-        request["messages"].append(row)
-        request["api_messages"].append({"role":"user","content":row["content"]})
+        return steer_user_row(rows(new))
     except Exception:
         for m in new:m.seen=False
         raise
 
 
-def think_again(turn):
-    """The model has not written anything yet: it thinks again with the new words. Once it writes, that step is finished
-    first and the words are read right after it."""
-    agent=turn.agent
-    asking=getattr(agent,"_model_request_active",None)
-    if getattr(agent,"_labtwin_turn","")!=turn.token or asking is None or not asking.is_set() or control(turn).get("step"):return
-    new=take(turn)
-    if new and not agent.redirect(rows(new)):
-        for m in new:m.seen=False
+def opening(**kwargs):
+    """Hermes puts the question together. What was added since it came in belongs to it, and is stored with it."""
+    try:
+        turn=delivery.find(office.identity())
+        if turn:
+            delivery.start(turn)
+            row=take(turn)
+            said=[*([AGAIN] if turn.first.again else []),*([row["content"]] if row else [])]
+            if said:return {"context":"\n\n".join(said)}
+    except office.Problem:pass
+    except Exception:log.warning("Words said before the first step wait for the next one")
+    return None
+
+
+def hand_over(turn,request):
+    """Runs before every step of the model. Hermes only ever appends to a conversation, and never two rows of a person in
+    a row. So new words follow the result of the last step. Before the first one there is none, and they wait for it."""
+    with delivery.GUARD:
+        if turn.finishing:return
+        delivery.start(turn)
+        turn.alive=time.monotonic()
+        for m in turn.open():
+            m.stage=""
+            m.files.clear()  # A new step can change every file.
+    if request["messages"][-1].get("role")=="user":return
+    row=take(turn)
+    if row:
+        request["messages"].append(row)
+        request["api_messages"].append({"role":"user","content":row["content"]})
 
 
 def mine(adapter,event):
@@ -135,7 +171,13 @@ def mine(adapter,event):
     session=adapter._event_session_key(event)
     with delivery.GUARD:
         return sorted((t for t in delivery.TURNS.values() if t.actor==uid and t.chat==chat and
-            t.adapter is adapter and t.session==session and not t.finishing and not t.result),key=lambda t:t.order)
+            t.adapter is adapter and t.session==session and not t.finishing),key=lambda t:t.order)
+
+
+def command(text):
+    """A line for the program, not for the model."""
+    text=str(text or "").strip()
+    return text.startswith(("/","!","！")) or bool(re.fullmatch(r"(?:确认|取消)\s+[0-9a-f]{8}",text))
 
 
 def stops(text):
@@ -144,36 +186,46 @@ def stops(text):
 
 
 async def follow(adapter,event):
-    """A message whose author waits for an answer belongs to that answer. True: it is taken care of here."""
+    """A message whose author waits for an answer belongs to that turn. True: it is taken care of here."""
     text=(getattr(event,"text","") or "").strip()
-    if not text or text.startswith(("/","!","！")) or re.fullmatch(r"(?:确认|取消)\s+[0-9a-f]{8}",text):return False
+    if not text or command(text):return False
     turns=mine(adapter,event)
     if not turns:return False
-    if any(m.event.message_id==event.message_id for t in turns for m in t.added):return True
-    if stops(text):
-        for t in turns:
-            t.cancelled=True
-            try:await asyncio.to_thread(control,t,"stop")
-            except Exception:log.warning("A running model request could not be told to stop")
-            t.at,t.buried=event.message_id,True
-        return True
+    if any(m.mid==event.message_id for t in turns for m in t.all()):return True
+    stop=stops(text)
     turn=next((t for t in turns if t.began),turns[0])
     with delivery.GUARD:
-        if turn.finishing or turn.cancelled or turn.result:return False
-        turn.added.append(delivery.Added(next(NUMBER),event,text))
-        turn.at,turn.buried=event.message_id,True  # The card goes on below these words.
-    log.info("Feishu running turn: a message was added after %ds",time.monotonic()-turn.started)
-    spawn(asyncio.to_thread(think_again,turn))
+        if turn.finishing or turn.cancelled and not stop:return False
+        m=delivery.known(event,next(NUMBER))
+        turn.added.append(m)
+        if stop:
+            m.seen=True  # It needs no model.
+            for t in turns:t.cancelled=True
+    spawn(delivery.status(adapter,m,*view(turn,m,{})))
+    for t in turns if stop else ():
+        try:await asyncio.to_thread(control,t,"stop")
+        except Exception:log.warning("A running model request could not be told to stop")
+    log.info("Feishu running turn: a message was added after %ds",time.monotonic()-turn.first.started)
     return True
+
+
+async def go_in(adapter,event):
+    """One place decides, whatever Hermes takes for busy: what is said while an answer is under way belongs to that
+    answer, or gets one of its own."""
+    try:
+        if await follow(adapter,event):return
+    except Exception:log.exception("A Feishu message goes its normal way")
+    await adapter._handle_message_with_guards(event)
 
 
 # --- What runs for longer than a question to the model --------------------------------------------------------------------
 
 class Job:
     """A command, a helper, a report or a local operation. Its result reaches the model, or else the chat."""
-    def __init__(self,ctx,kind,work,turn=None,slots=None):
+    def __init__(self,ctx,kind,work,turn=None,slots=None,m=None):
         self.id=secrets.token_hex(6)
         self.ctx,self.kind,self.work,self.turn,self.slots=dict(ctx),kind,work,turn,slots
+        self.m=m  # The message it is for.
         self.target=delivery.background_target(ctx)
         self.state,self.created="待运行",int(time.time())
         self.words=[]  # For a helper at work.
@@ -233,18 +285,38 @@ class Job:
                 "output":research.clip(office.redact(said),6000).replace("MEDIA:","MEDIA："),"delivered":self.delivered}
 
 
+def own(turn):
+    with office.LOCK:return [j for j in office.JOBS.values() if j.turn is turn]
+
+
+def ended(turn,job=None):
+    """What else has finished in this turn. The model gets it together with the next result, whatever that is."""
+    done=[j for j in own(turn) if j is not job and j.done.is_set() and not j.taken]
+    for j in done:j.taken=True
+    return {"finished":[{"task":j.id,"for":j.m.n if j.m else 0,**j.result} for j in done]} if done else {}
+
+
 def wait(job,turn):
-    """The result, or the news that somebody wrote, whichever comes first."""
-    if fresh(turn) and job.state=="待运行":
+    """The result, or whatever comes first that the model should know."""
+    if job.state=="待运行" and job.kind in OUTSIDE and fresh(turn):
         return {"held":job.id,"note":"还没有开始。发言人刚写了新的话，先看。如果这一步不受影响，用 wait 开始并等结果，要改就另写一步。"}
     job.start()
     until=time.monotonic()+600
     while not job.done.wait(.25):
         if turn.cancelled:return {"error":"任务已停止。"}
-        if fresh(turn):return {"running":job.id,"note":"还在运行，不要重复启动。发言人刚写了新的话，先看，之后可用 wait 继续等结果。"}
-        if time.monotonic()>until:return {"running":job.id,"note":"还在运行，不要重复启动。可用 wait 继续等结果。"}
+        new,more=fresh(turn),ended(turn,job)
+        if new or more or time.monotonic()>until:
+            return {"running":job.id,**more,"note":"还在运行，不要重复启动。"+("发言人刚写了新的话，先看。" if new else "")+
+                    "用 wait 继续等结果，不再需要就用 drop。"}
     job.taken=True
-    return job.result
+    return {**job.result,**ended(turn,job)}
+
+
+def focus(turn):
+    """The message that the step just written is for."""
+    try:turn.to=control(turn).get("to") or 0
+    except Exception:pass
+    return turn.at(turn.to)
 
 
 def patient(kind,handler):
@@ -255,39 +327,53 @@ def patient(kind,handler):
             turn=delivery.find(ctx)
             if not turn:return handler(args,**kwargs)
             if turn.cancelled:return office.encode({"error":"任务已停止。"})
-            delivery.stage(ctx,RUNNING[kind])
-            return office.encode(wait(Job(ctx,kind,lambda job:handler(args,job=job,**kwargs),turn),turn))
+            m=focus(turn)
+            return office.encode(wait(Job(ctx,kind,lambda job:handler(args,job=job,**kwargs),turn,m=m),turn))
         except office.Problem as e:return office.encode({"error":str(e)})
-        finally:
-            if "turn" in locals() and turn:delivery.stage(ctx,"正在思考")
     return functools.wraps(handler)(call)
 
 
 def ask_job(op,ctx,task,text=""):
     turn=delivery.find(ctx)
     job=office.job_of(ctx,task)
+    if op=="drop":
+        job.taken=True
+        return {"dropped":job.id}
     if op=="tell":
         if job.kind!="lab_delegate" or job.done.is_set():raise office.Problem("只有还在运行的编程助手能收到补充。")
         if not isinstance(text,str) or not 0<len(text.strip())<=20000:raise office.Problem("请写明要补充的内容。")
         job.words.append(text)
         return {"told":job.id,"note":"它会在下一步看到。用 wait 继续等结果。"}
     if not turn:return job.view()
-    delivery.stage(ctx,RUNNING.get(job.kind,"正在等后台任务"))
-    job.turn=turn
+    job.turn,job.m=turn,focus(turn)
     return wait(job,turn)
 
 
-def close(turn):
-    """The answer is out. What still runs, or has ended without being read, reports to the chat."""
+def answer(args,**kwargs):
+    """provider.py turns an answer into this call while other messages are still open. The last answer ends the turn."""
+    try:
+        turn=delivery.find(office.identity())
+        if not turn or turn.finishing or turn.cancelled:return office.encode({"error":"任务已停止。"})
+        m=turn.at(args.get("to"))
+        delivery.answer(turn,m,str(args.get("text") or ""),args.get("files") or [])
+        running=[{"task":j.id,"for":j.m.n if j.m else 0} for j in own(turn) if not j.done.is_set()]
+        return office.encode({"answered":m.n,"open":[{"n":x.n,"text":attachments.words(x.text)[:500]} for x in turn.open() if x.seen],
+                              **({"running":running} if running else {}),**ended(turn)})
+    except office.Problem as e:return office.encode({"error":str(e)})
+
+
+def close(turn,down=False):
+    """The answer is out. What still runs, or has ended without being read, reports to the chat. If the robot goes down,
+    the question is asked again, and its answer will say it."""
     with office.LOCK:
-        left=[j for j in office.JOBS.values() if j.turn is turn]
+        left=own(turn)
         for j in left:
             j.turn=None
-            if turn.cancelled or j.state=="待运行":j.taken=True
+            if turn.cancelled or down or j.state=="待运行":j.taken=True
         ready=[j for j in left if j.done.is_set() and not j.taken]
     for j in ready:threading.Thread(target=j.report,daemon=True).start()
     # Hermes can let go of an answer while its agent still works. After a stop that agent gets nothing more.
-    control(turn,"stop" if turn.cancelled else "close")
+    control(turn,"stop" if turn.cancelled or down else "close")
 
 
 # --- The card ------------------------------------------------------------------------------------------------------------
@@ -298,25 +384,34 @@ def control(turn,op="status"):
 
 def preview(text):
     if not isinstance(text,str) or PRIVATE.search(text):return ""
-    # A draft is a plain string. Do not parse images or mention anybody.
-    return text.replace("<at ","＜at ").replace("@_all","＠_all")[:4500]
+    return text.replace("@_all","＠_all")
 
 
-def view(turn,state):
-    if turn.cancelled:return "正在停止…"
-    if not turn.began and turn.waits:return "已收到，前一条回答发完就开始。"
-    if turn.stage==RUNNING["lab_delegate"]:state={**state,**(state.get("helper") or {})}
+def view(turn,m,state):
+    """The card of one message while its answer is not there yet, and a plain line in case Feishu refuses that."""
+    if turn.cancelled:return ("正在停止…",)
+    if not turn.began and turn.waits:return ("已收到，前一条回答发完就开始。",)
+    if not m.seen:return ("已收到，手上这一步做完就看。",)
+    here=turn.at(state.get("to",turn.to)) is m  # The step under way is for this message, or else the last one was.
     step=state.get("step") or {}
+    if step.get("to")!=m.n:step={}  # For example the answer to another message that has just gone out.
     text=preview(step.get("text"))
-    if text:return text+"\n\n…"
-    doing=turn.stage or "正在思考"
+    if text:
+        from . import cards
+        return cards.draft(text)+"\n\n…","正在写回答"
+    said=(state.get("say") or {}).get(str(m.n))
+    job=next((j for j in reversed(own(turn)) if j.m is m and j.state=="运行中"),None)
+    if job and job.kind=="lab_delegate":said=((state.get("helper") or {}).get("say") or {}).get("0") or said
+    said=preview(said)
+    doing=m.stage or (RUNNING.get(job.kind,"正在等后台任务") if job else "")
+    if here and state.get("waits"):doing="前面还有别的任务，正在排队"
     if step.get("action") in WRITING:
         lines=int(step.get("lines") or 0)//5*5
         doing=WRITING[step["action"]]+(f"，已写 {lines} 行" if lines else "")
-    m,s=divmod(int(time.monotonic()-turn.started)//10*10,60)
-    doing+=" · 已用 "+(f"{m} 分 " if m else "")+f"{s} 秒" if m or s else "…"
-    said="已收到新消息，手上这一步做完就看。" if fresh(turn) else preview(state.get("say"))
-    return "\n\n".join(x for x in (said if said!=turn.told else "",doing) if x)
+    if not doing and not here:return (said+"\n\n" if said else "")+"正在处理你的另一条消息，随后就是这条。","正在处理你的另一条消息，随后就是这条。"
+    mins,s=divmod(int(time.monotonic()-m.started)//10*10,60)
+    doing=(doing or "正在思考")+(" · 已用 "+(f"{mins} 分 " if mins else "")+f"{s} 秒" if mins or s else "…")
+    return (said+"\n\n" if said else "")+doing,doing
 
 
 def model_stage(text):
@@ -325,7 +420,12 @@ def model_stage(text):
 
 
 def aux_start(aux_task="",**kwargs):
-    if aux_task=="compression":model_stage("正在整理较长的对话")
+    """Hermes also makes this summary ahead of time, in a thread of its own. Nobody waits for that one."""
+    ahead=threading.current_thread().name=="compaction-prepare"
+    try:turn=None if ahead else delivery.find(office.identity())
+    except office.Problem:turn=None
+    await_models(turn,limit=600)
+    if aux_task=="compression" and not ahead:model_stage("正在整理较长的对话")
 
 
 def install(cls):

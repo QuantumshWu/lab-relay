@@ -4,7 +4,7 @@
  * DESIGN.md maps the tokens to their v2 source. */
 @import url("tokens.css");
 
-:root { color-scheme: light; }
+:root { color-scheme: light; --reach-start: var(--reach); --reach-end: var(--reach); }
 * { box-sizing: border-box; }
 /* fluent_widget_stylesheet: TEXT ink and the body font everywhere, BG on the window. */
 body {
@@ -105,6 +105,13 @@ button.destructive:active { background: var(--red-pressed); border-color: var(--
 button.quiet { background: transparent; border-color: transparent; color: var(--muted-ink); }
 button.quiet:hover { background: var(--accent-tint); border-color: var(--accent-tint); color: var(--text); }
 button.quiet:active { background: var(--selected); border-color: var(--selected); color: var(--text); }
+/* A quiet command at rest is its words: they stand on the edge of the row they are in, as any words do. The face under
+ * the pointer reaches a button's padding outside them (where a bar stands beside them, no further than the bar). */
+button.quiet:not(.glyph, .square, .tab-overflow, .legend-item) {
+  min-width: 0 !important; border-inline-width: 0;
+  padding-inline: var(--reach-start) var(--reach-end);
+  margin-inline: calc(-1 * var(--reach-start)) calc(-1 * var(--reach-end));
+}
 /* A one-symbol label (×, ⋯): a control-square face, the symbol centred on its INK (fluent/ink.ts). */
 button.glyph, button.square { width: var(--control); padding-left: 0; padding-right: 0; }
 button.glyph { position: relative; }
@@ -536,6 +543,7 @@ select.unit-picker { flex: none; width: auto; field-sizing: content; }
  * items, never under the last. */
 .ruled { display: flex; flex-direction: column; gap: var(--rule-gap); min-width: 0; }
 .ruled:empty { display: none; }
+.ruled > button { align-self: flex-start; }
 .ruled > :not(:nth-last-child(1 of :not([hidden]))) { padding-bottom: var(--rule-gap); border-bottom: var(--edge) solid var(--divider); }
 
 /* ---------- FluentTabWidget: pivot tabs on a white card ---------------- */
@@ -591,7 +599,8 @@ select.unit-picker { flex: none; width: auto; field-sizing: content; }
 
 /* ---------- FluentCardDialog ------------------------------------------- */
 dialog.dialog {
-  margin: auto; padding: calc(var(--dialog-pad) - var(--edge));
+  --side: calc(var(--dialog-pad) - var(--edge));
+  margin: auto; padding: var(--side);
   border: var(--edge) solid var(--divider); border-radius: var(--radius);
   background: var(--surface); color: var(--text); box-shadow: none;
   flex-direction: column; gap: var(--dialog-gap); max-width: calc(100vw - 2 * var(--window-pad));
@@ -599,7 +608,18 @@ dialog.dialog {
 dialog.dialog[open] { display: flex; }
 dialog.dialog::backdrop { background: transparent; }
 .dialog-title { font-weight: var(--heading-weight); display: flex; align-items: center; height: var(--control); padding-bottom: var(--cap-lift); white-space: nowrap; }
-.dialog-content { display: flex; flex-direction: column; gap: var(--row-gap); min-width: 0; }
+/* What scrolls keeps its words on the dialog's edges, with a bar and without: it is as wide as the dialog's face, the
+ * dialog's side is its own padding, and a bar takes its width out of that padding. The scroll timeline runs only while
+ * there is something to scroll, which is when the bar shows. */
+@property --bar { syntax: "<length>"; inherits: false; initial-value: 0px; }
+@keyframes bar { from, to { --bar: var(--scrollbar); } }
+.dialog-content {
+  display: flex; flex-direction: column; gap: var(--row-gap); min-width: 0;
+  --free: max(0px, calc(var(--side) - var(--bar))); --reach-end: min(var(--reach), var(--free));
+  margin-inline: calc(-1 * var(--side)); padding-inline: var(--side) var(--free);
+  animation: bar linear; animation-timeline: scroll(self);
+}
+dialog.dialog > .status-line .status-text { height: auto; white-space: normal; }
 .dialog-text { width: var(--dialog-body-w); max-height: var(--dialog-body-max-h); overflow: auto; line-height: var(--font-line); }
 .dialog-field { display: flex; align-items: center; gap: var(--row-gap); width: var(--dialog-body-w); }
 .dialog-field input { flex: 1; }

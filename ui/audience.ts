@@ -44,10 +44,9 @@ export async function manageAudience({id,name}:Names){
     d.close("saved")
   },false)
   d.content.append(editor.root);d.actions.append(editor.save)
-  d.root.addEventListener("cancel",e=>{if(editor.root.inert){e.preventDefault();e.stopImmediatePropagation()}},true)
-  // A second Escape closes it all the same (see manage.ts).
-  d.root.addEventListener("close",()=>{if(d.root.isConnected)d.root.showModal()})
-  editor.root.addEventListener("audience-busy",()=>{cancel.disabled=editor.root.inert})
+  editor.root.addEventListener("audience-busy",()=>{
+    cancel.disabled=editor.root.inert;d.hold(editor.root.inert?"正在保存…":undefined)
+  })
   const result=d.open()
   void editor.refresh()
   return (await result)==="saved"

@@ -1,7 +1,7 @@
 import {api,type Probe,type Release,type Result} from "./api.js"
 import {checkUpdate} from "./updates.js"
 import {action,ask,note,row,space,status,words,wrap} from "./view.js"
-import {Dialog,Segmented,ruledList,type StatusWord} from "./zlc/fluent/index.js"
+import {Dialog,Segmented,StatusLine,ruledList,type StatusWord} from "./zlc/fluent/index.js"
 import {manageAudience} from "./audience.js"
 import {restore} from "./operations.js"
 
@@ -9,7 +9,9 @@ type Robot={id:string;name:string;feishuName?:string;version?:number;hasBackups?
 type Preview=Robot&{ticket:string;containers:number;running:boolean;volumes:number;networks:number;offline:boolean}
 type LocalImage={tag:string;id:string;bytes:number;usedBy:string[]}
 type Op="start"|"stop"|"setup"
-type State={text:string;word:StatusWord;op?:Op;hint?:string;fault?:string;stopped?:boolean;busy?:boolean;offline?:boolean}
+type State={text:string;word:StatusWord;op?:Op;hint?:string;fault?:string;stopped?:boolean;busy?:boolean;offline?:boolean;pending?:boolean}
+// What settles by itself is asked again every few seconds, for two minutes at most.
+const PAUSE=3000,PATIENCE=120_000,SOON="连上后，这里会自动更新。",LATER="稍后点「刷新」再看。"
 const ops:Record<Op,[string,string]>={start:["启动","正在启动…"],stop:["停止","正在停止…"],setup:["重新连接","正在连接…"]}
 
 function bytes(value:number){
@@ -31,15 +33,15 @@ export async function robotState({id,runtimeCurrent,issue}:{id:string;runtimeCur
   if(stopped===undefined)return {text:"状态未知",word:"idle"}
   let state:State
   if(stopped)state={text:"已停止",word:"idle",op:"start",fault:"已停止",stopped}
-  else if(!running)state={text:s.detail.split("。")[0]!,word:"warning",op:"stop",hint:issue?"":"可以先停止，再重新启动。",fault:"未正常运行"}
+  else if(!running)state={text:s.detail.split("。")[0]!,word:"warning",op:"stop",hint:issue?"":"可以先停止，再重新启动。",fault:"未正常运行",pending:true}
   else{
     const link=s.feishu==="connected"?"":s.feishu==="disconnected"?"飞书已断开":s.feishu==="connecting"?"飞书连接中":"飞书待确认"
     const faults=[...(s.modelOnline?[]:["模型未连接"]),...(s.feishu==="disconnected"?[link]:[]),...(s.workRunning?[]:["工作容器未启动"])]
     const parts=link&&!faults.includes(link)?[...faults,link]:faults
     state={text:["运行中",...(parts.length?parts:["飞书已连接","模型已连接"])].join(" · "),
-      word:faults.length?"warning":link?"task":"running",fault:faults[0],busy,
+      word:faults.length?"warning":link?"task":"running",fault:faults[0],busy,pending:!!parts.length,
       op:!s.modelOnline?"setup":!s.workRunning?"start":"stop",
-      hint:!link?"":s.feishu==="disconnected"?"请检查网络，恢复后会自动重连。":"稍后点「刷新」再看。"}
+      hint:!link?"":s.feishu==="disconnected"?"请检查网络，恢复后会自动重连。":SOON}
   }
   // A changed template or text makes start and setup fail on purpose.
   if(runtimeCurrent===false||issue)state.op=stopped?undefined:"stop"
@@ -85,18 +87,20 @@ export async function manageLocal(selected:string,onRemoved:(id:string)=>Promise
   const about=row(note("LabTwin v"+__VERSION__),look)
   about.classList.add("about")
   d.actions.prepend(about)
-  d.root.addEventListener("cancel",e=>{if(changing){e.preventDefault();e.stopImmediatePropagation()}},true)
-  // Chromium closes on a second Escape whatever `cancel` says, and `opened` would never resolve.
-  d.root.addEventListener("close",()=>{if(d.root.isConnected)d.root.showModal()})
   const names=new Map<string,string>()
-  const slots=new Map<string,HTMLElement>()
+  type Slot={item:Robot;line:StatusLine;row:HTMLElement;hint:HTMLElement;op?:Op;button?:HTMLElement;until?:number}
+  const slots=new Map<string,Slot>()
+  // One question at a time, whoever asks it.
+  let last:Promise<unknown>=Promise.resolve()
+  const read=(item:Robot)=>{const answer=last.then(()=>robotState(item));last=answer.catch(()=>{});return answer}
   // The list itself stays scrollable while a robot starts.
   function busy(on:boolean){
-    changing=on
+    changing=on;d.hold(on?"":undefined)
     close.disabled=refresh.disabled=on
     tabs.root.inert=portals.inert=about.inert=on
     for(const button of list.querySelectorAll("button"))button.inert=on
   }
+  function doing(text:string){feedback.textContent=text;d.hold(text)}
   async function change(fn:()=>Promise<string>,reload=true){
     if(changing)return
     busy(true)
@@ -107,30 +111,57 @@ export async function manageLocal(selected:string,onRemoved:(id:string)=>Promise
     }catch(e){feedback.textContent=e instanceof Error?e.message:String(e)}
     finally{busy(false)}
   }
+  // Only what differs is written: an answer like the last one changes nothing on the screen, and the focus stays.
   function paint(item:Robot,s:State){
-    const op=s.op,line=row(status(s.text,s.word),space())
-    if(op){
-      const button=action(ops[op][0],()=>control(item,op),op==="stop"?"quiet":"standard")
-      button.setAttribute("aria-label",ops[op][0]+" "+(item.feishuName||item.name))
-      button.inert=changing
-      line.append(button)
+    const slot=slots.get(item.id)
+    if(!slot)return
+    const {op}=s,hint=s.offline?"":s.hint??""
+    slot.until=s.pending?slot.until??Date.now()+PATIENCE:undefined
+    slot.line.show(s.text,s.word)
+    if(slot.hint.textContent!==hint)slot.hint.textContent=hint
+    if(op===slot.op)return
+    const held=slot.button===document.activeElement
+    slot.button?.remove();slot.button=undefined;slot.op=op
+    if(!op)return
+    slot.button=action(ops[op][0],()=>control(item,op),op==="stop"?"quiet":"standard")
+    slot.button.setAttribute("aria-label",ops[op][0]+" "+(item.feishuName||item.name))
+    slot.button.inert=changing
+    slot.row.append(slot.button)
+    if(held)slot.button.focus()
+  }
+  // A robot that has just started is not ready at once.
+  let following=0
+  async function follow(rev:number){
+    if(following===rev)return
+    following=rev
+    const waiting=()=>rev===generation?[...slots.values()].filter(x=>x.until):[]
+    while(waiting().length){
+      await new Promise(done=>window.setTimeout(done,PAUSE))
+      for(const slot of waiting()){
+        if(changing)break
+        const state=await read(slot.item)
+        if(rev!==generation)return
+        if(changing)break
+        const late=!!slot.until&&Date.now()>slot.until
+        paint(slot.item,late&&state.pending?{...state,pending:false,hint:state.hint===SOON?LATER:state.hint}:state)
+      }
     }
-    slots.get(item.id)?.replaceChildren(line,note(s.offline?"":s.hint??""))
+    if(following===rev)following=0
   }
   function control(item:Robot,op:Op){
     return change(async()=>{
       if(op==="stop"){
-        const now=await robotState(item)
+        const now=await read(item)
         paint(item,now)
         if(now.offline||now.stopped)return now.hint??""
-        if(!await ask("停止 · "+(item.feishuName||item.name),"停止后，飞书里的消息不会得到回复。"+(now.busy?"\n正在执行的计算会被中止。":""),"停止",true))return ""
+        if(!await ask("停止 · "+(item.feishuName||item.name),"停止期间不会回复。这段时间的飞书消息会在下次启动后补上。"+(now.busy?"\n正在执行的计算会中止，下次启动后重新做。":""),"停止",true))return ""
       }
       paint(item,{text:ops[op][1],word:"task"})
-      feedback.textContent="可能需要几分钟，完成前请不要关闭程序。"
+      doing(ops[op][1]);feedback.textContent="可能需要几分钟，完成前请不要关闭程序。"
       try{
         const {detail}=await api(op,{id:item.id})
         return op==="setup"?"":detail
-      }finally{paint(item,await robotState(item))}
+      }finally{paint(item,await read(item));void follow(generation)}
     },false)
   }
   // One robot after the other. Without Docker one answer is enough for all.
@@ -138,23 +169,24 @@ export async function manageLocal(selected:string,onRemoved:(id:string)=>Promise
     let down:State|undefined
     for(const bot of bots){
       if(!bot.bound)continue
-      const state=down??await robotState(bot)
+      const state=down??await read(bot)
       if(rev!==generation)return
       paint(bot,state)
       if(state.offline)down=state
     }
     if(down?.hint&&!changing)feedback.textContent+=down.hint
+    void follow(rev)
   }
   function robotRow(item:Robot){
     const name=item.feishuName||item.name
     const members=action("成员与沙盒",()=>change(async()=>{
-      feedback.textContent="正在读取成员名单…"
+      doing("正在读取成员名单…")
       const saved=await manageAudience({...item,name})
       return saved?"已保存「"+name+"」的成员权限。":""
     }))
     members.setAttribute("aria-label","管理成员 "+name)
     const remove=action("删除本地实例",()=>change(async()=>{
-      feedback.textContent="正在核对这台机器人的资源…"
+      doing("正在核对这台机器人的资源…")
       const plan=await api<Preview>("robotRemovalPreview",{id:item.id})
       if(plan.id!==item.id||plan.name!==item.name||plan.feishuName!==item.feishuName||plan.version!==item.version)throw Error("配置已变化，请先刷新。")
       const parts=[
@@ -166,7 +198,7 @@ export async function manageLocal(selected:string,onRemoved:(id:string)=>Promise
         "保留 Knowledge 目录、原始资料、公共镜像和飞书云端应用。"
       ]
       if(!await ask("删除本机机器人？",parts.join("\n\n"),"确认删除",true))return ""
-      feedback.textContent="正在删除 "+name+"…"
+      doing("正在删除 "+name+"…")
       await api("removeLocalRobot",{id:item.id,ticket:plan.ticket,confirmed:true})
       names.delete(item.id)
       await onRemoved(item.id)
@@ -183,8 +215,8 @@ export async function manageLocal(selected:string,onRemoved:(id:string)=>Promise
     if(item.issue)entry.append(wrap("robot-state",row(status(item.issue,"warning")),
       note("请保留这个目录。有知识备份时，可用「导入知识备份」建立新机器人。")))
     if(item.bound||!item.issue){
-      const slot=wrap("robot-state")
-      slots.set(item.id,slot);entry.append(slot)
+      const line=new StatusLine(),bar=row(line.root,space()),hint=note("")
+      slots.set(item.id,{item,line,row:bar,hint});entry.append(wrap("robot-state",bar,hint))
       paint(item,item.bound?{text:"正在读取状态…",word:"idle"}:{text:"尚未绑定飞书",word:"idle",hint:"在主窗口选中它后继续部署。"})
     }
     if(item.bound){
@@ -212,7 +244,7 @@ export async function manageLocal(selected:string,onRemoved:(id:string)=>Promise
     label.title=item.tag
     const remove=action("删除",()=>change(async()=>{
       if(!await ask("删除本机镜像？",item.tag+"\n\n下次部署可能需要重新下载或导入。不会删除本地离线包、机器人资料或远程镜像。","确认删除",true))return ""
-      feedback.textContent="正在删除镜像…"
+      doing("正在删除镜像…")
       const result=await api<{detail:string}>("removeLocalImage",{tag:item.tag,id:item.id,confirmed:true})
       return result.detail||"已删除本机镜像。"
     }),"destructive")
@@ -223,7 +255,7 @@ export async function manageLocal(selected:string,onRemoved:(id:string)=>Promise
   }
   async function load(done="",sync=false){
     const rev=++generation
-    list.replaceChildren()
+    list.replaceChildren();slots.clear()
     feedback.textContent=done||"正在读取…"
     portals.hidden=tab!=="robots"
     hint.textContent=tab==="robots"?"删除本机配置会保留飞书应用。要删除已发布的应用，请先在飞书停用。":"只列 LabTwin 的 Docker 镜像。仍有引用时不能删除。"

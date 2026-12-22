@@ -141,7 +141,7 @@ def validate(tag):
          "--tmpfs","/tmp:rw,nodev,nosuid,noexec,size=192m,mode=1777","--workdir=/tmp",
          "--pids-limit=96","--cpus=2","--memory=1g","--entrypoint=/bin/sh",tag]
     style=image.hash_file(image.ROOT/"assets/tex/labtwin.sty")
-    script=image.hash_file(image.ROOT/"assets/tex/compile.sh")
+    script=image.hash_file(image.ROOT/"assets/runtime/policy/compile.sh")
     subprocess.run([*run,"-ec",f"""
         test ! -f /opt/data/.env
         test ! -S /var/run/docker.sock
@@ -153,7 +153,10 @@ def validate(tag):
         test -f /opt/labrelay/root/boot.py
         printf '%s\\n' '{style}  /opt/hermes/plugins/lab_shell/labtwin.sty' '{script}  /opt/labrelay/tex/compile.sh' | sha256sum -c -
         export HOME=/tmp PYTHONPATH=/opt/labtwin/science MPLBACKEND=Agg MATPLOTLIBRC=/opt/labtwin/science/labtwin.mplstyle
-        /opt/hermes/.venv/bin/python -B -c 'import lark_oapi, numpy, scipy, matplotlib'
+        # What the model is told about its environment (ROLE in native/src/model.rs).
+        /opt/hermes/.venv/bin/python -B -c 'import lark_oapi, numpy, scipy, matplotlib, pypdf, openpyxl, docx, pptx, lxml, requests'
+        for tool in xelatex ffmpeg gcc g++ make git node npm; do command -v "$tool" >/dev/null; done
+        test -x /opt/hermes/tools/chromium-*/chrome-linux64/chrome
         /usr/local/bin/python3 -B - <<'PY'
 import labplot, matplotlib as mpl, matplotlib.pyplot as plt, warnings
 from matplotlib.font_manager import findfont

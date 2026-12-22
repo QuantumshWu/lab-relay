@@ -18,5 +18,5 @@ if grep -Eq 'There were undefined references|There were undefined citations|Miss
   echo 'Undefined references or missing glyphs. Check equation labels and font coverage.' >&2
   exit 3
 fi
-test -s main.pdf && test "$(wc -c <main.pdf)" -le 3000000 || { echo 'PDF exceeds 3 MB' >&2;exit 4; }
+test -s main.pdf && test "$(wc -c <main.pdf)" -le 16000000 || { echo 'PDF exceeds 16 MB' >&2;exit 4; }
 base64 -w0 main.pdf

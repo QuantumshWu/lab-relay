@@ -49,7 +49,7 @@ class HostConsent(unittest.TestCase):
 
     def shown(self):
         body=self.api.call_args.kwargs["body"]
-        text,=json.loads(body["content"])["elements"]
+        text,=json.loads(body["content"])["body"]["elements"]
         self.assertEqual((body["msg_type"],text["text"]["tag"]),("interactive","plain_text"))
         return text["text"]["content"]
 
@@ -141,14 +141,17 @@ class Added(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         delivery.TURNS.clear();office.JOBS.clear()
         self.addCleanup(delivery.TURNS.clear);self.addCleanup(office.JOBS.clear)
-        self.state={"step":{},"say":"","said":0}
+        self.state={"step":{},"to":0,"say":{}}
         for p in (patch.dict(os.environ,FEISHU_APP_ID="cli_lab"),patch.object(office,"authorized",return_value=True),patch.object(office,"identity",return_value=ASK),
                   patch.object(live,"control",side_effect=lambda turn,op="status":self.ops.append(op) or self.state),
-                  patch.dict(sys.modules,{"agent":N(),"agent.prompt_builder":N(steer_user_row=lambda text:{"role":"user","content":text})})):
+                  patch.dict(sys.modules,{"agent":N(),"agent.prompt_builder":N(steer_user_row=lambda text:{"role":"user","content":"[OUT-OF-BAND USER MESSAGE — of the user]\n"+text+"\n[/OUT-OF-BAND USER MESSAGE]"})})):
             p.start();self.addCleanup(p.stop)
         self.ops=[]
         self.bot=N(_event_session_key=lambda e:"s",_mentions_self=lambda raw:"@" in raw.content,_handle_message_with_guards=AsyncMock())
-        self.agent=N(_model_request_active=N(is_set=lambda:True),redirect=MagicMock(return_value=True))
+        self.cards={}
+        async def create(adapter,m,payload,name=""):
+            self.cards[m.mid]=payload["body"]["elements"][0]["content"];return N(success=True,message_id="card of "+m.mid)
+        p=patch.object(delivery,"create_card",side_effect=create);p.start();self.addCleanup(p.stop)
 
     def turn(self,mid="om_ask",**state):
         turn=delivery.begin(N(text="算一下",message_id=mid,source=N(**{**ASK,"message_id":mid})))
@@ -164,23 +167,23 @@ class Added(unittest.IsolatedAsyncioTestCase):
         return taken,event
 
     def step(self,turn):
-        """The next question to the model."""
-        request={"messages":[{"role":"user","content":"算一下"}],"api_messages":[{}]}
-        live.hand_over(turn,self.agent,request)
-        return request["messages"][1:]
+        """The next step of the model, after the result of the last one."""
+        request={"messages":[{"role":"user","content":"算一下"},{"role":"assistant","content":""},{"role":"tool","content":"{}"}],"api_messages":[{}]}
+        live.hand_over(turn,request)
+        return request["messages"][3:]
 
     async def test_any_wording_reaches_the_running_answer_once_under_a_number(self):
         runs,waits=self.turn("om_1"),self.turn("om_2",began=False,waits=True)
         said=["发图","谢谢","为什么用 RK4？","另一个任务：查文献","先别画了，改成 88 kHz","停在 88 kHz"]
         for text in said:self.assertTrue((await self.write(text))[0])
-        self.assertEqual((waits.added,runs.buried,len({m.n for m in runs.added})),([],True,len(said)))
+        self.assertEqual((waits.added,len({m.n for m in runs.added})),([],len(said)))
+        # Every message shows at once that it has arrived, in a card of its own.
+        self.assertEqual({m.mid:"已收到，手上这一步做完就看。" for m in runs.added},self.cards)
         row,=self.step(runs)
         self.assertEqual(re.findall('<added n="(\\d+)">\n(.*?)\n</added>',row["content"]),[(str(m.n),t) for m,t in zip(runs.added,said)])
         self.assertEqual(self.step(runs),[])
         with patch.object(sys,"path",[str(POLICY),*sys.path]):import provider
         self.assertEqual(provider.asked([{"role":"user","content":"算一下"},row]),"\n".join(["算一下",*said]))
-        cut='[Context from the interrupted assistant response]\nx\n\n<added n="1">\n甲\n</added>\n\n[Additional user correction]\n<added n="2">\n乙\n</added>'
-        self.assertEqual(provider.asked([{"role":"user","content":"算一下"},{"role":"user","content":cut}]),"算一下\n甲\n乙")
         # The same message twice, another person, another chat, and commands.
         self.assertTrue((await self.write("发图",runs.added[0].event.message_id))[0])
         self.assertEqual(len(runs.added),len(said))
@@ -189,39 +192,55 @@ class Added(unittest.IsolatedAsyncioTestCase):
         runs.finishing=waits.finishing=True
         self.assertFalse((await self.write("发图"))[0])
 
-    async def test_the_model_starts_again_only_before_it_has_written_anything(self):
-        turn=self.turn();self.step(turn)
-        await self.write("改成 88 kHz")
-        self.agent.redirect.assert_called_once()
-        self.assertTrue(turn.added[0].seen and turn.reacts)
-        for state,answer,asking,seen in (({"action":"shell"},True,True,False),({},False,True,False),({},True,False,False)):
-            self.state={"step":state,"say":"","said":0};self.agent.redirect.return_value=answer;self.agent._model_request_active=N(is_set=lambda:asking)
-            await self.write("再加一张")
-            self.assertEqual(turn.added[-1].seen,seen)
-        self.assertEqual(self.step(turn)[0]["content"].count("再加一张"),3)
+    async def test_hermes_only_gets_words_where_it_can_store_them(self):
+        """It appends to a conversation and never holds two rows of a person in a row. Otherwise it stores them twice."""
+        turn=self.turn()
+        await self.write("单位用 kHz")
+        opened=live.opening()["context"]
+        self.assertEqual(re.findall('<added n="(\\d+)">\n(.*?)\n</added>',opened),[(str(turn.added[0].n),"单位用 kHz")])
+        self.assertIsNone(live.opening())
+        await self.write("再加图例")
+        first={"messages":[{"role":"user","content":"算一下\n\n"+opened}],"api_messages":[{}]}
+        live.hand_over(turn,first)
+        self.assertEqual((len(first["messages"]),[m.seen for m in turn.added]),(1,[True,False]))
+        row,=self.step(turn)
+        self.assertIn("再加图例",row["content"]);self.assertNotIn("kHz",row["content"])
 
     async def test_the_stop_command_ends_all_of_it(self):
         runs,waits=self.turn("om_1"),self.turn("om_2",began=False,waits=True)
+        await self.write("再加一张")
         taken,event=await self.write("停！")
         self.assertTrue(taken and runs.cancelled and waits.cancelled and self.ops.count("stop")==2)
-        self.assertEqual((runs.at,runs.added),(event.message_id,[]))
+        self.assertEqual((self.cards[event.message_id],[m.seen for m in runs.added]),("正在停止…",[False,True]))
+        self.assertFalse((await self.write("算别的"))[0])  # It is a new question.
         for text in ("停止。","STOP","@_user_1 停"):self.assertTrue(live.stops(text) or "@" in text)
         for text in ("停在 88 kHz","停止条件改成 1e-6","先停一下看看结果"):self.assertFalse(live.stops(text))
 
-    async def test_the_reply_to_new_words_stays_above_the_card(self):
-        turn=self.turn(card_id="om_card");self.state={"step":{},"say":"我先算能级。","said":1}
-        self.assertEqual(live.view(turn,self.state).split("\n\n")[0],"我先算能级。")
-        await self.write("为什么用 RK4？")
-        self.assertIn("已收到新消息",live.view(turn,self.state))
+    async def test_a_card_only_shows_the_work_on_its_own_message(self):
+        turn=self.turn();self.step(turn)
+        def seen(**state):
+            self.state={"step":{},"to":0,"say":{},**state}
+            return [live.view(turn,m,self.state)[0].split(" · ")[0].removesuffix("…") for m in turn.all()]
+        await self.write("另外画一张能级图");b=turn.added[0]
+        self.assertEqual(seen(step={"action":"shell","lines":7,"to":0},say={"0":"我先算时序。"}),["我先算时序。\n\n正在写脚本，已写 5 行","已收到，手上这一步做完就看。"])
         self.step(turn)
-        self.assertNotIn("我先算能级",live.view(turn,self.state))  # It was no reply to that.
-        self.state={"step":{"action":"shell","lines":7},"say":"RK4 误差小，我继续算。","said":1}
-        self.assertEqual(live.view(turn,self.state).split(" · ")[0],"RK4 误差小，我继续算。\n\n正在写脚本，已写 5 行…")
-        self.state={"step":{},"say":"RK4 误差小，我继续算。","said":2}
-        with patch.object(delivery,"patch_card",AsyncMock(return_value=N(success=True))) as fixed:
-            await delivery.react(self.bot,turn,"RK4 误差小，我继续算。")
-        self.assertEqual((fixed.await_args.args[2]["elements"][0]["content"],turn.card_id,turn.reacts),("RK4 误差小，我继续算。","",False))
-        self.assertNotIn("RK4",live.view(turn,self.state))
+        other="正在处理你的另一条消息，随后就是这条。"
+        self.assertEqual(seen(say={"0":"我先算时序。"}),["我先算时序。\n\n正在思考",other])
+        self.assertEqual(seen(step={"action":"shell","lines":1,"to":b.n},to=b.n,say={"0":"我先算时序。",str(b.n):"能级图同时画。"}),["我先算时序。\n\n"+other,"能级图同时画。\n\n正在写脚本"])
+        # What runs is shown below the message it is for, also while the model works on the other one.
+        gate=threading.Event()
+        for m,kind in ((turn.first,"lab_report"),(b,"lab_shell")):
+            job=live.Job(ASK,kind,lambda job:gate.wait(5) and "{}",turn,m=m);job.start()
+        self.assertEqual(seen(to=b.n,say={str(b.n):"能级图同时画。"}),["正在排版 PDF","能级图同时画。\n\n正在运行命令"])
+        self.assertEqual(seen(to=b.n,step={"action":"answer","text":"见图","to":b.n}),["正在排版 PDF","见图\n\n"])
+        gate.set()
+        for job in live.own(turn):await asyncio.to_thread(job.done.wait,3)
+        self.assertEqual(seen(waits=True)[0],"前面还有别的任务，正在排队")
+        b.finishing=True
+        self.assertEqual(live.view(turn,turn.first,{"to":b.n,"step":{"action":"answer","text":"见图","to":b.n}})[0].split(" · ")[0].removesuffix("…"),"正在思考")
+        turn.cancelled=True
+        self.assertEqual(set(seen()),{"正在停止"})
+        self.assertEqual(live.view(self.turn("om_9",began=False,waits=True),turn.first,{}),("已收到，前一条回答发完就开始。",))
 
     async def test_nothing_that_runs_blocks_the_conversation(self):
         gate=threading.Event();ran=[]
@@ -230,20 +249,39 @@ class Added(unittest.IsolatedAsyncioTestCase):
         tool=live.patient("lab_shell",slow)
         def call():return asyncio.to_thread(lambda:json.loads(tool({"command":"x"})))
         def wait(task):return asyncio.to_thread(live.ask_job,"wait",ASK,task)
-        self.agent._model_request_active=N(is_set=lambda:False)  # A tool is at work.
         turn=self.turn();self.step(turn)
         first=asyncio.create_task(call())
         await asyncio.sleep(.1)
-        await self.write("加一条曲线")
+        await self.write("加一条曲线");b=turn.added[0]
         task=(await asyncio.wait_for(first,2))["running"]
-        held=(await call())["held"]  # Decided before the words were read.
-        self.assertEqual(len(ran),1)
         self.step(turn)
-        self.assertEqual([j["state"] for j in office.jobs(ASK)["jobs"]],["运行中","待运行"])
+        # The second request does not wait for the first. The first result comes along with whatever ends next.
+        self.state={"step":{},"to":b.n,"say":{}}
+        second=asyncio.create_task(call())
+        await asyncio.sleep(.4)
+        self.assertEqual((len(ran),[j["state"] for j in office.jobs(ASK)["jobs"]]),(2,["运行中","运行中"]))
+        with patch.object(delivery,"answer") as out:
+            said=await asyncio.to_thread(lambda:json.loads(live.answer({"to":b.n,"text":"好","files":["a.png"]})))
+        self.assertEqual((out.call_args.args[1:],said["answered"],[x["n"] for x in said["open"]],{x["for"] for x in said["running"]}),((b,"好",["a.png"]),b.n,[0,b.n],{0,b.n}))
         gate.set()
-        self.assertEqual((await wait(task))["files"],["a.png"])
-        self.assertEqual(((await wait(held))["output"],len(ran)),("done",2))
+        done=await second
+        more=done.get("finished") or [await wait(task)]
+        self.assertEqual((done["output"],more[0]["files"],len(ran)),("done",["a.png"],2))
         self.assertEqual(office.jobs(ASK)["jobs"],[])
+        # What acts beyond the workspace starts only after everything has been read.
+        gate.clear()
+        await self.write("先别动仪器")
+        host=live.patient("lab_host",slow)
+        held=json.loads(await asyncio.to_thread(host,{"command":"x"}))["held"]
+        self.assertEqual(len(ran),2)
+        self.step(turn);gate.set()
+        self.assertEqual(((await wait(held))["output"],len(ran)),("done",3))
+        # A result that nobody needs any more is not told.
+        gate.clear()
+        first=asyncio.create_task(call());await asyncio.sleep(.1)
+        await self.write("不用算了");task=(await first)["running"];self.step(turn)
+        self.assertEqual(live.ask_job("drop",ASK,task),{"dropped":task})
+        gate.set()
         with self.assertRaises(office.Problem):live.ask_job("tell",ASK,task,"改")
         with self.assertRaises(office.Problem):office.job_of({**ASK,"user_id":"ou_second"},task)
         # Nobody waited for this one. Its result still arrives, unless everything was stopped.
@@ -308,7 +346,7 @@ class LongOutput(unittest.TestCase):
     def test_coding_tool_receives_complete_json(self):
         delivery.begin(N(message_id=ASK["message_id"],text="",source=N(**ASK)))
         call={"id":"c1","type":"function","function":{"name":"lab_shell","arguments":'{"command":"python a.py"}'}}
-        answers=[{"role":"assistant","content":None,"tool_calls":[call]},{"role":"assistant","content":delivery.sealed("失谐有误",["b.png"],[])}]
+        answers=[{"role":"assistant","content":None,"tool_calls":[call]},{"role":"assistant","content":delivery.sealed("失谐有误",["b.png"])}]
         sent=[]
         def post(path,body,*args):
             sent.append(body["messages"][-1]["content"]);return {"choices":[{"message":answers[len(sent)-1]}]}

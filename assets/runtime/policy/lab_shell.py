@@ -48,7 +48,7 @@ def run(args, **kwargs):
             with client.makefile("rb") as stream:
                 uid=json.loads(stream.readline(4096))["uid"]
         result=research.post("job",{"command":args["command"],"scope":scope,"actor":actor,
-            "private":private,"uid":uid,"timeout":seconds},seconds+330)
+            "private":private,"uid":uid,"timeout":seconds},seconds+1200)
         if result.get("truncated"):  # The runner keeps the first 64 KB, so this end is not the real one.
             result["output"]=str(result.get("output") or "")+"\n（输出超过 64 KB，后面的部分没有保留。可将完整结果写入工作文件。）"
         result["files"]=[path.removeprefix("/workspace/") for path in result.pop("artifacts",None) or []]
@@ -68,7 +68,7 @@ async def async_admitted(**kwargs):
     done=await asyncio.to_thread(on_admitted,**kwargs)
     if done and done.get("reply"):
         from . import delivery
-        done["reply"]=delivery.sealed(done["reply"],done.pop("files",[]),[])
+        done["reply"]=delivery.sealed(done["reply"],done.pop("files",[]))
     return done
 
 
@@ -195,6 +195,7 @@ def register(ctx):
         from .feishu_link import install
         from . import learning,live
         ctx.register_hook("pre_llm_call",learning.presentation)
+        ctx.register_hook("pre_llm_call",work.opening)
         ctx.register_hook("pre_auxiliary_call",live.aux_start)
         install()
     ctx.register_hook("post_gateway_admission", async_admitted)
@@ -211,6 +212,11 @@ def register(ctx):
     ctx.register_tool(name="lab_shell",toolset="lab_shell",schema=schema,handler=work.patient("lab_shell",run),
                       check_fn=lambda: True,default_platforms=("feishu",))
 
+    # The model never sees this one. provider.py uses it for an answer while other messages are still open.
+    ctx.register_tool(name="lab_answer",toolset="lab_shell",
+                      schema={"name":"lab_answer","description":"Deliver the answer to one message.","parameters":{"type":"object","properties":{
+                          "to":{"type":"integer"},"text":{"type":"string"},"files":{"type":"array","items":{"type":"string"}}},"required":["to","text"]}},
+                      handler=work.answer,check_fn=lambda: True,default_platforms=("feishu",))
     ctx.register_tool(name="lab_reference",toolset="lab_shell",
                       schema={"name":"lab_reference","description":"Read one approved Hermes skill or memory by ID from the SOUL catalog.",
                               "parameters":{"type":"object","properties":{"id":{"type":"string","description":"Published catalog ID or learned- ID from the shared notebook."}},"required":["id"]}},

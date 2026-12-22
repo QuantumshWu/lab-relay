@@ -526,7 +526,7 @@ def execute(a,ctx):
     if op=="background":return _background(a,ctx)
     if op=="jobs":return jobs(ctx)
     if op=="job":return job_of(ctx,a.get("task")).view()
-    if op in ("wait","tell"):
+    if op in ("wait","tell","drop"):
         from . import live
         return live.ask_job(op,ctx,a.get("task"),a.get("text"))
     if op=="workspace_share":return work_file(a.get("file"),ctx=ctx,share=True)
@@ -726,6 +726,9 @@ def install_adapter(adapter):
     if hasattr(adapter,"_handle_message_while_active"):
         from . import live
         live.install(adapter)
+    if hasattr(adapter,"_dispatch_inbound_event"):
+        from . import inbox
+        inbox.install(adapter)
     original=adapter._admit
     def admit(self,sender,msg,**kw):
         try:capture_group(self,sender,msg)

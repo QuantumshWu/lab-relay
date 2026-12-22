@@ -255,7 +255,7 @@ export class AgentPanel{
       this.history.replaceChildren();this.live.replaceChildren();this.content.replaceChildren();this.manuscript.hidden=true
       if(!id)await this.freshDraft()
       await this.refresh()
-    }finally{this.busy=false;this.host.inert=false;this.enabled()}
+    }finally{this.free()}
   }
   private async refresh(){
     const epoch=++this.generation
@@ -333,13 +333,24 @@ export class AgentPanel{
       this.message("LabTwin","「"+(p?.feishuName||p?.name||id)+"」暂时打不开。"+message+"可以在「管理」中查看。")
     }
   }
-  private top(){
-    const models=(role:Role)=>{
-      const c=this[role],model=c.value().settings.model
-      const b=action((role==="operator"?"配置助手":"机器人模型")+" · "+(model||agentName(c.kind)),()=>this.settings(role))
+  private models=wrap("controls chat-models")
+  private header(){
+    const button=(role:Role)=>{
+      const c=this[role],{model}=c.value().settings,name=model?c.prefs.label(c.kind,model):agentName(c.kind)
+      const b=action((role==="operator"?"配置助手":"机器人模型")+" · "+name,()=>this.settings(role))
       b.setAttribute("aria-label",role==="operator"?"配置助手":"机器人模型")
       b.title=agentName(c.kind)+" · "+(model||"客户端默认")
       return b
+    }
+    const at=[...this.models.children].indexOf(document.activeElement!)
+    this.models.replaceChildren(button("operator"),button("robot"))
+    ;(this.models.children[at] as HTMLElement|undefined)?.focus()
+  }
+  private top(){
+    this.header()
+    for(const {prefs,kind,custom} of [this.operator,this.robot]){
+      const client=kind==="claude"?custom:""
+      if(prefs.asked!==client)void prefs.find(client).then(()=>this.header())
     }
     this.manager.classList.add("manage-local")
     if(this.seen!==this.selected){this.seen=this.selected;this.flag()}
@@ -347,7 +358,7 @@ export class AgentPanel{
     void this.missing().catch(()=>{})
     const release=this.release
     const update=release?[action("更新到 v"+release.version,()=>this.update(release))]:[]
-    this.bar.replaceChildren(wrap("field-control target-picker",this.picker.root),this.manager,...update,space(),models("operator"),models("robot"))
+    this.bar.replaceChildren(wrap("field-control target-picker",this.picker.root),this.manager,...update,this.models)
     this.reply.placeholder="告诉 "+agentName(this.operator.kind)+" 要做什么…"
   }
   /** After an update first renew the robots in use. Then look for a new version now and again. */
@@ -385,7 +396,7 @@ export class AgentPanel{
         }
       })
       await this.refresh()
-    }finally{this.busy=false;this.enabled()}
+    }finally{this.free()}
     if(release)await this.update(release)
   }
   private enabled(){
@@ -564,10 +575,11 @@ export class AgentPanel{
     if(this.busy)return
     this.busy=this.host.inert=true;this.progress=progress;clearNotice()
     if(progress)say(progress,"task")
-    try{await fn()}finally{
-      if(this.progress)clearNotice()
-      this.busy=this.host.inert=false;this.progress=undefined;this.enabled()
-    }
+    try{await fn()}finally{this.free()}
+  }
+  private free(){
+    if(this.progress)clearNotice()
+    this.busy=this.host.inert=false;this.progress=undefined;this.enabled()
   }
   private async submitText(){
     const text=this.reply.value.trim()
@@ -662,17 +674,33 @@ export class AgentPanel{
   }
   private async stop(){
     if(this.snap?.task==="distill"&&this.active){
-      this.apply(await api<Snapshot>("agentCancel",{run:this.snap.run}));return
+      this.apply(await api<Snapshot>("agentCancel",{run:this.snap.run}));return true
     }
-    if(!this.active||!await ask("停止任务","已完成的操作会保留。","停止任务",true))return
+    if(!this.active||!await ask("停止任务","已完成的操作会保留。","停止任务",true))return false
     if(this.active)this.apply(await api<Snapshot>("agentCancel",{run:this.snap!.run}))
+    return true
   }
+  private closing=false
+  /** The window's X. Open dialogs close first. What keeps the window open is always said where it can be seen. */
   async close(){
-    if(this.busy){
-      if(this.progress!==undefined)say((this.progress||="正在处理…")+"完成后才能关闭窗口。","task")
-      return false
+    if(this.closing)return false // its question is already on the screen
+    this.closing=true
+    try{return await this.leave()}finally{this.closing=false}
+  }
+  private async leave(){
+    const wait=(doing:string)=>(doing||"正在处理…")+"完成后才能关闭窗口。",shown=!!document.querySelector("dialog[open]")
+    if(!await Dialog.leaveAll(wait))return false
+    // What follows a dialog, such as reading the list again, ends by itself. The window closes right after it.
+    for(let n=0;shown&&this.busy;n++){
+      if(n===20)say(wait(this.progress||="正在处理…"),"task")
+      await new Promise(done=>window.setTimeout(done,50))
     }
-    if(this.active){await this.stop();return false}
+    if(this.busy){say(wait(this.progress||="正在处理…"),"task");return false}
+    if(this.active){
+      if(!await this.stop())return false
+      for(let n=0;this.active&&n<100;n++)await new Promise(done=>window.setTimeout(done,50))
+      if(this.active){say(wait("正在停止任务…"),"task");return false}
+    }
     if((this.reply.value.trim()||this.selections.size)&&!await ask("关闭窗口",this.selections.size?"未应用的勾选会随窗口关闭而丢失，蒸馏草稿仍保留。":"这条消息还没发送。","关闭"))return false
     return true
   }
@@ -731,7 +759,7 @@ export class AgentPanel{
         row(action("复制飞书权限清单",()=>this.copyScopes(),"quiet")))
       this.content.replaceChildren(joinPanel(q.organization,permissions))
       this.footer.replaceChildren(action("稍后绑定",()=>this.send(q,{mode:"later"}),"quiet"),space(),
-        action("复用已有应用",remember),action(q.organization?"我已加入，继续":"扫码新建",()=>this.send(q,{mode:"qr"}),"primary"))
+        row(action("复用已有应用",remember),action(q.organization?"我已加入，继续":"扫码新建",()=>this.send(q,{mode:"qr"}),"primary")))
     }else if(q.type==="bindingQr"){
       this.content.replaceChildren(applicationPanel(q.url??"",q.organizationName))
       foot()
@@ -752,7 +780,7 @@ export class AgentPanel{
       const users=area((q.users??[]).join("\n"),"成员名单","每行一个本应用的 Open ID，例如 ou_…",65000)
       users.rows=4
       this.content.append(note("先设置基础成员。部署后可从「管理」添加成员和群。知识共享，个人工作文件按会话隔离。"),users,
-        textButton("如何取得 Open ID",()=>show("取得本应用的 Open ID","在飞书 API 调试台选定这个应用，找到支持 user_id_type 的接口。选择 open_id，点“复制 open_id”，从组织内选人。其他应用的 ID 不能直接复用。")))
+        row(textButton("如何取得 Open ID",()=>show("取得本应用的 Open ID","在飞书 API 调试台选定这个应用，找到支持 user_id_type 的接口。选择 open_id，点“复制 open_id”，从组织内选人。其他应用的 ID 不能直接复用。"))))
       const ids=()=>[...new Set(users.value.split(/[\s，,]+/).filter(Boolean))]
       const save=action("确认名单",async()=>{
         const approved=ids()

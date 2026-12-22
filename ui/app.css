@@ -1,15 +1,27 @@
 html,body{margin:0;height:100%;overflow:hidden}
 body{display:flex;flex-direction:column}
 #app,#surface{flex:1;display:flex;flex-direction:column;min-height:0;min-width:0}
-#app{padding:0 var(--window-pad) var(--window-pad);gap:var(--window-pad-half)}
-#surface{overflow:hidden}
-#app>.strip{flex:none}
+/* One left edge for the title, the bar, the talk, the box and the strip. */
+:root{--app-side:var(--window-pad);--title-inset:calc(var(--app-side) + var(--surface-right-inset))}
+#app{padding:0 var(--app-side) var(--app-side);gap:var(--window-pad-half)}
+#surface{overflow:hidden;--side:var(--surface-right-inset)}
+#app>.strip{flex:none;padding-inline:var(--surface-right-inset)}
 .columns{display:grid;align-items:start;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:var(--section-gap)}
 .columns.even{grid-template-columns:repeat(2,minmax(0,1fr))}
 .column,.vbox{min-width:0;display:flex;flex-direction:column;gap:var(--section-gap)}
 .vbox{gap:var(--row-gap)}
 .controls,.controls-end{display:flex;align-items:center;gap:var(--row-gap);flex-wrap:wrap}
 .controls-end{justify-content:flex-end}
+/* Rows of words and rows of commands have one pitch and one baseline.
+   Quiet commands stand two reaches apart, so that their faces meet and never overlap. */
+.controls{--between:var(--row-gap);column-gap:var(--between)}
+.controls:has(>button.quiet:not([hidden],.glyph,.square)){--between:calc(2 * var(--reach))}
+.controls>.spacer{margin-inline-start:calc(-1 * var(--between))}
+.controls:empty{display:none}
+.controls:not(:empty)::after{content:"";width:0;height:var(--control);margin-inline-start:calc(-1 * var(--between))}
+.controls>:is(.copy,.note-long,.metric,.member-name){padding-bottom:var(--cap-lift)}
+.controls>.note-long::before{content:"\200b";font-size:var(--font-size)}
+.controls>.form{--label-width:max-content}
 .control-row{display:grid;grid-template-columns:5.6em minmax(0,1fr);align-items:center;column-gap:var(--card-pad)}
 .controls input,.control-row input{min-width:0;width:100%}
 .control-row select{min-width:0;max-width:100%}
@@ -41,12 +53,12 @@ span.sep{width:var(--edge);background:var(--divider);height:var(--font-line);mar
 .btnwide{min-width:5.6em}
 .active-row{background:var(--accent-tint);padding:var(--row-gap);border-radius:var(--radius)}
 @media(max-width:850px){.columns,.columns.even{grid-template-columns:minmax(0,1fr)}}
-@media(max-height:600px){#app{padding:var(--window-pad-half)}}
+@media(max-height:600px){:root{--app-side:var(--window-pad-half)}#app{padding-top:var(--app-side)}}
 
 .skill-dialog{width:min(44em,72vw)}
 #app .course-strip {flex-shrink:0}
-.dialog .dialog-content>.note-long{max-width:34em}
-.dialog .dialog-content>.ruled{margin:var(--card-pad) 0;max-width:39em}
+.dialog .dialog-content:not(.settings-dialog,.import-dialog,.skill-dialog,.detail-dialog)>.note-long{max-width:34em}
+.dialog .dialog-content>.ruled{margin-block:var(--card-pad)}
 .manual{display:flex;flex-direction:column;gap:var(--card-pad);max-width:70em}
 .manual h3{font-size:1em;font-weight:var(--heading-weight);color:var(--ink-accent);margin:var(--card-pad) 0 0}
 .manual .action-row{border-bottom:var(--edge) solid var(--divider);padding-bottom:var(--row-gap)}
@@ -68,7 +80,7 @@ h1.step-title{margin:0;font-size:inherit}
 .receipt .row-txt{min-width:6em;color:var(--muted-ink)}
 .receipt .copy{max-width:76%;text-align:right}
 .extras{max-height:calc(100vh - var(--title-bar-h) - 5.8em);overflow-y:auto}
-.dialog .dialog-content.detail-dialog{min-width:min(31em,72vw);max-width:74vw;max-height:62vh;display:flex;flex-direction:column;gap:1em;overflow-y:auto}
+.dialog .dialog-content.detail-dialog{min-width:calc(min(31em,72vw) + 2 * var(--side));max-width:calc(74vw + 2 * var(--side));max-height:62vh;display:flex;flex-direction:column;gap:1em;overflow-y:auto}
 .detail-dialog>*{flex:none}
 .qr-code{align-self:center;image-rendering:pixelated;max-width:min(18em,95%);max-height:40vh;object-fit:contain}
 #surface:has(.feishu-connect)>.chat-bar,
@@ -76,7 +88,7 @@ h1.step-title{margin:0;font-size:inherit}
 .conversation>.vbox:has(>.feishu-connect){margin-block:auto}
 .feishu-connect{display:flex;align-items:center;justify-content:center;gap:clamp(1em,4vw,3em);margin-inline:auto;max-width:100%}
 .feishu-connect .qr-code{width:clamp(146px,min(31vw,41vh),244px);height:auto;max-width:44%;max-height:none;flex:none}
-.feishu-copy{max-width:23em;line-height:1.55;gap:var(--card-pad)}
+.feishu-copy{width:23em;max-width:100%;line-height:1.55;gap:var(--card-pad)}
 .feishu-copy h1{font-size:1.34em;line-height:1.32}
 .feishu-copy .note-long{font-size:.94em}
 .feishu-copy .wizard-details>summary{color:var(--ink-accent);cursor:pointer}
@@ -84,6 +96,7 @@ h1.step-title{margin:0;font-size:inherit}
   .feishu-connect{flex-direction:column;text-align:center}
   .feishu-connect .qr-code{width:min(48vw,33vh);max-width:80%}
   .feishu-copy .wizard-details>summary{margin-inline:auto}
+  .feishu-copy .controls{justify-content:center}
 }
 @media(max-height:430px){.feishu-copy{gap:var(--row-gap)}.feishu-copy h1{font-size:1.17em}}
 .detail-dialog .report{max-height:none;resize:none}
@@ -122,12 +135,16 @@ h1.step-title{margin:0;font-size:inherit}
 .health{display:flex;align-items:center}
 
 #surface{min-width:0}
-.chat-bar,.composer{flex:none;padding:var(--card-pad);gap:var(--row-gap)}
+.chat-bar,.composer{flex:none;padding:var(--card-pad) var(--side)}
 .chat-bar{border-bottom:var(--edge) solid var(--divider)}
 .target-picker{flex:1;max-width:36%;min-width:8em}
 .target-picker>select{min-width:0!important}
-.chat-bar>button{min-width:0;max-width:47%}
-.conversation{flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:var(--section-gap);padding:var(--section-gap)}
+.chat-models{margin-inline-start:auto;max-width:100%}
+.conversation{
+  flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:var(--section-gap);padding-block:var(--section-gap);
+  --free:max(0px,calc(var(--side) - var(--bar)));--reach-end:min(var(--reach),var(--free));padding-inline:var(--side) var(--free);
+  animation:bar linear;animation-timeline:scroll(self)
+}
 .conversation>*{flex:none;overflow-wrap:anywhere}
 .conversation .vbox:empty{display:none}
 .question{font-size:inherit;font-weight:var(--heading-weight);margin:0;white-space:pre-wrap}
@@ -135,20 +152,25 @@ h1.step-title{margin:0;font-size:inherit}
 .composer textarea{resize:none;min-height:0;max-height:23vh}
 .composer .note-long{font-size:.88em}
 .dialog .dialog-content.settings-dialog,.dialog .dialog-content.import-dialog,.dialog .dialog-content.skill-dialog{
-  display:flex;flex-direction:column;gap:var(--row-gap);width:min(34em,75vw);min-width:0;max-height:70vh;overflow:auto
+  display:flex;flex-direction:column;gap:var(--row-gap);width:calc(min(34em,75vw) + 2 * var(--side));min-width:0;max-height:70vh;overflow:auto
 }
-.dialog .dialog-content.import-dialog{width:min(47em,83vw)}
+.dialog .dialog-content.import-dialog{width:calc(min(47em,83vw) + 2 * var(--side))}
 .import-dialog .review-list{min-height:0}
-.import-dialog .review-list>.ruled{overflow:auto;min-height:6em;max-height:48vh}
+.import-dialog .review-list>.ruled:not(.topics){overflow:auto;min-height:6em;max-height:48vh}
+/* A list that scrolls inside a part that may scroll too: the rule of .dialog-content once more, one level in. */
+.local-manager .local-resources,.audience-editor>.ruled,.import-dialog .review-list>.ruled:not(.topics),.import-dialog .chapter-list,.chat-picker>.chat-list{
+  --free-in:max(0px,calc(var(--free) - var(--bar)));--reach-end:min(var(--reach),var(--free-in));
+  margin-inline:calc(-1 * var(--side)) calc(-1 * var(--free));padding-inline:var(--side) var(--free-in);
+  animation:bar linear;animation-timeline:scroll(self)
+}
 .import-dialog .check{max-width:77%}
 .import-dialog .list-row .copy{max-width:none;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .import-dialog .note-long{font-size:.9em}
 
-@media(max-width:600px){.chat-bar>.spacer{display:none}.chat-bar>button{flex:1}.composer .note-long{flex-basis:100%;order:2}}
+@media(max-width:600px){.target-picker{max-width:none}.chat-models{flex:1 1 100%;margin:0}.chat-models>button{flex:1 1 0}.composer .note-long{flex-basis:100%;order:2}}
 
 .composer .segmented{align-self:flex-start}
 .composer .segmented[hidden]{display:none}
-.import-dialog .topics{min-height:6em;max-height:45vh;overflow-y:auto}
 .import-dialog .topics .check{max-width:100%}
 
 @media(max-height:425px){
@@ -159,17 +181,17 @@ h1.step-title{margin:0;font-size:inherit}
   .composer .segmented{max-width:100%}
 }
 
-.import-dialog .topics{min-height:0;max-height:22vh}
 .import-dialog .review-list textarea{min-height:var(--control);height:calc(1.9 * var(--control))}
 .import-dialog .review-list .job-progress{flex:none}
-.import-dialog .review-list:has(.topics){overflow:auto;min-height:0}
+/* The topics scroll with the dialog, one bar for all. What to do with them stays in reach. */
+.import-dialog .review-list:has(.topics){flex:none}
+.study-actions{position:sticky;bottom:0;background:var(--surface)}
 .import-dialog .review-list:has(.topics)>*{flex:none}
 .import-dialog .review-list .copy:empty,.import-dialog .note-long:empty{display:none}
 .import-dialog .review-list button[hidden]{display:none}
 
 .import-dialog .chapter-list{min-height:0;overflow-y:auto;max-height:58vh}
 .import-dialog .chapter-list .copy{max-width:100%;white-space:pre-wrap;overflow-wrap:anywhere}
-.import-dialog .review-list .topics{max-height:35vh;min-height:0;overflow:auto}
 .import-dialog .review-list .topics:empty{display:none}
 .import-dialog .review-list .topics .list-row{display:flex;flex-direction:column;gap:var(--row-gap)}
 .conversation .controls>button{white-space:normal;height:auto;min-height:var(--control);max-width:100%;overflow-wrap:anywhere}
@@ -179,7 +201,7 @@ h1.step-title{margin:0;font-size:inherit}
 .import-dialog .review-list .controls>.copy{min-width:0;overflow-wrap:anywhere}
 .dialog .dialog-actions>button[hidden]{display:none}
 
-.import-dialog .topics .topic-children{padding-inline-start:1em}
+.import-dialog .topics .topic-children{padding-inline-start:calc(var(--check-size) + var(--check-gap))}
 .import-dialog .topics .topic-children[hidden]{display:none}
 .import-dialog .topics .topic-children .list-row{padding-block:var(--row-gap)}
 
@@ -196,9 +218,9 @@ h1.step-title{margin:0;font-size:inherit}
 .audience .controls input{flex:1;min-width:8em}
 .audience .controls .metric{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .audience .controls .note-long{flex-shrink:0}
-.audience-editor{min-width:0;gap:var(--row-gap)}
-.audience-editor>.ruled{margin:0;max-height:29vh;min-height:5em;overflow:auto}
-.conversation .audience-editor>.ruled{max-height:clamp(5em,calc(100vh - 24em),36vh)}
+.audience-editor{min-width:0;min-height:0;gap:var(--row-gap)}
+.audience-editor>.ruled{margin-block:0;flex:0 1 29vh;min-height:5em;max-height:max-content;overflow:auto}
+.conversation .audience-editor>.ruled{flex:none;max-height:none;overflow:visible}
 .audience-editor .check{min-width:0;max-width:85%}
 .audience-editor .check .label{overflow-wrap:anywhere}
 .audience-editor>.controls>.note-long{white-space:normal;min-width:0;flex-shrink:1}
@@ -208,7 +230,7 @@ h1.step-title{margin:0;font-size:inherit}
 .chat-picker input{flex:1;min-width:8em}
 .chat-picker .controls{flex-wrap:wrap}
 .chat-picker .controls .field-control{flex:0 1 auto}
-.dialog .dialog-content.chat-picker>.chat-list{width:100%;max-width:none;min-height:6em;max-height:45vh;overflow:auto;margin:0}
+.dialog .dialog-content.chat-picker>.chat-list{min-height:6em;max-height:45vh;overflow:auto;margin-block:0}
 .chat-picker .chat-list .list-row{display:flex;flex-direction:column;align-items:stretch;gap:2px}
 .chat-picker .chat-list .check{max-width:100%;justify-content:flex-start}
 .chat-picker .chat-list .check .words{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
@@ -230,14 +252,15 @@ h1.step-title{margin:0;font-size:inherit}
 .chat-picker .project-heading,.chat-picker .chat-child{display:flex;align-items:center;gap:var(--row-gap);min-width:0}
 .chat-picker .project-heading>.check{flex:none}
 .chat-picker .project-heading>.check .words{display:none}
-.chat-picker .project-toggle{min-width:0;flex:1;justify-content:flex-start;text-align:left;padding-inline:var(--row-gap);font-weight:600}
-.chat-picker .project-toggle::before{content:"";flex:none;width:var(--info-chevron-box,1em);height:var(--info-chevron-box,1em);background:var(--grey);mask:var(--info-chevron-mask) center / contain no-repeat;rotate:-90deg}
+.chat-picker .project-heading>.project-toggle{flex:1;justify-content:flex-start;text-align:left;margin-inline:0;padding-inline:calc(var(--row-gap) + var(--edge)) var(--row-gap);gap:var(--check-gap);font-weight:600}
+.chat-picker .project-toggle::before{content:"";flex:none;width:var(--check-size);height:var(--check-size);background:var(--grey);mask:var(--info-chevron-mask) center / var(--info-chevron-box,1em) var(--info-chevron-box,1em) no-repeat;rotate:-90deg}
 .chat-picker .project-toggle[aria-expanded="true"]::before{rotate:0deg}
 .chat-picker .project-toggle .words{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.chat-picker .project-count,.chat-picker .conversation-time{color:var(--muted-ink);font-size:.88em;white-space:nowrap;flex:none}
+.chat-picker .project-count,.chat-picker .conversation-time{color:var(--muted-ink);font-size:.88em;white-space:nowrap;flex:none;padding-bottom:var(--cap-lift)}
+.chat-picker :is(.project-count,.conversation-time)::before{content:"\200b";font-size:var(--font-size)}
 .chat-picker .chat-children:not([hidden]){display:flex;flex-direction:column;gap:var(--row-gap);margin-block-start:var(--row-gap);margin-inline-start:calc(var(--check-size) + var(--row-gap));padding-inline-start:var(--row-gap);border-inline-start:var(--edge) solid var(--divider)}
 .chat-picker .chat-child .check{min-width:0;flex:1}
-.chat-picker .chat-child .conversation-time{max-width:42%;overflow:hidden;text-overflow:ellipsis}
+.chat-picker .chat-child .conversation-time{max-width:50%;overflow:hidden;text-overflow:ellipsis}
 .chat-picker .chat-more{align-self:flex-start}
 .chat-picker .check[aria-checked="mixed"] .box{background:var(--accent)}
 .chat-picker .check[aria-checked="mixed"] .box::after{content:"";position:absolute;inset:44% 21%;background:var(--surface);border-radius:var(--radius)}
@@ -253,6 +276,9 @@ h1.step-title{margin:0;font-size:inherit}
 }
 /* A very low window scrolls the dialog as a whole, its answer stays in view. */
 @media(max-height:425px){
-  .local-manager .local-resources{flex:none;max-height:none;overflow:visible}
+  .local-manager .local-resources,.audience-editor>.ruled,.import-dialog .review-list>.ruled:not(.topics),.import-dialog .chapter-list,
+  .dialog .dialog-content.chat-picker>.chat-list{flex:none;min-height:0;max-height:none;overflow:visible}
+  .audience-editor,.import-dialog .review-list{flex:none}
+  .study-actions{position:static}
   .local-manager .local-resources+.note-long{position:sticky;bottom:0;background:var(--surface)}
 }

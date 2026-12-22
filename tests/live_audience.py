@@ -50,17 +50,4 @@ try:
     aud.FILE.unlink()
     assert not admit("ou_tenant") and not admit("ou_b")
     print("PASS: scoped user, group mention only, DM denial, tenant check, bot denial and immediate revocation")
-    sent=[]
-    class Stub:
-        _client=N(im=N(v1=N(image=N(create=True))))
-        def _build_image_upload_body(self,**kwargs):return kwargs
-        def _build_image_upload_request(self,body):return body
-        async def _run_blocking(self,func,req):
-            sent.append(req['image'].getvalue())
-            return True
-        def _response_succeeded(self,v):return v
-        def _extract_response_field(self,res,key):return "fixture"
-    payload=asyncio.run(research.delivery.composite(Stub(),r"解得 $$P_e=\sin^2(\Omega t/2)$$ 由初态可得。",[]))
-    assert sent[0].startswith(b"\x89PNG") and [x["tag"] for x in payload["elements"]]==["markdown","img","markdown"]
-    print("PASS: real formula rasterizer and in-place card layout, mocked file upload")
 finally:aud.FILE.unlink(missing_ok=True)
