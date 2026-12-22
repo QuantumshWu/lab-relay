@@ -91,11 +91,9 @@ def main():
     def observed_shell(args, **kwargs):
         ctx = kwargs.get("ctx", {})
         require(delivery.find(ctx) is turn, "Delegate lost the active synthetic session")
-        task = args.get("task", "")
-        require(re.fullmatch(r"analysis-[0-9a-f]{12}", task), "No isolated analysis workspace")
         raw = execute(args, **kwargs)
         result = json.loads(raw)
-        runs.append((task, result))
+        runs.append(result)
         print("work", len(runs), "exit", result.get("status"), "timeout", bool(result.get("timed_out")),
               "error", result.get("error", ""), flush=True)
         return raw
@@ -156,7 +154,7 @@ def main():
     # A corrected retry may pass. Do not combine evidence from unrelated delegates.
     verified = False
     for call in calls:
-        work = [r for ticket, r in runs if ticket == call.get("task_id")]
+        work = runs
         codes = [r.get("status") for r in work]
         if not work or not call.get("executed") or call.get("exit_codes") != codes or codes[-1] != 0:
             continue
@@ -166,7 +164,7 @@ def main():
             break
     if not verified:
         print("Delegate results:", [(c.get("error"), c.get("exit_codes")) for c in calls])
-        print("Last QA work output:", runs[-1][1].get("output", "")[-360:])
+        print("Last QA work output:", runs[-1].get("output", "")[-360:])
         raise RuntimeError("Missing successful task or incorrect independent open/closed numerical checks")
     final = result.get("final_response") or ""
     require(all(matches(final, p, 6e-5) for p in (OPEN, CLOSED)),

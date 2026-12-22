@@ -66,7 +66,7 @@ try:
             user_id=user,message_id=current["message_id"],session_key="isolated-"+uuid.uuid4().hex,
             session_id=uuid.uuid4().hex,async_delivery=False)
         try:
-            verdict=json.loads(shell.run({"command":"id -u","task":"analysis-qa"}))
+            verdict=json.loads(shell.run({"command":"id -u"}))
             assert verdict.get("owner") is privileged and (int(verdict["output"].strip())==0)==privileged,verdict
         finally:clear_session_vars(tokens)
     print("PASS: real Hermes session context preserves owner and chat type in delegated tasks",flush=True)
