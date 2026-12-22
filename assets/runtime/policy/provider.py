@@ -312,7 +312,8 @@ def convert(body):
     if not messages:
         raise ValueError("empty prompt")
     import attachments
-    media=attachments.media(messages,getattr(globals().get("bridge"),"side",2000))
+    side=getattr(globals().get("bridge"),"side",2000)
+    media=attachments.media(messages,min(side,2000) if body.get("labtwin_coder")=="claude" else side)
     tools = {f.get("name"): f for t in body.get("tools") or [] if (f := t.get("function"))}
     if body.get("tool_choice") == "none":
         tools.clear()

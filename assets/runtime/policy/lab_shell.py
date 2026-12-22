@@ -24,8 +24,7 @@ def run(args, **kwargs):
     try:
         ctx=kwargs.get("ctx")
         if ctx is None:ctx=feishu_actions.identity()
-        task=args.get("task")
-        scope=feishu_actions.workspace_id(ctx,task)
+        scope=feishu_actions.workspace_id(ctx)
         actor,private=caller(ctx)
     except Exception:
         return json.dumps({"error":"Missing authorized Feishu session."})
@@ -60,7 +59,7 @@ def run(args, **kwargs):
                 turn.checks=(turn.checks+"\n"+result["output"][:1200]).strip()[-1200:]
         if staging and result.get("artifacts"):
             result["delivery"]=delivery.attach(ctx,result["artifacts"],
-                lambda path:feishu_actions.work_file(path,ctx=ctx,task=task))
+                lambda path:feishu_actions.work_file(path,ctx=ctx))
         return json.dumps(result, ensure_ascii=False)
     except Exception:
         if staging and "turn" in locals() and turn and turn.command_at:
@@ -204,7 +203,6 @@ def register(ctx):
               "description":"Run Linux Bash with the authenticated sender's rights. Owner-level callers can maintain Hermes and persist system changes. All roles apply in DMs and group mentions. Use relative paths or $LABTWIN_WORKSPACE. Save deliverables directly under $LABTWIN_OUTPUT_DIR. Optional task selects a separate job workspace. No Windows shell or gateway credentials.",
               "parameters":{"type":"object","properties":{
                   "command":{"type":"string","description":"Complete Bash program."},
-                  "task":{"type":"string","description":"Optional workspace ID returned by a previous task in this same session."},
                   "timeout":{"type":"integer","minimum":1,"maximum":3600,"description":"Seconds. Default 180."}
               },"required":["command"]}}
     ctx.register_tool(name="lab_shell",toolset="lab_shell",schema=schema,handler=run,

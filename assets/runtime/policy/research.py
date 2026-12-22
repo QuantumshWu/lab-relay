@@ -1,6 +1,6 @@
 """Hermes research tools. Model credentials stay on the Windows host.
-Only selected context is passed to a child. It can request Bash in its own
-session-scoped work directory, never tools for messaging or delegation.
+Only selected context is passed to a child. It can request Bash in the work
+directory of the conversation, never tools for messaging or delegation.
 """
 import base64
 import io
@@ -8,19 +8,24 @@ import json
 from pathlib import Path
 import re
 import secrets
+import shlex
 import time
 import urllib.request
 import zipfile
 
-from . import delivery, feishu_actions as office, run, caller
+from . import attachments, delivery, feishu_actions as office, run, caller
 
 SHELL={"type":"function","function":{"name":"lab_shell","description":
-    "Execute a complete Bash program in the private task directory. Return status and output.",
+    "Execute a complete Bash program in the work directory of the conversation. Return status and output.",
     "parameters":{"type":"object","properties":{"command":{"type":"string"}},"required":["command"]}}}
 CHILD="""You are the delegated scientific programmer for a Hermes task. Use lab_shell to implement and RUN
 the requested computation, examine numerical diagnostics, check a limiting case or an independent result,
 and repair failures. Do not invent success. Use Linux Bash and Python with numpy, scipy, matplotlib.
-The same private task directory persists for the loop. Use relative paths. Only an Owner-level sender
+You work in the directory of the conversation itself. The sender's attachments are in inbox/, earlier scripts
+and results are there too. Open what you need, never change the originals, and give your files names of their own.
+Pictures and recordings listed with the task are shown to you. To look at any other picture, at your own figure
+or at PDF pages, send the single command: labtwin-open FILE [FILE ...] [--pages 2-4]
+/opt/hermes/.venv/bin/python has pypdf, docx, pptx and openpyxl. Use relative paths. Only an Owner-level sender
 can maintain the bot environment as root. Check id -u before installing system dependencies.
 Do not change the bot source or restart a gateway from a delegated calculation.
 Write only requested deliverables directly into os.environ['LABTWIN_OUTPUT_DIR'] on the final successful
@@ -90,10 +95,9 @@ def delegate(args,**kwargs):
         task=args.get("task","")
         if not isinstance(task,str) or not 0<len(task.strip())<=20000:
             return encode({"error":"请提供具体的计算要求、输入与验收条件，最多 2 万字。"})
-        ticket="analysis-"+secrets.token_hex(6)
-        messages=[{"role":"system","content":CHILD},{"role":"user","content":task}]
-        runs=[]; staged=[]; start=time.monotonic()
         parent=delivery.find(ctx)
+        messages=[{"role":"system","content":CHILD},{"role":"user","content":task+attachments.handed(parent.full)}]
+        runs=[]; staged=[]; start=time.monotonic()
         deadline=start+1100
         parent.stage_owner=name
         for i in range(9):
@@ -115,7 +119,7 @@ def delegate(args,**kwargs):
                 turn=delivery.find(ctx)
                 if turn and runs and runs[-1]==0:
                     delivery.stage(ctx,"计算已返回，正在撰写报告…" if "报告" in turn.task else "正在整理计算结果与校验依据…")
-                return encode({"task_id":ticket,"agent":agent,"result":str(msg.get("content") or "")[:12000],
+                return encode({"agent":agent,"result":str(msg.get("content") or "")[:12000],
                     "executed":bool(runs),"exit_codes":runs,"staged":staged})
             if len(calls)!=1 or calls[0]["function"]["name"]!="lab_shell":raise ValueError("Tool scope")
             call=calls[0]; cmd=json.loads(call["function"]["arguments"])["command"]
@@ -128,12 +132,17 @@ def delegate(args,**kwargs):
                 # produced under older conditions after a late correction.
                 messages.append({"role":"developer","content":"Review the latest user correction before executing. The previous proposed command was not run."})
                 continue
-            result=json.loads(run({"command":cmd,"task":ticket,"timeout":min(300,remaining)},ctx=ctx))
-            runs.append(result.get("status"))
-            staged.extend(result.get("delivery",{}).get("staged",[]))
+            look=re.fullmatch(r"\s*labtwin-open\s+(.+?)(?:\s+--pages\s+([\d,-]+))?\s*",cmd)
+            if look:
+                try:result=attachments.opened({"files":shlex.split(look[1]),"pages":look[2]},ctx)
+                except (office.Problem,ValueError) as e:result={"error":str(e)}
+            else:
+                result=json.loads(run({"command":cmd,"timeout":min(300,remaining)},ctx=ctx))
+                runs.append(result.get("status"))
+                staged.extend(result.get("delivery",{}).get("staged",[]))
             messages.append(msg)
             messages.append({"role":"tool","tool_call_id":call["id"],"content":encode(result)[:16000]})
-        return encode({"task_id":ticket,"agent":agent,"error":"独立任务已停止或达到轮次或时间上限。请先检查任务目录和已生成文件，不要重复执行。","exit_codes":runs,"staged":staged})
+        return encode({"agent":agent,"error":"独立任务已停止或达到轮次或时间上限。请先检查工作目录和已生成的文件，不要重复执行。","exit_codes":runs,"staged":staged})
     except Exception:
         return encode({"error":"无法完成编程委托，请检查模型连接和本轮工作容器。不要重复有副作用的命令。"})
     finally:
@@ -163,13 +172,17 @@ def report(args,**kwargs):
         delivery.stage(ctx,"正在用 XeLaTeX 排版 PDF…")
         original=delivery.find(ctx)
         revision=original.revision
-        data=post("compile",{"source":src},255)
+        # Typeset where the files are, so that a report can use every picture and table of the conversation.
+        name="report-"+secrets.token_hex(4)
+        office.work_file(name+".tex",src.encode(),ctx=ctx)
+        data=json.loads(run({"command":f"set -o pipefail; TEXINPUTS=.:/workspace: sh /opt/labrelay/tex/compile.sh <{name}.tex | base64 -d >{name}.pdf",
+            "timeout":150},ctx=ctx,background=True))
         if original.cancelled or original.revision!=revision:
             return encode({"note":"排版期间要求已变化，未发送旧版。请检查最新要求。"})
-        if not data.get("ok"):
+        if data.get("status")!=0:
             delivery.stage(ctx,"排版未通过，正在核对编译错误…")
-            return encode({"error":data.get("error","排版失败")})
-        pdf=base64.b64decode(data["pdf"],validate=True)
+            return encode({"error":"排版未通过。"+str(data.get("error") or data.get("output") or "")[-600:],"source":name+".tex"})
+        pdf=office.work_file(name+".pdf",ctx=ctx)
         if not pdf.startswith(b"%PDF-") or not pdf.rstrip().endswith(b"%%EOF"):raise ValueError("Incomplete PDF")
         title=report_stem(src)
         files={title+".pdf":pdf}
@@ -178,6 +191,9 @@ def report(args,**kwargs):
             archive=io.BytesIO()
             with zipfile.ZipFile(archive,"w",zipfile.ZIP_DEFLATED) as z:
                 z.writestr("main.tex",src.encode())
+                for used in set(re.findall(r"\\includegraphics\*?\s*(?:\[[^]]*\])?\s*\{([^{}]+)\}",src)):
+                    try:z.writestr(used,office.work_file(used,ctx=ctx))
+                    except office.Problem:pass
                 if standard:
                     for name in ("labtwin.sty","labtwin-plot.tex"):
                         z.writestr(name,Path(__file__).with_name(name).read_bytes())

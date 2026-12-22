@@ -40,8 +40,6 @@ class WorkspaceAPI(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(key,actions.workspace_id(dict(ALICE,message_id="om_follow_up")))
         for source in (BOB,dict(ALICE,thread_id="other"),dict(ALICE,chat_id="oc_dm",chat_type="dm")):
             self.assertNotEqual(key,actions.workspace_id(source))
-        self.assertNotEqual(key,actions.workspace_id(ALICE,"job"))
-        self.assertNotEqual(actions.workspace_id(ALICE,"job"),actions.workspace_id(BOB,"job"))
         for bad in (dict(ALICE,user_id="ou_unknown"),dict(ALICE,is_bot=True),dict(ALICE,chat_id="oc_other")):
             with self.assertRaises(actions.Problem):actions.workspace_id(bad)
         result=actions.request({"op":"workspace_share","file":"data.csv"},ALICE)
@@ -81,6 +79,26 @@ class WorkspaceAPI(unittest.IsolatedAsyncioTestCase):
             release.set()
             self.assertIn("done",(await job)["reply"])
 
+    def test_the_helper_works_where_the_attachments_are(self):
+        text="拟合这个\n\n<attachments note=\"x\">\n[1] 文件 T1.xlsx（5 KB） → /workspace/inbox/T1.xlsx\n</attachments>"
+        turn=delivery.begin(types.SimpleNamespace(message_id="om_one",source=types.SimpleNamespace(**ALICE),text=text))
+        asked=[];steps=iter(["labtwin-open inbox/a.png --pages 2-3","python fit.py",None])
+        def post(path,data,*rest):
+            asked.append(json.loads(json.dumps(data)));cmd=next(steps)
+            call=[{"id":"c","function":{"name":"lab_shell","arguments":json.dumps({"command":cmd})}}] if cmd else []
+            return {"choices":[{"message":{"role":"assistant","content":None if cmd else "T1 = 8 s","tool_calls":call}}]}
+        try:
+            with patch.object(research,"current",return_value=ALICE),patch.object(research,"post",post), \
+                 patch.object(research.attachments,"opened",return_value={"opened":"[[labtwin-media x]]"}) as opened, \
+                 patch.object(research,"run",return_value='{"status":0,"output":"8 s"}') as run:
+                done=json.loads(research.delegate({"agent":"codex","task":"拟合 T1"}))
+        finally:delivery.TURNS.clear()
+        self.assertEqual((done["result"],done["exit_codes"]),("T1 = 8 s",[0]))
+        self.assertIn("/workspace/inbox/T1.xlsx",asked[0]["messages"][1]["content"])
+        self.assertEqual(opened.call_args.args[0],{"files":["inbox/a.png"],"pages":"2-3"})
+        self.assertIn("labtwin-media",asked[1]["messages"][-1]["content"])
+        self.assertEqual(set(run.call_args.args[0]),{"command","timeout"})
+
     async def test_background_uses_owner_and_replies_to_original(self):
         with patch.object(plugin,"run",return_value='{"status":0,"output":"ready"}') as run, \
              patch.object(actions,"execute",wraps=actions.execute),patch.object(actions,"api",return_value={}) as api:
@@ -90,7 +108,7 @@ class WorkspaceAPI(unittest.IsolatedAsyncioTestCase):
                 await asyncio.sleep(.01)
             self.assertTrue(actions._job_status(ALICE,job)["delivered"])
             self.assertEqual(run.call_args.kwargs["ctx"],ALICE)
-            self.assertEqual(run.call_args.args[0]["task"],job)
+            self.assertNotIn("task",run.call_args.args[0])  # In the folder of the conversation.
             self.assertIn("/om_one/reply",api.call_args.args[1])
             with self.assertRaises(actions.Problem):actions._job_status(BOB,job)
 
@@ -151,7 +169,6 @@ class WorkerIntegration(unittest.TestCase):
         self.assertEqual(actions.work_file("data.txt",ctx=BOB),b"beta\n")
         for name in (path,"linked.txt","../data.txt","/etc/passwd","linked-dir/data.txt","fifo"):
             with self.assertRaises(actions.Problem):actions.work_file(name,ctx=BOB)
-        with self.assertRaises(actions.Problem):actions.work_file("data.txt",ctx=ALICE,task="new-task")
         token=actions.work_file("data.txt",ctx=ALICE,share=True)["token"]
         actions.work_file("shared.txt",ctx=BOB,token=token)
         self.assertEqual(actions.work_file("shared.txt",ctx=BOB),b"alpha\n")
@@ -161,10 +178,9 @@ class WorkerIntegration(unittest.TestCase):
         self.assertEqual(actions.work_file("data.txt",ctx=BOB),b"beta\n")
         self.assertEqual(actions.work_file("data.txt",ctx=ALICE),b"alpha\n")
 
-    def test_user_and_task_files_separate(self):
-        actions.work_file("result.csv",b"42",ctx=ALICE,task="test-task")
-        self.assertEqual(actions.work_file("result.csv",ctx=ALICE,task="test-task"),b"42")
-        with self.assertRaises(actions.Problem):actions.work_file("result.csv",ctx=ALICE)
-        with self.assertRaises(actions.Problem):actions.work_file("result.csv",ctx=BOB,task="test-task")
+    def test_user_files_separate(self):
+        actions.work_file("result.csv",b"42",ctx=ALICE)
+        self.assertEqual(actions.work_file("result.csv",ctx=ALICE),b"42")
+        with self.assertRaises(actions.Problem):actions.work_file("result.csv",ctx=BOB)
 
 if __name__=="__main__":unittest.main(verbosity=2)

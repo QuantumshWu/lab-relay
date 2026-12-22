@@ -254,7 +254,7 @@ def send_background(target,text,paths,read,still_authorized):
                 raise ValueError
             files[path]=item
         except Exception:
-            text+="\n部分后台任务附件未能读取，请按任务编号取回。"
+            text+="\n部分附件未能发出，文件仍在本会话的工作目录里。"
     async def post():
         if not still_authorized():return False
         turn=Turn(chat,mid,actor,"后台任务",meta,items=files)

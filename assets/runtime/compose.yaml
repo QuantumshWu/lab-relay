@@ -75,7 +75,7 @@ services:
         target: /opt/hermes/plugins/lab_shell/feishu_link.py
         read_only: true
         bind: {create_host_path: false}
-      # The image holds an older copy of these modules. Without a mount that copy would run.
+      # The image holds an older copy of every module. Without a mount that copy would run.
       - type: bind
         source: ./policy/attachments.py
         target: /opt/hermes/plugins/lab_shell/attachments.py
@@ -94,6 +94,21 @@ services:
       - type: bind
         source: ./policy/live.py
         target: /opt/hermes/plugins/lab_shell/live.py
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ./policy/research.py
+        target: /opt/hermes/plugins/lab_shell/research.py
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ./policy/learning.py
+        target: /opt/hermes/plugins/lab_shell/learning.py
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ./policy/audience.py
+        target: /opt/hermes/plugins/lab_shell/audience.py
         read_only: true
         bind: {create_host_path: false}
       - type: bind

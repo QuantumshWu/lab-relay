@@ -200,20 +200,20 @@ def size(n):
     return f"{n/1048576:.1f} MB" if n>=1048576 else f"{max(1,round(n/1024))} KB"
 
 
-def inspect(ctx,files,pages="",task=None):
+def inspect(ctx,files,pages=""):
     """Draw PDF pages and convert recordings in a disposable container without the gateway's files."""
     from . import run
     from .feishu_actions import work_file
     order=json.dumps({"files":files,"pages":pages},ensure_ascii=False)
     program=Path(__file__).read_text("utf8")
     result=json.loads(run({"command":"mkdir -p .labtwin-read && cat > .labtwin-read/read.py <<'LABTWIN_END'\n"+program+
-        "\nLABTWIN_END\n/opt/hermes/.venv/bin/python -IB .labtwin-read/read.py "+shlex.quote(order),"timeout":120,**({"task":task} if task else {})},ctx=ctx,background=True))
+        "\nLABTWIN_END\n/opt/hermes/.venv/bin/python -IB .labtwin-read/read.py "+shlex.quote(order),"timeout":120},ctx=ctx,background=True))
     found=re.search(r"LABTWIN_READ (\{.*\})",str(result.get("output") or ""))
     if not found:return {}
-    rows=json.loads(work_file(json.loads(found[1])["result"],ctx=ctx,task=task))
+    rows=json.loads(work_file(json.loads(found[1])["result"],ctx=ctx))
     for row in rows.values():
         for item in row.get("media",[]):
-            try:item["mark"]=keep(work_file(item["file"],ctx=ctx,task=task))[0]
+            try:item["mark"]=keep(work_file(item["file"],ctx=ctx))[0]
             except Exception:item["mark"]="（没有取到）"
     return rows
 
@@ -225,13 +225,19 @@ def block(entries):
     return f'<attachments note="{NOTE}">\n{body}\n</attachments>'
 
 
-def view(ctx,files,pages="",region=None,task=None,known=None):
+def handed(text):
+    """The attachments of a question for a coding agent. It has a context of its own, its instructions say how to open them."""
+    rows="\n".join(m[1] for m in re.finditer(r"<attachments\b[^>]*>\n(.*?)\n</attachments>",text,re.S))
+    return f"\n\n<attachments>\n{rows}\n</attachments>" if rows else ""
+
+
+def view(ctx,files,pages="",region=None,known=None):
     """Entries for block(): pictures, PDF pages and recordings for the agent's eyes and ears. `known` holds files that just arrived."""
     from .feishu_actions import work_file
     known=known or {};rows={};entries=[]
     others=[f for f in files if Path(f).suffix.lower() not in PICTURES]
     if others:
-        try:rows=inspect(ctx,others,pages,task)
+        try:rows=inspect(ctx,others,pages)
         except Exception:log.warning("A file could not be opened for a Feishu turn")
     for f in files:
         name=Path(f).name
@@ -241,7 +247,7 @@ def view(ctx,files,pages="",region=None,task=None,known=None):
                 label="文件 "+name+(f"（{row['facts']}）" if row.get("facts") else "")
                 text="\n".join(x for x in (*[m["title"]+" "+m["mark"] for m in row.get("media",[])],row.get("note")) if x)
                 entries.append((label,f,text));continue
-            data=known.get(f,(0,None))[1] or work_file(f,ctx=ctx,task=task)
+            data=known.get(f,(0,None))[1] or work_file(f,ctx=ctx)
             if region:
                 from PIL import Image,ImageOps
                 with DRAWING,ImageOps.exif_transpose(picture(data)) as im:
@@ -266,7 +272,7 @@ def opened(a,ctx):
     if region is not None and (not isinstance(region,list) or len(region)!=4 or any(type(v) not in (int,float) for v in region) or region[0]>=region[2] or region[1]>=region[3]):
         raise Problem("region 应为 [左,上,右,下] 像素。")
     files=[f.removeprefix("/workspace/") for f in files]
-    return {"opened":block(view(ctx,files,pages,region,a.get("task")))}
+    return {"opened":block(view(ctx,files,pages,region))}
 
 
 # What a Feishu message contains
