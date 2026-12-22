@@ -13,6 +13,8 @@ import uuid
 import threading
 import queue
 import re
+import selectors
+import socket
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -42,27 +44,27 @@ class Busy(Exception):
 
 
 # One random route per admitted Feishu turn. These keys never enter an LLM
-# prompt or a chat history. A follow-up may supersede a model decision while
-# it is still being generated; completed tools are never replayed.
+# prompt or a chat history.
 ACTIVE=threading.local()
 ROUTES={}
 ROUTE_LOCK=threading.RLock()
 
 
 class Live:
-    def __init__(self):
+    """What the gateway may know about the model's work on one turn."""
+    def __init__(self,helper=True):
         self.at=time.monotonic()
-        self.rev=0
-        self.notes=[]
         self.stopped=False
-        self.preview=""
-        self.answered=False
+        self.step={}  # The part that is written so far. Empty while the model thinks.
+        self.say=""
+        self.said=0  # Finished steps that said something.
         self.request=None
-        self.accepted=0
-        self.seen=set()
+        self.helper=Live(False) if helper else None  # It can work while the model itself thinks.
+
+    def view(self):return {"step":self.step,"say":self.say,"said":self.said}
 
 
-def flow(token,op="status",text="",mid=""):
+def flow(token,op="status"):
     if not isinstance(token,str) or not re.fullmatch("[a-f0-9]{32}",token):raise ValueError("invalid route")
     with ROUTE_LOCK:
         if op=="close":
@@ -73,71 +75,62 @@ def flow(token,op="status",text="",mid=""):
                 if time.monotonic()-v.at>7200:ROUTES.pop(k,None)
         if token not in ROUTES and len(ROUTES)>=512:raise Busy()
         r=ROUTES.setdefault(token,Live())
-        if op in ("amend","stop") and mid not in r.seen:
-            if not isinstance(mid,str) or not mid or len(mid)>200:raise ValueError()
-            if r.answered or r.stopped:return {"late":True}
-            if op=="amend":
-                if not isinstance(text,str) or not text.strip() or len(text)>60000 or len(r.notes)>=32:raise ValueError()
-                r.notes.append(text)
-            else:r.stopped=True
-            r.seen.add(mid)
-            r.rev+=1
-            r.preview=""
-            if r.request:
-                owner,key=r.request
-                owner.interrupt(key)
-        return {"preview":r.preview,"rev":r.rev,"accepted":r.accepted,"stopped":r.stopped}
+        if op=="stop":
+            for one in (r,r.helper):
+                one.stopped=True
+                one.step={}
+                if one.request:
+                    owner,key=one.request
+                    owner.interrupt(key)
+        return {**r.view(),"helper":r.helper.view(),"stopped":r.stopped}
+
+
+STOPPED={"role":"assistant","content":"已停止接收后续操作。"},"stop"
 
 
 def routed_completion(body,token):
     if not token:return completion(body)
     flow(token)
-    with ROUTE_LOCK:r=ROUTES[token]
-    while True:
-        with ROUTE_LOCK:
-            rev=r.rev
-            if r.stopped:return {"role":"assistant","content":"已停止接收后续操作。"},"stop"
-            request=dict(body)
-            if r.notes:
-                extra="\n".join(r.notes)
-                messages=list(body["messages"])
-                # Keep tool receipts after their originating user request.
-                # Moving the user boundary past an attachment would hide it.
-                for i in range(len(messages)-1,-1,-1):
-                    if messages[i].get("role")=="user":
-                        messages[i]={**messages[i],"content":flatten(messages[i].get("content"))+
-                            "\n同一提问人对本轮任务的最新补充。优先遵从新条件，复用仍有效的结果，不重复有副作用的操作。\n"+extra}
-                        break
-                request["messages"]=messages
-            r.preview=""
-            r.accepted=rev
-        deadline=body.get("labtwin_deadline") if body.get("labtwin_coder") else None
-        if deadline is not None:
-            if type(deadline) not in (int,float) or not 0<deadline-time.monotonic()<=1101:
-                raise CodingError("委派已到时。请先核对已有结果。")
-        ACTIVE.deadline=deadline
-        ACTIVE.current=(r,rev)
-        try:
-            try:result=completion(request)
-            except Exception:
-                with ROUTE_LOCK:
-                    if r.rev!=rev:continue
-                raise
-        finally:
-            ACTIVE.current=None
-            ACTIVE.deadline=None
-        with ROUTE_LOCK:
-            if r.rev!=rev:continue
-            if not body.get("labtwin_coder") and result[1]=="stop":r.answered=True
-            else:r.preview=""
-            return result
+    coder=bool(body.get("labtwin_coder"))
+    r=ROUTES[token].helper if coder else ROUTES[token]
+    r.step={}
+    deadline=body.get("labtwin_deadline") if coder else None
+    if deadline is not None:
+        if type(deadline) not in (int,float) or not 0<deadline-time.monotonic()<=1101:
+            raise CodingError("委派已到时。请先核对已有结果。")
+    if r.stopped:return STOPPED
+    ACTIVE.deadline=deadline
+    ACTIVE.current=r
+    try:result=completion(body)
+    except Exception:
+        if r.stopped:return STOPPED
+        raise
+    finally:
+        ACTIVE.current=None
+        ACTIVE.deadline=None
+    if r.stopped:return STOPPED
+    with ROUTE_LOCK:
+        if coder or result[1]!="stop":  # The text of an answer stays until it is delivered.
+            r.step={}
+            if result[1]!="stop" and result[0].get("content"):r.say,r.said=result[0]["content"],r.said+1
+    return result
+
+
+def gone(sock):
+    """Whether the caller has hung up, for example because new words arrived and Hermes asks again."""
+    if sock is None:return False
+    try:
+        with selectors.DefaultSelector() as s:
+            s.register(sock,selectors.EVENT_READ)
+            return bool(s.select(0)) and sock.recv(1,socket.MSG_PEEK)==b""
+    except (OSError,ValueError):return True
 
 
 class Bridge:
     """Bound waiting callers separately from active work. Serialize writes,
     never the model calls. A late, duplicate or unknown reply has no recipient.
     """
-    def __init__(self, width, queue_timeout=60, reply_timeout=255, compile_timeout=180):
+    def __init__(self, width, queue_timeout=60, reply_timeout=790, compile_timeout=180):
         if type(width) is not int or not 1 <= width <= 16:
             raise ValueError("invalid parallelism")
         self.width = width
@@ -168,7 +161,7 @@ class Bridge:
         elif lane=="compile":
             waiting,width,timeout=self.compile_waiting,1,self.compile_timeout
         else:
-            waiting,width,timeout=self.waiting,self.width,790 if payload.get("long_turn") else self.reply_timeout
+            waiting,width,timeout=self.waiting,self.width,self.reply_timeout
         def ready():
             # PDF compilation runs in a separate short-lived container. It must
             # never take a model slot or block the head of the model queue.
@@ -198,15 +191,21 @@ class Bridge:
                 self.changed.notify_all()
         try:
             if active:
-                r,rev=active
                 with ROUTE_LOCK:
-                    r.request=(self,key)
-                    if r.rev!=rev:self.interrupt(key)
-            try:
-                response = answer.get(timeout=bounded(timeout))
-            except queue.Empty:
-                if active:self.interrupt(key)
-                raise TimeoutError("owner response timed out") from None
+                    active.request=(self,key)
+                    if active.stopped:self.interrupt(key)
+            until=time.monotonic()+bounded(timeout)
+            while True:
+                try:
+                    response = answer.get(timeout=max(0,min(.5,until-time.monotonic())))
+                    break
+                except queue.Empty:
+                    left=active and gone(getattr(ACTIVE,"caller",None))
+                    if not left and time.monotonic()<until:continue
+                    # Nobody waits for this any more. Do not let it use up the quota and a place in the queue.
+                    if active:self.interrupt(key)
+                    if left:raise ConnectionError("the caller has left") from None
+                    raise TimeoutError("owner response timed out") from None
             if response is None:
                 raise ConnectionError("owner disconnected")
             if type(response.get("side")) is int:self.side=response["side"]
@@ -214,7 +213,7 @@ class Bridge:
         finally:
             if active:
                 with ROUTE_LOCK:
-                    if r.request==(self,key):r.request=None
+                    if active.request==(self,key):active.request=None
             with self.changed:
                 self.pending.pop(key, None)
                 self.preview.pop(key,None)
@@ -234,10 +233,11 @@ class Bridge:
             raise ValueError("bad response id")
         if frame.get("event")=="preview":
             with self.changed:active=self.preview.get(key)
-            if active and isinstance(frame.get("text"),str):
-                r,rev=active
+            if active:
                 with ROUTE_LOCK:
-                    if r.rev==rev and not r.stopped:r.preview=frame["text"][:6000]
+                    if active.request==(self,key) and not active.stopped:
+                        active.step={k:frame[k] for k in ("action","say","files","lines","text") if k in frame}
+                        if frame.get("say"):active.say=str(frame["say"])
             return
         with self.changed:
             target = self.pending.pop(key, None)
@@ -295,6 +295,23 @@ def flatten(content):
     return ""
 
 
+# Words that arrived during the task (live.py), with what Hermes puts around them.
+_ADDED=re.compile(r"\s*(?:\[Context from the interrupted assistant response\](?:(?!<added\b).)*)?(?:\[(?:OUT-OF-BAND USER MESSAGE|Additional user correction\])[^\n]*\n)?"
+                  r"<added\b[^>]*>\n(.*?)\n</added>(?:\n\[/OUT-OF-BAND USER MESSAGE\])?",re.S)
+
+
+def asked(messages):
+    """The question under way together with everything its author added since. Hermes joins two user rows in a row."""
+    said=[]
+    for m in reversed(messages):
+        if m["role"]!="user":continue
+        said+=_ADDED.findall(m["content"])[::-1]
+        first=_ADDED.sub("",m["content"]).strip()
+        if first or "<added" not in m["content"]:
+            said.append(first);break
+    return "\n".join(reversed(said))
+
+
 def convert(body):
     # Do not forward optional SDK fields, raw headers, identities or paths.
     messages = []
@@ -323,105 +340,11 @@ def convert(body):
     if coder is not None and (coder not in ("codex","claude") or body.get("labtwin_research") is not True
                               or set(tools)!={"lab_shell"}):
         raise ValueError("Invalid coding tool")
-    question=attachments.words(next((m["content"] for m in reversed(messages) if m["role"]=="user"),""))
-    extended=bool(body.get("labtwin_research") is True or
-                  "lab_report" in tools and re.search(r"pdf|[xluae]*latex|lab_report|排版|报告|讲义|推导|文稿|论文",question,re.I))
-    return {"type":"completion","messages":messages,**({"media":media} if media else {}),"long_turn":extended,"learn":learn,
+    return {"type":"completion","messages":messages,**({"media":media} if media else {}),"learn":learn,
             "host":"lab_host" in tools, "instrument":"lab_instrument" in tools, "coder":coder,
             "shell":"lab_shell" in tools, "reference":"lab_reference" in tools,
             "delegate":"lab_delegate" in tools, "report":"lab_report" in tools,
             "feishu":tools.get("lab_feishu",{}).get("description","")[:4000]}
-
-
-_WORK = r"/workspace/(?:[\w.()-]+/)*[\w.() -]+?\.(?:png|jpe?g|gif|webp|csv|pdf|zip|xlsx|pptx|docx|py|svg|txt|md|json|ipynb|tsv|np[yz]|mat|h5|hdf5|tiff?|eps|dat|log|ya?ml|m)"
-_MEDIA = re.compile(r"(?:MEDIA\s*[:：]\s*[\x60\"']?|\!?\[[^\]\n]*\]\(|\x60|(?<![\w/]))("+_WORK+r")(?:[\x60\"']|\))?(?![\w./])",re.I)
-
-
-_FIGURE = r".{0,22}(?:曲线|图像|图表|示意图|散点图|光谱|振荡图|张图|幅图|个图|这图|作图)"
-# 给出, 输出 or 做 ask for a figure only when it is their object: not 给出光谱的原理, not 激光器输出光谱.
-_WANT_PLOT = re.compile(
-    r"(?:画|绘制|给我看|(?<![器机仪的])(?:生成|显示|展示))(?!出?来?的)"+_FIGURE+
-    r"|(?:补|做(?=[一个张幅成出]|[^的]{0,8}图(?!像))|发(?!射|光|散|给?你)|(?<![器机仪的])(?:给|输出)(?!你|了|定|出?的))"+_FIGURE+r"(?:图片?)?(?=$|[\s、和及与给来看吧吗呢啊呀呗哈啦哦嘛谢出以随长]|变化|的图|对比|说明|发[我给到])"
-    r"|画一下|画出来(?!的)|画图(?![时用的])|作图|可视化|\b(?:plot|visuali[sz]e)\b"
-    r"|\b(?:graph|scatterplot|histogram)\b(?!\s+(?!(?:of|for|the|it|this|with|showing|please|vs)\b)\w)",re.I)
-_SHOW_RESULT = re.compile(r"图呢|图在哪里|拉比.{0,12}给我看|算.{0,30}(?:振荡|衍射|光谱|曲线).{0,12}(?:看|展示)")
-_CLAUSE = re.compile(r"[，。；！？\n,;!?]|并|再|然后|同时|\b(?:and|then)\b",re.I)
-# The rest of a clause after such a word asks about a figure. 怎么没画图 still asks for one.
-_ABOUT = re.compile(r"(?:什么|怎么)(?!没|不)|为[何啥]|怎样|如何|哪|是否|解释|\b(?:what|why|how|explain)\b",re.I)
-_SKIP_PLOT = re.compile(r"(?:不用|无需|不必|不要|先不|不想).{0,12}(?:画|图|绘制|可视化)|只(?:要|给|用|需).{0,6}(?:公式|文字|代码|数据)|\b(?:no plot|code only|text only|don.t plot)\b",re.I)
-_PICTURE = re.compile(r"\.(?:png|jpe?g|gif|webp)$",re.I)
-
-
-def wants_plot(question):
-    return not _SKIP_PLOT.search(question) and bool(_SHOW_RESULT.search(question) or any(
-        _WANT_PLOT.search(_ABOUT.split(clause,maxsplit=1)[0]) for clause in _CLAUSE.split(question)))
-
-
-def output_context(request):
-    """Consult delivery results only from the current user turn. Ignore stdout,
-    earlier replies and copied code. Tool results can be top-level or nested."""
-    import learning
-    staged=set()
-    attempts=set()
-    question=""
-    for m in reversed(request["messages"]):
-        if m["role"]=="user":
-            import attachments
-            # Hermes merges the saved preferences into the message. They request nothing, and neither does an attached file.
-            question=re.sub(re.escape(learning.STYLE)+r"\{[^{}]{0,2000}\}","",attachments.words(m["content"]))
-            break
-        if m["role"]=="assistant":
-            for line in m["content"].splitlines():
-                if not line.startswith("lab_feishu "):continue
-                try:
-                    action=json.loads(json.loads(line[11:])["request"])
-                    if action.get("op")=="attach":
-                        attempts.update(p for p in action.get("files",[]) if isinstance(p,str))
-                except (ValueError,TypeError,KeyError,AttributeError):pass
-        if m["role"]!="tool":continue
-        try:
-            data=json.loads(m["content"])
-            info=data.get("delivery",data)
-            staged.update(p for p in info.get("staged",[]) if isinstance(p,str))
-        except (ValueError,TypeError,AttributeError):pass
-    return question,staged,attempts
-
-
-def attachment_turn(request,reply,context=None):
-    """Resolve explicit MEDIA and plot links against the current work service.
-    A path mentioned in a discussion is not authorization to send a file."""
-    text=reply["value"]
-    hits=list(_MEDIA.finditer(text))
-    if not hits:return None
-    question,staged,attempted=context or output_context(request)
-    matches=[]
-    for match in hits:
-        path=match[1]
-        if any(part.startswith(".") for part in path.split("/")):continue
-        explicit=match[0].upper().startswith(("MEDIA","!["))
-        if explicit or wants_plot(question) and _PICTURE.search(path) or re.search("发给?我|给我下载|附带|下载|附件|传给?我|发送|attach",question,re.I):
-            if path not in matches:matches.append(path)
-    requested=[p for p in matches if p not in attempted and p.rsplit("/",1)[1] not in staged]
-    if request["feishu"] and requested and len(attempted)<8:
-        item=json.dumps({"op":"attach","files":requested[:8]},ensure_ascii=False)
-        return {"type":"function","id":"call_"+uuid.uuid4().hex,
-                "function":{"name":"lab_feishu","arguments":json.dumps({"request":item},ensure_ascii=False)}}
-    if matches or staged:
-        reply["value"]=_MEDIA.sub(lambda m:"" if m[1] in matches or m[1].rsplit("/",1)[1] in staged else m[0],text).strip() or (
-            "结果见附件。" if staged else "文件未能交付，请检查工作区。")
-    return None
-
-
-def needs_plot(request,reply,ctx):
-    question,staged,attempted=ctx
-    if (any(name.lower().endswith(".pdf") for name in staged)
-        and not re.search(r"\bpng\b|单独.{0,4}(?:图片|图表)|另附.{0,4}图",question,re.I)):
-        return False
-    return (request["shell"] and request["feishu"] and reply.get("action")=="answer"
-        and not attempted and not any(_PICTURE.search(p) for p in staged)
-        and wants_plot(question)
-        and not _MEDIA.search(reply["value"])
-        and not re.search(r"请提供|请补充|还需|缺少|缺失|无法|失败|请上传|请确认|[?？]\s*$",reply["value"]))
 
 
 class CodingError(Exception):
@@ -442,13 +365,28 @@ def failed(text):
     return {"role":"assistant","content":text+"\n"+learning.FAILED},"stop"
 
 
+# Failures of the connection rather than of the question. Asking again has no side effects.
+PASSING={"network","invalid"}
+# Failures that a picture or recording in the question can cause. It stays in the history and must not block the chat.
+REFUSED={"request","length","policy","invalid","other"}
+
+
+def ask(request):
+    reply=exchange(request)
+    if reply.get("action")=="error" and reply.get("code") in PASSING:reply=exchange(request)
+    if reply.get("action")=="error" and request.get("media") and reply.get("code") in REFUSED:
+        note={"role":"developer","content":"The attached pictures or recordings could not be delivered. Say so plainly and answer what is possible without them."}
+        reply=exchange({**{k:v for k,v in request.items() if k!="media"},"messages":[*request["messages"],note]})
+    return reply
+
+
 def completion(body):
     request = convert(body)
     latest = request["messages"][-1]
     if request["reference"] and not request["learn"] and not request["coder"]:
         try:
             import attachments,learning
-            question=attachments.words(next((m["content"] for m in reversed(request["messages"]) if m["role"]=="user"),""))
+            question=attachments.words(asked(request["messages"]))
             knowledge=learning.context(question)
             if knowledge:request["messages"].insert(0,{"role":"tool","content":knowledge})
         except Exception:
@@ -458,60 +396,40 @@ def completion(body):
         # A timed-out plugin must never be replayed as an LLM-generated tool call.
         return {"role":"assistant","content":"未能确认本次执行结果。请核对工作文件，避免重复执行。"}, "stop"
     try:
-        reply = exchange(request)
-        said=str(reply.get("message",""))
-        if request.get("media") and reply.get("action")=="error" and not re.search("超时|已停止|限流|登录",said):
-            if re.search("有效结果|连接|网络",said):reply=exchange(request)  # Not about the picture. Ask once more.
-            if reply.get("action")=="error":
-                # A picture stays in the history. One that the model service refuses must not block this chat for good.
-                note={"role":"developer","content":"The attached pictures or recordings could not be delivered. Say so plainly and answer what is possible without them."}
-                reply=exchange({**{k:v for k,v in request.items() if k!="media"},"messages":[*request["messages"],note]})
+        reply = ask(request)
     except TimeoutError:
         if request["coder"]:raise CodingError("编程助手等待超时，请先检查已有结果。")
         return failed("本轮模型等待超时。请让我根据已有结果继续，避免重复执行任务。")
     if reply.get("action")=="error":
         said=reason(reply.get("message"))
         if request["coder"]:raise CodingError((said or "编程助手当前不可用，请核对登录与额度。")+"不要重复有副作用的任务。")
-        if "超时" in str(reply.get("message")):return failed("本轮模型生成超时。请让我从已有结果继续，未自动重做计算。")
+        if reply.get("code")=="slow":return failed("本轮模型生成超时。请让我从已有结果继续，未自动重做计算。")
         # An auxiliary call, such as the compression of a long history, has neither
         # tools nor a turn. The sentence would be stored as its result.
         if not request["shell"] and not getattr(ACTIVE,"current",None):raise ValueError("no model output")
         return failed(said or "本机助手暂时无法回答。")
     if not isinstance(reply.get("value"),str) or not reply["value"].strip():
         raise ValueError("no model output")
-    ctx=output_context(request)
-    if needs_plot(request,reply,ctx):
-        # Exactly one model correction per missed final, no automatic command
-        # replay. The model chooses a new plotting action or explains the gap.
-        supplement={"role":"developer","content":
-            "The user requested a visual demonstration. No image is staged for this turn. "
-            "Use one lab_shell action to compute and save the requested plot as a PNG in "
-            "os.environ['LABTWIN_OUTPUT_DIR'], using existing data when available. "
-            "Do not repeat any side effects or invent experimental data. If inputs are missing "
-            "explain what is needed. Do not claim that an image was sent."}
-        try:corrected=exchange({**request,"messages":[*request["messages"],supplement]})
-        except Exception:corrected={}  # A replay by Hermes would lose the finished answer.
-        if corrected.get("action") in ("answer","shell","codex","claude","report") and isinstance(corrected.get("value"),str) and corrected["value"].strip():
-            reply=corrected
-        if needs_plot(request,reply,ctx):
-            reply["value"]="本次未能生成可发送的图片。\n\n"+reply["value"]
     action = reply.get("action")
+    # What the model says beside a step stays in the history. The gateway shows it.
+    say=str(reply.get("say") or "").strip() or None
     if action in ("codex","claude") and request["delegate"]:
         arguments=json.dumps({"agent":action,"task":reply["value"]},ensure_ascii=False)
-        return {"role":"assistant","content":None,"tool_calls":[{"type":"function","id":"call_"+uuid.uuid4().hex,
+        return {"role":"assistant","content":say,"tool_calls":[{"type":"function","id":"call_"+uuid.uuid4().hex,
                 "function":{"name":"lab_delegate","arguments":arguments}}]}, "tool_calls"
     fields = {"host":"command", "instrument":"request", "report":"source", "feishu":"request", "reference":"id", "shell":"command"}
     if action in fields and request[action]:
         arguments = json.dumps({fields[action]:reply["value"]}, ensure_ascii=False)
         call = {"type":"function","id":"call_"+uuid.uuid4().hex,
                 "function":{"name":"lab_"+action,"arguments":arguments}}
-        return {"role":"assistant","content":None,"tool_calls":[call]}, "tool_calls"
+        return {"role":"assistant","content":say,"tool_calls":[call]}, "tool_calls"
     if reply.get("action") != "answer":
         raise ValueError("invalid model turn")
-    attachment=attachment_turn(request,reply,ctx)
-    if attachment:return {"role":"assistant","content":None,"tool_calls":[attachment]},"tool_calls"
-    clean=re.sub(r"(?im)^\s*MEDIA\s*[:：].*$","",reply["value"]).strip()
-    return {"role":"assistant","content":clean or "未能传送指定文件。"}, "stop"
+    text=reply["value"]
+    if getattr(ACTIVE,"current",None):
+        import delivery
+        text=delivery.sealed(text,reply.get("files") or [],reply.get("covers") or [])
+    return {"role":"assistant","content":text}, "stop"
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -546,7 +464,7 @@ class Handler(BaseHTTPRequestHandler):
                                    else {"error":{"message":"Request too large."}},413)
             body=json.loads(self.rfile.read(n))
             if control:
-                return self.result(flow(body.get("token"),body.get("op","status"),body.get("text",""),body.get("mid","")))
+                return self.result(flow(body.get("token"),body.get("op","status")))
             if job:
                 if not isinstance(body,dict):return self.result({"error":"无效的工作请求。"},400)
                 host=body.get("target") in ("windows","instrument")
@@ -570,6 +488,7 @@ class Handler(BaseHTTPRequestHandler):
                         raise ValueError("Invalid report")
                     return self.result({"ok":True,"pdf":pdf})
                 return self.result({"ok":False,"error":str(report.get("error","报告编译未完成。"))[:4096]})
+            ACTIVE.caller=self.connection
             msg, finish=routed_completion(body,self.headers.get("X-LabTwin-Turn"))
             stream=bool(body.get("stream"))
             fields={"id":"chatcmpl-"+uuid.uuid4().hex, "created":int(time.time()), "model":MODEL,

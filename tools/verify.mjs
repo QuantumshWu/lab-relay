@@ -20,6 +20,7 @@ run('python',['-B','tests/test_delivery.py'])
 run('python',['-B','tests/feishu_office.py'])
 run('python',['-B','tests/test_model_parallel.py'])
 run('python',['-B','tests/test_live.py'])
+run('python',['-B','tests/test_learning.py'])
 run('python',['-B','tests/test_roster.py'])
 run('python',['-B','tests/bridge_e2e.py','--exe',file])
 if(process.argv.includes('--claude-local')){

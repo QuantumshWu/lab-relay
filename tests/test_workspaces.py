@@ -52,32 +52,42 @@ class WorkspaceAPI(unittest.IsolatedAsyncioTestCase):
             actions.confirm("确认 "+code,ALICE)
             self.assertEqual(bridge.call_count,1)
 
-    def test_bytes_and_ownership(self):
-        event=types.SimpleNamespace(message_id="om_one",source=types.SimpleNamespace(**ALICE),text="report")
-        t=delivery.begin(event)
+    def test_a_report_and_windows_files_land_in_the_folder_of_the_conversation(self):
+        delivery.begin(types.SimpleNamespace(message_id="om_one",source=types.SimpleNamespace(**ALICE),text="report"))
+        files={"plot.png":b"png"}
+        def work(name,data=None,*,ctx,**more):
+            self.assertEqual(ctx,ALICE)
+            if data is not None:files[name]=data
+            elif name not in files:raise actions.Problem("工作文件不可用。")
+            return files[name]
+        def run(args,**more):
+            files[re.search("base64 -d >(.*)$",args["command"])[1].strip("'")]=b"%PDF-1.7 %%EOF"
+            return '{"status":0}'
+        source=r"\documentclass{article}\title{T1 拟合}\begin{document}\includegraphics{plot.png}\end{document}"
         try:
-            report={"notes.pdf":b"%PDF-test", "notes.tex":b"hello"}
-            self.assertEqual(delivery.attach_bytes(ALICE,report)["staged"],["notes.pdf"])
-            self.assertEqual(len(t.items),1)
-            t.question="请提供报告和 LaTeX 源码"
-            self.assertEqual(delivery.attach_bytes(ALICE,{"notes.tex":report["notes.tex"]})["staged"],["notes.tex"])
-            self.assertIn("error",delivery.attach_bytes(dict(ALICE,user_id="ou_bob"),report))
-            self.assertIn("error",delivery.attach_bytes(ALICE,{"../report.tex":b"bad"}))
-            self.assertEqual(len(t.items),2)
+            with patch.object(research,"current",return_value=ALICE),patch.object(actions,"work_file",work),patch.object(research,"run",run), \
+                 patch.object(research,"caller",return_value=("a"*64,False)),patch.object(research,"post",return_value={"status":0,"files":{"out 1.csv":"MSwy"}}):
+                made=json.loads(research.report({"source":source}))
+                pc=json.loads(research.local_task({"request":"{}"},"instrument","request"))
         finally:delivery.TURNS.clear()
+        self.assertRegex(made["files"][0],r"^report-[0-9a-f]{8}/T1 拟合\.pdf$")
+        with research.zipfile.ZipFile(research.io.BytesIO(files[made["source_zip"]])) as z:
+            self.assertEqual(set(z.namelist()),{"main.tex","plot.png","README.txt"})
+        self.assertRegex(pc["files"][0],r"^windows-[0-9a-f]{8}/out 1\.csv$")
+        self.assertEqual(files[pc["files"][0]],b"1,2")
 
     async def test_direct_commands_never_block_the_event_loop(self):
         import threading
         release=threading.Event()
         def run(*args,**kwargs):
             release.wait(1)
-            return '{"status":0,"output":"done"}'
+            return '{"status":0,"output":"done","files":["a.png"]}'
         with patch.object(plugin,"run",run):
             job=asyncio.create_task(plugin.async_admitted(platform="feishu",source=ALICE,text="!run sleep 1"))
             await asyncio.sleep(.02)
             self.assertFalse(job.done())
             release.set()
-            self.assertIn("done",(await job)["reply"])
+            self.assertEqual(delivery.opened((await job)["reply"]),("退出码 0\ndone",["a.png"],[]))
 
     def test_the_helper_works_where_the_attachments_are(self):
         text="拟合这个\n\n<attachments note=\"x\">\n[1] 文件 T1.xlsx（5 KB） → /workspace/inbox/T1.xlsx\n</attachments>"
@@ -104,13 +114,13 @@ class WorkspaceAPI(unittest.IsolatedAsyncioTestCase):
              patch.object(actions,"execute",wraps=actions.execute),patch.object(actions,"api",return_value={}) as api:
             job=actions.request({"op":"background","command":"echo ready"},ALICE)["started"]
             for _ in range(100):
-                if actions._job_status(ALICE,job).get("delivered"):break
+                if actions.job_of(ALICE,job).delivered:break
                 await asyncio.sleep(.01)
-            self.assertTrue(actions._job_status(ALICE,job)["delivered"])
+            self.assertTrue(actions.job_of(ALICE,job).delivered)
             self.assertEqual(run.call_args.kwargs["ctx"],ALICE)
             self.assertNotIn("task",run.call_args.args[0])  # In the folder of the conversation.
             self.assertIn("/om_one/reply",api.call_args.args[1])
-            with self.assertRaises(actions.Problem):actions._job_status(BOB,job)
+            with self.assertRaises(actions.Problem):actions.job_of(BOB,job)
 
 
 @unittest.skipUnless(LIVE,"requires disposable Docker fixture")

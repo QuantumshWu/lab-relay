@@ -12,15 +12,27 @@ fn exposed(reply:&Value,home:Option<PathBuf>)->bool{
             .any(|l|!l.trim_start().starts_with('#')&&l.contains("mcp_servers"))))
 }
 
-fn answer_prefix(raw:&str)->Option<String>{
+/// A step that is still being written, as far as it can be read.
+fn partial(raw:&str)->Option<Value>{
     let raw=raw.trim_start();
-    if !raw.starts_with('{')||!raw.contains("\"answer\""){return None}
-    let v=serde_json::from_str::<Value>(raw).or_else(|_|serde_json::from_str(&format!("{raw}\"}}"))).ok()?;
-    if v["action"]!="answer"{return None}
-    let s=v["value"].as_str()?.trim();
-    if s.is_empty()||s.starts_with(['{','['])||s.contains("<think")||s.contains("MEDIA:")||
-        workspace::looks_private(s){return None}
-    Some(s.chars().take(6000).collect())
+    if !raw.starts_with('{'){return None}
+    ["","}","\"}","]}","\"]}"].iter().find_map(|end|serde_json::from_str::<Value>(&format!("{raw}{end}")).ok())
+}
+
+/// What may be shown of it. A script or a report can take a minute to write: its kind and its length, never its content.
+fn progress(raw:&str)->Option<Value>{
+    let step=partial(raw)?;
+    let action=step["action"].as_str().filter(|a|ACTIONS.contains(a))?;
+    let public=|key:&str|step[key].as_str().map(str::trim).filter(|s|!s.is_empty()&&!s.starts_with(['{','['])&&!s.contains("<think")&&
+        !s.contains("MEDIA:")&&!workspace::looks_private(s)).map(|s|s.chars().take(6000).collect::<String>());
+    let mut news=json!({"action":action});
+    if let Some(s)=public("say"){news["say"]=json!(s)}
+    if let Some(value)=step["value"].as_str(){
+        news["lines"]=json!(value.lines().count());
+        // The list of files is complete once the answer itself has begun.
+        if action=="answer"{news["files"]=step["files"].clone();if let Some(s)=public("value"){news["text"]=json!(s)}}
+    }
+    Some(news)
 }
 
 fn send(w:&mut impl Write,v:Value)->Res<()>{
@@ -46,7 +58,7 @@ fn parts(codex:bool,input:&str,media:&[Value])->Vec<Value>{
 }
 
 pub(super) fn generate(mut cmd:Command,codex:bool,input:&str,media:&[Value],settings:&Value,
-        closed:&AtomicBool,seconds:u64,preview:&dyn Fn(&str))->Res<String>{
+        closed:&AtomicBool,seconds:u64,preview:&dyn Fn(Value))->Res<String>{
     let cwd=work()?;
     let mut child=cmd.current_dir(&cwd).stdin(Stdio::piped()).stdout(Stdio::piped())
         .stderr(Stdio::piped()).spawn().map_err(|_|LAUNCH)?;
@@ -109,9 +121,8 @@ pub(super) fn generate(mut cmd:Command,codex:bool,input:&str,media:&[Value],sett
                     Some(2)=>{
                         if exposed(&msg["result"],crate::materials::home("codex")){return Err(OLD_CODEX.into())}
                         primary=msg["result"]["thread"]["id"].as_str().ok_or(INVALID)?.to_owned();
-                        let schema:Value=serde_json::from_str(SHAPE).map_err(|_|INVALID)?;
                         send(w,json!({"id":3,"method":"turn/start","params":{"threadId":primary,
-                            "input":parts(true,input,media),"outputSchema":schema}}))?;
+                            "input":parts(true,input,media),"outputSchema":shape()}}))?;
                         continue
                     }
                     _=>()
@@ -147,12 +158,12 @@ pub(super) fn generate(mut cmd:Command,codex:bool,input:&str,media:&[Value],sett
             if let Some(delta)=chunk{
                 if partial.len()+delta.len()>LIMIT{return Err(INVALID.into())}
                 partial.push_str(delta);
-                if last.is_none_or(|s|s.elapsed()>=Duration::from_millis(240))&&let Some(text)=answer_prefix(&partial){
-                    preview(&text);last=Some(Instant::now())
+                if last.is_none_or(|s|s.elapsed()>=Duration::from_millis(240))&&let Some(news)=progress(&partial){
+                    preview(news);last=Some(Instant::now())
                 }
             }
         }
-        Err(if closed.load(Ordering::Acquire){"本轮生成已停止。"}else if start.elapsed().as_secs()>=seconds{SLOW}else{INVALID}.into())
+        Err(if closed.load(Ordering::Acquire){STOPPED}else if start.elapsed().as_secs()>=seconds{SLOW}else{INVALID}.into())
     })();
     let _=child.kill();let _=child.wait();drop(owner);
     if result.as_ref().err().is_some_and(|s|s==INVALID){
@@ -198,12 +209,19 @@ mod tests{
         assert!(claude[3]["text"].as_str().unwrap().contains("听不了语音"));
         assert_eq!(parts(true,"问题",&[]).len(),1);
     }
-    #[test]fn only_public_answer_text_is_previewed(){
-        assert_eq!(answer_prefix(r#"{"action":"answer","value":"中文\n第一段"#).as_deref(),Some("中文\n第一段"));
-        assert_eq!(answer_prefix(r#"{"action":"answer","value":"第一\"项"}"#).as_deref(),Some("第一\"项"));
-        for arg in [r#"{"action":"shell","value":"echo test"#,r#"{"action":"host","value":"abc"#,
-            r#"{"action":"report","value":"Tex"#,r#"{"value":"unknown"#,r#"{"action":"answer","value":"<think>"#]{
-            assert!(answer_prefix(arg).is_none());
+    #[test]fn a_step_is_shown_while_it_is_written(){
+        let answer=r#"{"action":"answer","covers":[2],"files":["图 1.png"],"say":"","value":"第一\"项\n第二"#;
+        assert_eq!(progress(answer),Some(json!({"action":"answer","files":["图 1.png"],"lines":2,"text":"第一\"项\n第二"})));
+        let script=r#" { "action" : "shell","covers":[],"files":[],"say":"我先算能级","value":"import secret\nprint(1)"#;
+        assert_eq!(progress(script),Some(json!({"action":"shell","say":"我先算能级","lines":2})));
+        assert_eq!(progress(r#"{"action":"answer","covers":[],"files":["a.p"#),Some(json!({"action":"answer"})));
+        // A step that is cut anywhere never shows more than its public parts.
+        for text in [answer,script]{for end in (0..text.len()).filter(|n|text.is_char_boundary(*n)){
+            if let Some(v)=progress(&text[..end]){assert!(ACTIONS.contains(&v["action"].as_str().unwrap())&&!v.to_string().contains("secret"))}
+        }}
+        for raw in [r#"{"act"#,r#"{"action":"sh"#,r#"{"action":"run","value":"x"}"#,"import os",r#"["action"]"#]{assert_eq!(progress(raw),None)}
+        for text in ["<think>a","{\\\"tool\\\":1}","MEDIA:/x"]{
+            assert_eq!(progress(&format!(r#"{{"action":"answer","files":[],"value":"{text}"}}"#)).unwrap().get("text"),None,"{text}");
         }
     }
 }

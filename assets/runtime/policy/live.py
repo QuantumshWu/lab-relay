@@ -1,28 +1,33 @@
-"""Feishu turn controls. Only the sender of an active turn can steer it.
+"""Messages, long work and the card of a running Feishu turn. The same rules hold for every message and every tool.
 
-The model endpoint is on the same container's loopback interface. A random
-per-turn key links previews to the correct reply, independent of subject,
-session text, or the order in which concurrent model requests return.
+1. What a person writes while an answer is under way is added to it under a number. The model decides what it means.
+2. Every message gets an answer. One that an answer does not name as covered is asked again on its own.
+3. Nothing that runs blocks the conversation. A tool returns as soon as somebody writes, and its work goes on.
+4. The card shows what the model says about its step and what the program knows for certain, nothing else.
+
+The model endpoint is on the same container's loopback interface. A random per-turn key links its state to the turn.
 """
 import asyncio
+import contextlib
+import contextvars
 import functools
+import itertools
+import json
 import logging
 import re
+import secrets
+import threading
 import time
-from . import attachments,delivery,feishu_actions as office,research
+from . import attachments,delivery,feishu_actions as office,feishu_link,research
 
 log=logging.getLogger(__name__)
-CANCEL=re.compile(r"(?:请|先|快|马上|立即|立刻|帮我|麻烦|please\s+)*(?:(?:停止|结束|终止|中止|取消|暂停|停下|别算了|不用算了|stop|cancel)(?:一下|吧|当前|这次|这个|本次|上一个|刚才的|了|的|任务|计算|运行|生成|执行|操作|重算|回复|it|that|now|\s)*[，,。.!！~～…]*|(?:(?:停(?:一下|下来)?|(?:别|不用)[做跑]了|算了)(?:吧|了)*[，,。.!！~～…]*)+)",re.I)
-ACK=re.compile(r"(?:(?:好(?!了)|[嗯恩哦噢喔]|ok(?:ay)?|收到|明白|了解|知道了|懂了|(?:非常|十分|太|多)?感?谢|辛苦|thx|thanks?(?: you)?|got it|[👍👌🙏])(?:[你您了啦的吧啊呀哈呢滴嘞哒🏻-🏿]|大家|老师)*[\s，,。.!！~～…、]*)+",re.I)
-STATUS=re.compile(r"(?:进度|还要多久|还在(?:算|跑|做|吗)|现在(?:在|正|到|做|算)|干什么呢|到哪|还没好|卡(?:住|在|哪|了)|怎么样了|跑完了吗|算完了吗|(?:问题|原因|错误|故障|瓶颈|报错|难点)(?:出|是|到底|究竟|出现)?(?:在|是)?哪|为(?:啥|什么).{0,14}(?:慢|久|长时间|没回|不回|不动|没反应)|怎么.{0,8}(?:慢|久|不动|不回)|(?:你|请)?(?:说话|回话|吭声|回个话|回答我|理我)|status\b|how long|still running|what.s taking|where.{0,12}stuck)",re.I)
-INSTALL=re.compile(r"安装|装了|要装|在装|装好|在下[载]|install(?:ing|ed)?\b|pip\b",re.I)
-QUESTION=re.compile(r"[?？]|吗[！!。]?$|(?:是不是|是否|为什么|怎么回事|干嘛|什么情况|想问|我确认|能解释|啥意思|为啥|what |how |why |are you |did you )",re.I)
-EDIT=re.compile(r"^(?:补充|更正|纠正|改为|改成|追加|注意|还有|再加|这次|换成|别再|不要|不用|不需要|先别|别装|算错|请改|把.+改|改一下|instead\b|actually\b|use\b)|(?:参数|条件|单位|步长|初态|颜色|图例|时间).{0,12}(?:改成|改为|用|设为)",re.I)
-VALUE=re.compile(r"\d\s*(?:khz|mhz|hz|μs|us|ms|nm)(?![a-z])",re.I)
-CHANGE=re.compile(r"[改换设调](?:置|整)?[成为到用]|(?:能|可以|能不能|可不可以|能否|可否)(?:用|按|取|把)|(?:好|行|可以)[吗么][?？。]*$|\b(?:can|could|would|please)\b.{0,16}\b(?:use|set|change|make)\b",re.I)
-NEW=re.compile(r"^(?:另外(?:一个|帮|请)|另开|开个新|新任务|下一个任务|另一个任务(?!.{0,6}(?:怎么样|进度|到哪|完了|好了|呢))|顺便帮|新问题|separate task|new task)",re.I)
+STOP={"停","停止","stop"}
+NUMBER=itertools.count(1)
 PRIVATE=re.compile(r"(?i)app[_ ]?secret|password\s*[:=]|authorization\s*:|bearer\s|(?:sk-|ghp_|github_pat_)\S{10,}|<(?:think|analysis|tool_call)>|(?:^|\s)MEDIA\s*[:：]|/workspace/|\\Users\\")
-PACKAGES=re.compile(r"(?i)(?:^|[\s/])(?:pip(?:3(?:\.\d+)?)?|uv\s+pip|conda|mamba|apt(?:-get)?)\s+(?:-[^\s]+\s+)*install(?:\s+([^\n;&|]+))?")
+WRITING={"answer":"正在写回答","shell":"正在写脚本","host":"正在写 Windows 命令","report":"正在写报告","instrument":"正在准备仪器操作",
+         "feishu":"正在准备飞书操作","reference":"正在查阅资料","codex":"正在给 Codex 写任务说明","claude":"正在给 Claude Code 写任务说明"}
+RUNNING={"lab_shell":"正在运行命令","lab_host":"正在等这台电脑的结果","lab_instrument":"正在等仪器程序的结果",
+         "lab_report":"正在排版 PDF","lab_delegate":"编程助手正在计算"}
 BACKGROUND=set()
 
 
@@ -44,24 +49,251 @@ def install_model_headers():
     if getattr(original,"_labtwin_stream",False):return
     @functools.wraps(original)
     def build(agent,**kwargs):
+        turn=None
+        if str(agent.base_url or "").rstrip("/")=="http://127.0.0.1:18761/v1":
+            try:
+                turn=delivery.find(office.identity())
+                if turn:hand_over(turn,agent,kwargs)
+            except office.Problem:pass
+            except Exception:log.warning("Words said during a running task wait for the next step")
         built=original(agent,**kwargs)
-        try:
-            if str(agent.base_url or "").rstrip("/")=="http://127.0.0.1:18761/v1":
-                ctx=office.identity()
-                turn=delivery.find(ctx)
-                if turn and not turn.finishing and isinstance(built.api_kwargs,dict):
-                    headers=dict(built.api_kwargs.get("extra_headers") or {})
-                    headers["X-LabTwin-Turn"]=turn.token
-                    built.api_kwargs["extra_headers"]=headers
-        except Exception:
-            log.debug("No Feishu delivery attached to this model call")
+        if turn and not turn.finishing and isinstance(built.api_kwargs,dict):
+            built.api_kwargs["extra_headers"]={**(built.api_kwargs.get("extra_headers") or {}),"X-LabTwin-Turn":turn.token}
         return built
     build._labtwin_stream=True
     loop.build_api_request=build
 
 
-def control(turn,op="status",**args):
-    return research.post("live",{"op":op,"token":turn.token,**args},4)
+# --- What is said while the model works ---------------------------------------------------------------------------------
+
+def fresh(turn):
+    """What the model has not read yet."""
+    return [m for m in turn.added if not m.seen]
+
+
+def rows(messages):
+    """As the model reads them. provider.py knows these rows by their tag."""
+    return "\n".join(f'<added n="{m.n}">\n'+m.text.replace("</added","＜/added")+"\n</added>" for m in messages)
+
+
+def take(turn):
+    """The words the model reads next. What it says after that is its reply to them."""
+    if not fresh(turn):return []
+    try:state=control(turn)
+    except Exception:state={}
+    with delivery.GUARD:
+        new=[] if turn.finishing else fresh(turn)
+        for m in new:m.seen=True
+        if new:turn.reacts,turn.said,turn.told=True,state.get("said",0),preview(state.get("say"))
+    return new
+
+
+def hand_over(turn,agent,request):
+    """Runs before every question to the model. New words become a row of the conversation, so that Hermes keeps them."""
+    with delivery.GUARD:
+        if turn.finishing:return
+        delivery.start(turn)
+        turn.stage="正在思考"
+        agent._labtwin_turn=turn.token  # One agent serves every turn of a conversation.
+        turn.agent=agent
+        turn.files.clear()  # A new step can change every file.
+    new=take(turn)
+    if not new:return
+    try:
+        from agent.prompt_builder import steer_user_row
+        row=steer_user_row(rows(new))
+        request["messages"].append(row)
+        request["api_messages"].append({"role":"user","content":row["content"]})
+    except Exception:
+        for m in new:m.seen=False
+        raise
+
+
+def think_again(turn):
+    """The model has not written anything yet: it thinks again with the new words. Once it writes, that step is finished
+    first and the words are read right after it."""
+    agent=turn.agent
+    asking=getattr(agent,"_model_request_active",None)
+    if getattr(agent,"_labtwin_turn","")!=turn.token or asking is None or not asking.is_set() or control(turn).get("step"):return
+    new=take(turn)
+    if new and not agent.redirect(rows(new)):
+        for m in new:m.seen=False
+
+
+def mine(adapter,event):
+    """The answers this person still waits for in this conversation, oldest first."""
+    src=event.source
+    if getattr(src,"is_bot",False) or getattr(event,"internal",False):return []
+    if getattr(event,"media_urls",None) or getattr(event,"media_types",None):return []
+    raw=getattr(getattr(getattr(event,"raw_message",None),"event",None),"message",None)
+    if not raw or not getattr(event,"message_id",None) or raw.message_id!=event.message_id:return []
+    # Files have been converted to text by attachments.py.
+    if getattr(raw,"message_type","text") not in ("text","post") and not getattr(event,"_labtwin_files",0):return []
+    if getattr(raw,"chat_type","")=="group" and not adapter._mentions_self(raw):return []
+    uid,chat=getattr(src,"user_id",""),getattr(src,"chat_id","")
+    if not office.authorized({"user_id":uid,"chat_id":chat,"chat_type":getattr(src,"chat_type","")}):return []
+    session=adapter._event_session_key(event)
+    with delivery.GUARD:
+        return sorted((t for t in delivery.TURNS.values() if t.actor==uid and t.chat==chat and
+            t.adapter is adapter and t.session==session and not t.finishing and not t.result),key=lambda t:t.order)
+
+
+def stops(text):
+    """The command that ends everything at once. Any other wording is for the model."""
+    return attachments.words(str(text or "")).strip(" \n。.!！~～").lower() in STOP
+
+
+async def follow(adapter,event):
+    """A message whose author waits for an answer belongs to that answer. True: it is taken care of here."""
+    text=(getattr(event,"text","") or "").strip()
+    if not text or text.startswith(("/","!","！")) or re.fullmatch(r"(?:确认|取消)\s+[0-9a-f]{8}",text):return False
+    turns=mine(adapter,event)
+    if not turns:return False
+    if any(m.event.message_id==event.message_id for t in turns for m in t.added):return True
+    if stops(text):
+        for t in turns:
+            t.cancelled=True
+            try:await asyncio.to_thread(control,t,"stop")
+            except Exception:log.warning("A running model request could not be told to stop")
+            t.at,t.buried=event.message_id,True
+        return True
+    turn=next((t for t in turns if t.began),turns[0])
+    with delivery.GUARD:
+        if turn.finishing or turn.cancelled or turn.result:return False
+        turn.added.append(delivery.Added(next(NUMBER),event,text))
+        turn.at,turn.buried=event.message_id,True  # The card goes on below these words.
+    log.info("Feishu running turn: a message was added after %ds",time.monotonic()-turn.started)
+    spawn(asyncio.to_thread(think_again,turn))
+    return True
+
+
+# --- What runs for longer than a question to the model --------------------------------------------------------------------
+
+class Job:
+    """A command, a helper, a report or a local operation. Its result reaches the model, or else the chat."""
+    def __init__(self,ctx,kind,work,turn=None,slots=None):
+        self.id=secrets.token_hex(6)
+        self.ctx,self.kind,self.work,self.turn,self.slots=dict(ctx),kind,work,turn,slots
+        self.target=delivery.background_target(ctx)
+        self.state,self.created="待运行",int(time.time())
+        self.words=[]  # For a helper at work.
+        self.result=None
+        self.taken=self.delivered=False
+        self.done=threading.Event()
+        owner=office.workspace_id(ctx)
+        with office.LOCK:
+            jobs=office.JOBS
+            for key in [k for k,v in jobs.items() if v.done.is_set()][:max(0,len(jobs)-127)]:jobs.pop(key)
+            if slots and sum(v.slots is not None and v.state in ("排队中","运行中") for v in jobs.values())>=16:
+                raise office.Problem("后台队列已满，请稍后提交。")
+            jobs[owner,self.id]=self
+
+    def start(self):
+        with office.LOCK:
+            if self.state!="待运行":return
+            self.state="排队中" if self.slots else "运行中"
+        # The identity of the sender travels with the context, never with an argument of the model.
+        threading.Thread(target=contextvars.copy_context().run,args=(self.run,),daemon=True).start()
+
+    def run(self):
+        try:
+            with self.slots or contextlib.nullcontext():
+                self.state="运行中"
+                if not office.authorized(self.ctx):raise office.Problem("当前会话未授权。")
+                result=json.loads(self.work(self))
+        except office.Problem as e:result={"error":str(e)}
+        except Exception:result={"error":"没有收到完整的结果。请先核对已有文件，不要重复有副作用的操作。"}
+        with office.LOCK:
+            self.result=result
+            self.state="超时" if result.get("timed_out") else "失败" if result.get("error") or result.get("status") else "已完成"
+            self.done.set()
+            report=self.turn is None and not self.taken
+        if report:self.report()
+
+    def report(self):
+        """Nobody waits for the result any more. It goes to the chat it was asked for in."""
+        r=self.result
+        text="任务 "+self.id+" · "+self.state+(" · 退出码 "+str(r["status"]) if "status" in r else "")+"\n"+str(self.view()["output"])
+        try:
+            if not office.authorized(self.ctx):return
+            if self.target:
+                self.delivered=delivery.send_background(self.target,text,r.get("files") or [],
+                    lambda path:office.work_file(path,ctx=self.ctx),lambda:office.authorized(self.ctx))
+            else:
+                if r.get("files"):text+="\n结果文件在工作目录："+"、".join(r["files"])
+                office.execute({"op":"reply","message_id":self.ctx["message_id"],"text":text},self.ctx)
+                self.delivered=True
+        except Exception:log.warning("The result of a finished task stays in the list of tasks")  # Never send twice.
+
+    def view(self):
+        r=self.result or {}
+        said=str(r.get("result") or r.get("output") or r.get("error") or r.get("note") or "")
+        if r.get("warning"):said+="\n"+str(r["warning"])
+        return {"task":self.id,"state":self.state,"created":self.created,"status":r.get("status"),"files":r.get("files") or [],
+                "output":research.clip(office.redact(said),6000).replace("MEDIA:","MEDIA："),"delivered":self.delivered}
+
+
+def wait(job,turn):
+    """The result, or the news that somebody wrote, whichever comes first."""
+    if fresh(turn) and job.state=="待运行":
+        return {"held":job.id,"note":"还没有开始。发言人刚写了新的话，先看。如果这一步不受影响，用 wait 开始并等结果，要改就另写一步。"}
+    job.start()
+    until=time.monotonic()+600
+    while not job.done.wait(.25):
+        if turn.cancelled:return {"error":"任务已停止。"}
+        if fresh(turn):return {"running":job.id,"note":"还在运行，不要重复启动。发言人刚写了新的话，先看，之后可用 wait 继续等结果。"}
+        if time.monotonic()>until:return {"running":job.id,"note":"还在运行，不要重复启动。可用 wait 继续等结果。"}
+    job.taken=True
+    return job.result
+
+
+def patient(kind,handler):
+    """A tool that lets the conversation go on while it works."""
+    def call(args,**kwargs):
+        try:
+            ctx=office.identity()
+            turn=delivery.find(ctx)
+            if not turn:return handler(args,**kwargs)
+            if turn.cancelled:return office.encode({"error":"任务已停止。"})
+            delivery.stage(ctx,RUNNING[kind])
+            return office.encode(wait(Job(ctx,kind,lambda job:handler(args,job=job,**kwargs),turn),turn))
+        except office.Problem as e:return office.encode({"error":str(e)})
+        finally:
+            if "turn" in locals() and turn:delivery.stage(ctx,"正在思考")
+    return functools.wraps(handler)(call)
+
+
+def ask_job(op,ctx,task,text=""):
+    turn=delivery.find(ctx)
+    job=office.job_of(ctx,task)
+    if op=="tell":
+        if job.kind!="lab_delegate" or job.done.is_set():raise office.Problem("只有还在运行的编程助手能收到补充。")
+        if not isinstance(text,str) or not 0<len(text.strip())<=20000:raise office.Problem("请写明要补充的内容。")
+        job.words.append(text)
+        return {"told":job.id,"note":"它会在下一步看到。用 wait 继续等结果。"}
+    if not turn:return job.view()
+    delivery.stage(ctx,RUNNING.get(job.kind,"正在等后台任务"))
+    job.turn=turn
+    return wait(job,turn)
+
+
+def close(turn):
+    """The answer is out. What still runs, or has ended without being read, reports to the chat."""
+    with office.LOCK:
+        left=[j for j in office.JOBS.values() if j.turn is turn]
+        for j in left:
+            j.turn=None
+            if turn.cancelled or j.state=="待运行":j.taken=True
+        ready=[j for j in left if j.done.is_set() and not j.taken]
+    for j in ready:threading.Thread(target=j.report,daemon=True).start()
+    # Hermes can let go of an answer while its agent still works. After a stop that agent gets nothing more.
+    control(turn,"stop" if turn.cancelled else "close")
+
+
+# --- The card ------------------------------------------------------------------------------------------------------------
+
+def control(turn,op="status"):
+    return research.post("live",{"op":op,"token":turn.token},4)
 
 
 def preview(text):
@@ -70,222 +302,52 @@ def preview(text):
     return text.replace("<at ","＜at ").replace("@_all","＠_all")[:4500]
 
 
+def view(turn,state):
+    if turn.cancelled:return "正在停止…"
+    if not turn.began and turn.waits:return "已收到，前一条回答发完就开始。"
+    if turn.stage==RUNNING["lab_delegate"]:state={**state,**(state.get("helper") or {})}
+    step=state.get("step") or {}
+    text=preview(step.get("text"))
+    if text:return text+"\n\n…"
+    doing=turn.stage or "正在思考"
+    if step.get("action") in WRITING:
+        lines=int(step.get("lines") or 0)//5*5
+        doing=WRITING[step["action"]]+(f"，已写 {lines} 行" if lines else "")
+    m,s=divmod(int(time.monotonic()-turn.started)//10*10,60)
+    doing+=" · 已用 "+(f"{m} 分 " if m else "")+f"{s} 秒" if m or s else "…"
+    said="已收到新消息，手上这一步做完就看。" if fresh(turn) else preview(state.get("say"))
+    return "\n\n".join(x for x in (said if said!=turn.told else "",doing) if x)
+
+
 def model_stage(text):
-    try:ctx=office.identity()
-    except office.Problem:return
-    delivery.stage(ctx,text)
-
-
-def model_start(**kwargs):
-    model_stage("Hermes 正在等待模型回复…")
+    try:delivery.stage(office.identity(),text)
+    except office.Problem:pass
 
 
 def aux_start(aux_task="",**kwargs):
-    if aux_task=="compression":
-        model_stage("Hermes 正在压缩长对话，尚未开始下一步…")
-
-
-def aux_end(aux_task="",**kwargs):
-    if aux_task=="compression":
-        model_stage("长对话整理已返回，正在准备下一步…")
-
-
-def command_start(ctx,command):
-    turn=delivery.find(ctx)
-    if not turn:return
-    turn.commands+=1
-    turn.command_at=time.monotonic()
-    who=turn.stage_owner or "Hermes"
-    match=PACKAGES.search(str(command))
-    if match:
-        # Publish neither shell arguments nor untrusted command output.
-        name=next((v for v in (match[1] or "").split() if re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_.-]{0,45}",v)),"")
-        turn.installing=True
-        turn.installation="命令含安装步骤"+(" · "+name if name else "")
-        label=turn.installation
-    else:label="正在工作容器中执行命令"
-    delivery.stage(ctx,f"{who} · {label}（第 {turn.commands} 次）")
-
-
-def failure(result):
-    # Restrict shared diagnostics to known error classes and numeric codes.
-    if result.get("timed_out"):return "命令等待超时"
-    if result.get("error"):return "没有收到完整的执行结果"
-    if result.get("status")==0:return ""
-    reason="命令失败"
-    output=str(result.get("output") or "")
-    if re.search(r"(?:cannot|could not) find .windows. in .os.|os::windows.+not found",output,re.I):
-        reason="Linux 编译遇到了 Windows 专用接口"
-    elif re.search(r"ModuleNotFoundError|No module named",output):reason="Python 缺少依赖"
-    elif re.search(r"fatal error:.+\.h: No such file|pkg-config.+not found|failed to run custom build command",output,re.I):reason="构建依赖检查失败"
-    elif re.search(r"(?:request|connection|read) timed out|temporary failure in name resolution",output,re.I):reason="网络请求超时或解析失败"
-    elif re.search(r"permission denied|operation not permitted",output,re.I):reason="操作权限不足"
-    elif re.search(r"error\[E\d+\]|could not compile|compilation failed",output,re.I):reason="编译失败"
-    code=result.get("status")
-    return reason+(f"（退出码 {code}）" if type(code) is int else "")
-
-
-def command_end(ctx,result):
-    turn=delivery.find(ctx)
-    if not turn:return
-    elapsed=max(0,int(time.monotonic()-turn.command_at)) if turn.command_at else 0
-    turn.command_at=0.0
-    issue=failure(result)
-    turn.last_command=f"第 {turn.commands} 条命令用时 {elapsed} 秒，"+(issue or "已完成")
-    if issue:turn.last_failure=turn.last_command
-    log.info("Feishu command completed: n=%d elapsed=%ds success=%s",turn.commands,elapsed,not issue)
-    if turn.installing:
-        turn.installing=False
-        turn.installation+="，"+("未能确认成功" if issue else "命令已结束，安装结果需单独核验")
-    delivery.stage(ctx,turn.last_command)
-
-
-def active(adapter,event,session):
-    src=event.source
-    if getattr(src,"is_bot",False) or getattr(event,"internal",False):return
-    if getattr(event,"media_urls",None) or getattr(event,"media_types",None):return
-    raw=getattr(getattr(getattr(event,"raw_message",None),"event",None),"message",None)
-    files=getattr(event,"_labtwin_files",0)  # Already converted to text by attachments.py.
-    if not raw or not getattr(event,"message_id",None) or raw.message_id!=event.message_id:return
-    if getattr(raw,"message_type","text") not in ("text","post") and not files:return
-    if getattr(raw,"chat_type","")=="group" and not adapter._mentions_self(raw):return
-    uid,chat=getattr(src,"user_id",""),getattr(src,"chat_id","")
-    if not office.authorized({"user_id":uid,"chat_id":chat,"chat_type":getattr(src,"chat_type","")}):return
-    with delivery.GUARD:
-        options=[t for t in delivery.TURNS.values() if t.actor==uid and t.chat==chat and
-            t.adapter is adapter and t.session==session and not t.finishing and not t.result and not t.side]
-    return options[0] if len(options)==1 else None
-
-
-def intent(text):
-    if CANCEL.fullmatch(text):return "stop"
-    if ACK.fullmatch(text):return "ack"
-    if NEW.search(text):return "queue"
-    value=VALUE.search(text)
-    if STATUS.search(text) and not EDIT.search(text) and not value:return "status"
-    if QUESTION.search(text) and INSTALL.search(text) and not re.search(r"^(不要|别装|先别|不用装|禁止)",text):return "package"
-    asks=QUESTION.search(text) or re.search(r"哪里|哪儿|在哪|为何|什么|几点|多少|如何|怎么|是否|什么原因",text)
-    # A value alone corrects the task. In a question it needs a request to change something.
-    if EDIT.search(text) or value and (not asks or CHANGE.search(text)):return "amend"
-    if asks:return "ask"
-    if re.match(r"^(?:请|麻烦|你|您|可以|能|帮忙|帮|给|我|一下|\s)*(?:计算|查一下|新建|创建|运行|帮我写|启动|发给|删除|做一个)",text):return "queue"
-    return "amend"
-
-
-def duration(seconds):
-    m,s=divmod(max(0,int(seconds)),60)
-    return f"{m} 分 {s} 秒" if m else f"{s} 秒"
-
-
-def snapshot(turn,period=1):
-    now=time.monotonic()
-    elapsed=max(0,int(now-turn.started)//period*period)
-    stage_age=min(elapsed,max(0,int(now-turn.stage_at)//period*period))
-    msg=(turn.stage or turn.task).rstrip("…。.")
-    if stage_age>=12:msg+=f"（这一步已用 {duration(stage_age)}）"
-    parts=[msg]
-    if turn.last_command and turn.last_command not in msg:parts.append(turn.last_command)
-    if turn.last_failure and turn.last_failure!=turn.last_command:
-        parts.append("此前出现过"+turn.last_failure)
-    return "。".join(parts)+f"。总用时 {duration(elapsed)}"
-
-
-async def ask_side(adapter,event,parent,text):
-    turn=delivery.begin(event)
-    turn.side=True;turn.adapter=adapter;turn.task="正在回答追问，原任务继续运行…"
-    turn.stage="正在回答追问。原任务最近状态为"+snapshot(parent)
-    done=asyncio.get_running_loop().create_future()
-    pump=spawn(delivery.tick(adapter,turn,done,delay=1.2))
-    async def normal(answer):
-        return await adapter.send(turn.chat,answer,reply_to=turn.mid,metadata=turn.metadata or None)
-    try:
-        messages=[{"role":"system","content":"你是当前 Hermes 的前台助手。用户在原任务仍运行时追问。根据快照回答最新问题，事实不明时直说。仅解释，不执行或授权操作、改变任务，也不声称看到未返回的结果。回答简洁。"},
-                  {"role":"user","content":parent.full or parent.question},
-                  {"role":"assistant","content":snapshot(parent)+"。"+parent.installation},
-                  {"role":"user","content":text}]
-        try:
-            data=await asyncio.to_thread(research.post,"chat/completions",
-                {"model":"labrelay-local","messages":messages,"tool_choice":"none","tools":[],"stream":False},85,turn.token)
-            answer=data["choices"][0]["message"]["content"]
-            if not answer:raise ValueError()
-        except Exception:answer="追问暂时未能完成。原任务最近状态为"+snapshot(parent)+"。"
-        ctx={"chat_id":turn.chat,"user_id":turn.actor,"chat_type":event.source.chat_type}
-        if office.authorized(ctx):await delivery.deliver(adapter,turn,answer,normal)
-    finally:
-        done.set_result("SUCCESS")
-        await asyncio.gather(pump,return_exceptions=True)
-        await delivery.finish(adapter,event,"SUCCESS",expected=turn)
-
-
-async def follow(adapter,event,session):
-    text=(getattr(event,"text","") or "").strip()
-    said=attachments.words(text)
-    if not text or len(said)>5000 or len(text)>60000 or re.match(r"[!/！]|确认\s|取消\s+[0-9a-f]{4}",text,re.I):return False
-    turn=active(adapter,event,session)
-    if not turn:return False
-    mid=event.message_id
-    if mid in turn.followups:return True
-    kind=intent(said);files=getattr(event,"_labtwin_files",0)
-    # A file and the question about it are two messages. Whichever comes second joins the first.
-    # The words that came with a file are never taken for a remark about the running answer.
-    if files==2:kind="amend" if turn.bare or time.monotonic()-turn.started<90 else "queue"
-    elif files:kind="amend" if turn.bare else "queue"
-    elif turn.behind and kind in ("ask","amend"):kind="queue"
-    elif turn.bare and kind in ("ask","queue"):kind="amend"
-    if files and kind=="queue":turn.behind=True
-    log.info("Feishu busy turn: route=%s elapsed=%ds",kind,time.monotonic()-turn.started)
-    if kind=="queue":return False
-    if kind=="ack":return True
-    if turn.cancelled and kind not in ("status","package"):return False
-    turn.followups.add(mid)
-    if kind=="ask":
-        spawn(ask_side(adapter,event,turn,text))
-        return True
-    if kind in ("stop","amend"):
-        try:
-            outcome=await asyncio.to_thread(control,turn,kind,mid=mid,text=text if kind=="amend" else "")
-        except Exception:
-            turn.followups.discard(mid)
-            return False
-        if outcome.get("late"):
-            turn.followups.discard(mid)
-            return False
-        turn.revision=outcome["rev"]
-        if kind=="stop":
-            turn.cancelled=True
-            turn.note="已取消后续步骤，正在收尾。已开始的操作可能仍在运行。"
-        else:
-            if files!=2:turn.question=(turn.question if not turn.bare else "")+"\n"+said;turn.bare=False
-            turn.full+="\n"+text
-            if files:attachments.joined_late(event.source,text)
-            turn.note="已收到补充，下一次决策会使用新要求。"
-        if not turn.finishing:
-            await delivery.status(adapter,turn,turn.note)
-        return True
-    answer=snapshot(turn)+"。"
-    if kind=="package":
-        answer=(turn.installation or "目前没有检测到本轮执行安装命令。")+" "+answer+"这条追问不会触发安装。"
-    meta={"thread_id":event.source.thread_id} if getattr(event.source,"thread_id",None) else None
-    try:
-        result=await adapter.send(turn.chat,answer,reply_to=mid,metadata=meta)
-        if getattr(result,"success",True) is False:raise RuntimeError("status not sent")
-    except Exception:
-        turn.followups.discard(mid)
-        log.warning("Feishu status reply failed, falling back to normal delivery")
-        return False
-    return True
+    if aux_task=="compression":model_stage("正在整理较长的对话")
 
 
 def install(cls):
     if getattr(cls,"_labtwin_live",False):return
     original=cls._handle_message_while_active
     async def busy(self,event,session_key):
-        try:
-            if await follow(self,event,session_key):
-                event._gateway_accepted=True
-                return
-        except Exception:
-            log.warning("Could not deliver a busy-session update")
-        return await original(self,event,session_key)
+        """A message that Hermes puts in its queue. Hermes only opens it when it starts, and then without the data
+        that Feishu sent. Take it on now: it shows at once that it waits, and it streams and sends files like any other."""
+        queued=self._shared_runtime_owns_input(event)
+        if queued:
+            event._labtwin_waits=True
+            try:await feishu_link.processing(self,"on_processing_start",event)
+            except Exception:log.warning("A queued Feishu message has no card")
+        try:return await original(self,event,session_key)
+        finally:
+            if queued:spawn(refused(self,event))
+    async def refused(self,event):
+        for _ in range(20):
+            if getattr(event,"_gateway_accepted",False):return
+            await asyncio.sleep(.25)
+        await feishu_link.processing(self,"on_processing_complete",event,"DROPPED")
     cls._handle_message_while_active=busy
+    # Hermes would join two waiting messages of one person and keep the id of one. follow() has already decided.
+    cls._is_queue_text_debounce_candidate=lambda self,event:False
     cls._labtwin_live=True

@@ -8,6 +8,8 @@ This file is also sent to the work container as the program behind `open`, which
 recordings, so nothing a member uploads is parsed next to the gateway's credentials except pictures.
 """
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 import io
 import json
 import logging
@@ -26,7 +28,7 @@ import time
 log=logging.getLogger(__name__)
 STORE=Path("/opt/data/cache/labtwin-media")
 MARK=re.compile(r"\[\[labtwin-media ([0-9a-f]{32})\]\]")
-BLOCK=re.compile(r"\s*<attachments\b[^>]*>.*?</attachments>",re.S)
+BLOCK=re.compile(r"\s*<(attachments|earlier)\b[^>]*>.*?</\1>",re.S)
 NOTE=("发言人随本条消息发来的附件，原件都在工作区。图片和录音已直接给你。其他文件由你自己用 shell 打开处理，什么格式都可以："
       "/opt/hermes/.venv/bin/python 带有 pypdf、docx、pptx、openpyxl，先写 sys.path.append('/opt/labtwin/science') 就能同时用 numpy、scipy、matplotlib。"
       "视频用 ffmpeg。缺别的库就 pip install，装好后用 python 运行。看 PDF 版面、放大图片、看自己导出的图，用飞书工具的 open。"
@@ -35,6 +37,7 @@ PICTURES={".png",".jpg",".jpeg",".gif",".webp",".bmp",".tif",".tiff",".heic",".h
 SOUNDS={".opus",".ogg",".mp3",".wav",".m4a",".aac",".amr",".flac"}
 VIDEOS={".mp4",".mov",".avi",".mkv",".webm",".m4v"}
 MANY=8
+AT_ONCE=6
 PART=12*1024*1024
 PIXELS=60_000_000  # More would not fit in the memory of the gateway.
 DRAWING=threading.Lock()
@@ -44,7 +47,6 @@ WHY={234037:"超过飞书 100 MB 的下载上限",234038:"所在会话开启了�
 FAILED={}
 LOCKS={}
 RUNNING=set()
-LATE={}  # Files that joined a running answer. Hermes has no record of them for the next question.
 
 
 def words(text):
@@ -54,20 +56,6 @@ def words(text):
 
 def sender(src):
     return getattr(src,"chat_id",""),getattr(src,"user_id",""),getattr(src,"thread_id",None) or ""
-
-
-def recall(event):
-    """Give a new question the files that joined the previous answer half way."""
-    if (event.text or "").startswith(("!","！")):return
-    late=LATE.pop(sender(event.source),"")
-    if late and not (event.text or "").startswith("/"):event.text=(event.text or "")+"\n\n"+late.strip()
-
-
-def joined_late(src,text):
-    new="".join(BLOCK.findall(text)).replace("随本条消息","在上一轮回答途中")
-    old=LATE.pop(sender(src),"")
-    LATE[sender(src)]=old+new if len(old)+len(new)<60000 else new
-    while len(LATE)>256:LATE.pop(next(iter(LATE)))
 
 
 # Pictures and recordings for the model. The text only carries an unguessable marker.
@@ -307,21 +295,23 @@ def from_message(ctx,mid):
     """All files of one message, or of the messages in a merged forward. Checked by the caller."""
     from .feishu_actions import api,cli,ident,Problem
     items=api("GET","im/v1/messages/"+ident(mid,"om_")).get("items") or []
-    entries=[];files=[];known={};count=0
-    for item in items:
-        for key,kind,name in resources(item.get("msg_type"),(item.get("body") or {}).get("content")):
-            count+=1
-            if count>MANY:continue
-            try:
-                with tempfile.TemporaryDirectory(prefix="lr-transfer-") as temp:
-                    # A child of a merged forward is only served under the id of the forward itself.
-                    cli(["im","+messages-resources-download","--message-id",mid,"--file-key",ident(key),"--type",kind,"--output","./item","--as","bot"],cwd=temp)
-                    data=next(p for p in Path(temp).iterdir() if p.is_file() and not p.is_symlink()).read_bytes()
-                file=save(ctx,named(name,data),data)
-                files.append(file);known[file]=held(file,data)
-            except Exception as e:entries.append((simple(name,"图片"),"",("没有取到："+str(e)) if isinstance(e,Problem) else "没有取到"))
-    if count>MANY:entries.append((f"另有 {count-MANY} 个附件","",f"一次最多取 {MANY} 个"))
-    return files,known,entries
+    wanted=[r for item in items for r in resources(item.get("msg_type"),(item.get("body") or {}).get("content"))]
+    def fetch(resource):
+        key,kind,name=resource
+        try:
+            with tempfile.TemporaryDirectory(prefix="lr-transfer-") as temp:
+                # A child of a merged forward is only served under the id of the forward itself.
+                cli(["im","+messages-resources-download","--message-id",mid,"--file-key",ident(key),"--type",kind,"--output","./item","--as","bot"],cwd=temp)
+                data=next(p for p in Path(temp).iterdir() if p.is_file() and not p.is_symlink()).read_bytes()
+            file=save(ctx,named(name,data),data)
+            return file,held(file,data)
+        except Exception as e:return None,(simple(name,"图片"),"",("没有取到："+str(e)) if isinstance(e,Problem) else "没有取到")
+    # Every download starts a program and waits for Feishu. One after the other, six pictures took half a minute.
+    with ThreadPoolExecutor(AT_ONCE) as pool:got=list(pool.map(fetch,wanted[:MANY]))
+    files=[file for file,_ in got if file]
+    entries=[row for file,row in got if not file]
+    if len(wanted)>MANY:entries.append((f"另有 {len(wanted)-MANY} 个附件","",f"一次最多取 {MANY} 个"))
+    return files,{file:row for file,row in got if file},entries
 
 
 def joined(ctx,files,known,entries):
@@ -357,8 +347,39 @@ def receive(ctx,event):
     return joined(ctx,files,known,entries)
 
 
+def card_text(payload):
+    card=payload.get("card") if isinstance(payload.get("card"),dict) else payload
+    rows=card.get("elements")
+    if not isinstance(rows,list) or not any(isinstance(row,list) for row in rows):return ""
+    lines=[card.get("title") if isinstance(card.get("title"),str) else ""]
+    for row in rows:
+        line=""
+        for piece in row if isinstance(row,list) else [row]:
+            if not isinstance(piece,dict):continue
+            text=piece.get("text") or piece.get("content") or piece.get("user_name") or ""
+            if isinstance(text,dict):text=text.get("content") or ""
+            line+="[图片]" if piece.get("tag")=="img" else str(text)
+        lines.append(line)
+    text="\n".join(line for line in lines if line.strip())
+    return text if len(text)<=6000 else text[:6000]+"…（卡片太长，后面省略）"
+
+
+def readable_cards(module):
+    """By its id Feishu returns a card as paragraphs of small pieces. Hermes does not read that form, and a quoted
+    or forwarded answer of the robot arrived as "[Interactive message]"."""
+    original=module._normalize_interactive_message
+    def normalize(kind,payload):
+        result=original(kind,payload)
+        try:text=card_text(payload)
+        except Exception:text=""
+        return replace(result,text_content=text) if text else result
+    module._normalize_interactive_message=normalize
+
+
 def install(cls):
     if getattr(cls,"_labtwin_files",False):return
+    module=sys.modules.get(cls.__module__)
+    if hasattr(module,"_normalize_interactive_message"):readable_cards(module)
     guards=cls._handle_message_with_guards
     async def take(self,message_id,key,kinds,name):
         """Keep the bytes as they are. Hermes refuses some kinds, and drops a message whose download failed."""
@@ -390,19 +411,25 @@ def install(cls):
     async def work(self,event):
         src=event.source
         raw=getattr(getattr(getattr(event,"raw_message",None),"event",None),"message",None)
-        if raw is not None and event.media_urls:raw.message_id=event.message_id  # Several files in one event carry the last id.
-        from . import delivery,live
-        if not event.media_urls and live.CANCEL.fullmatch((event.text or "").strip()) and any(
-                t.actor==src.user_id and t.chat==src.chat_id and not t.result for t in list(delivery.TURNS.values())):
-            return await guards(self,event)
+        if raw is not None:raw.message_id=event.message_id  # Several messages in one event carry the last id.
+        from . import live
+        async def on():
+            # One place decides, whatever Hermes takes for busy: what is said while an answer is under way
+            # belongs to that answer, or gets one of its own.
+            try:
+                if await live.follow(self,event):return
+            except Exception:log.exception("A Feishu message goes its normal way")
+            await guards(self,event)
+        if not event.media_urls and live.stops(event.text):return await on()
         key=sender(src)
         # A question typed right after a file must not overtake it.
         lock=LOCKS.setdefault(key,asyncio.Lock())
         async with lock:
-            if (event.media_urls or getattr(raw,"message_type","")=="merge_forward") and not getattr(src,"is_bot",False) and not getattr(event,"internal",False):
+            if ((event.media_urls or getattr(raw,"message_type","")=="merge_forward") and not getattr(event,"_labtwin_files",0)
+                    and not getattr(src,"is_bot",False) and not getattr(event,"internal",False)):
                 try:await convert(self,event,src,getattr(raw,"message_type","")=="merge_forward")
                 except Exception:log.exception("A Feishu attachment was left out")  # The words still have to arrive.
-            await guards(self,event)
+            await on()
         if len(LOCKS)>512:
             for k in [k for k,v in LOCKS.items() if not v.locked()][:256]:LOCKS.pop(k,None)
     async def convert(self,event,src,forward):

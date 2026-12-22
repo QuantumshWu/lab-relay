@@ -488,10 +488,33 @@ pub fn spawn(kind:&str,custom:&str,work:&Path,bridge:Option<&str>,settings:&serd
     cmd.spawn().map_err(|_|"本机助手未能启动，请核对客户端版本、位置和程序权限。".into())
 }
 
+/// The kinds of failure of a client and what people read about each.
+const FAILURES:[(&str,&str);15]=[
+    ("version","Codex 或 Claude Code 的版本不支持所需功能。请在运行 LabTwin 的电脑上更新，然后重试。"),
+    ("quota","模型账号的可用额度已用完。请等额度恢复后再试，或在 LabTwin 中改选模型。"),
+    ("login","Codex 或 Claude Code 的登录不可用或已过期。请在运行 LabTwin 的电脑上重新登录，然后重试。"),
+    ("length","内容超出模型可处理的长度。请缩短问题或资料后重新开始。"),
+    ("policy","模型服务按自己的安全规则拒绝了本次内容。请换一种说法后再试。"),
+    ("model","所选模型不可用，或当前账号没有使用权限。请核对订阅，或在 LabTwin 中改选模型。"),
+    ("busy","模型服务繁忙或请求过于频繁。请过几分钟再试。"),
+    ("request","模型服务拒绝了本次请求（400）。请在运行 LabTwin 的电脑上核对模型设置和服务地址。"),
+    ("page","模型服务返回了网页，没有回答。请在运行 LabTwin 的电脑上核对服务地址和代理。"),
+    ("trust","Codex 或 Claude Code 没有信任该任务目录。请在运行 LabTwin 的电脑上核对它的信任设置，LabTwin 不会自动更改。"),
+    ("network","无法连接模型服务。请检查运行 LabTwin 的电脑的网络和代理，恢复后重试。"),
+    ("permission","操作被本机权限或组织策略拒绝。请在运行 LabTwin 的电脑上查看 Codex 或 Claude Code 的权限设置。"),
+    ("timeout","请求超时。请检查网络和待确认的操作，先核实已完成的部分再重试。"),
+    ("window","Codex 或 Claude Code 与 LabTwin 窗口的连接没有建立或已关闭。请保持 LabTwin 打开，然后重试。"),
+    ("other","Codex 或 Claude Code 没有完成本次请求。请稍后重试。如果反复出现，请在运行 LabTwin 的电脑上检查它的登录和版本。"),
+];
+fn sentence(kind:&str)->&'static str{FAILURES.iter().find(|f|f.0==kind).map_or("",|f|f.1)}
+/// The kind of a sentence from this table.
+pub fn code(text:&str)->&'static str{FAILURES.iter().find(|f|f.1==text).map_or("other",|f|f.0)}
+
 /// Convert CLI failure output to one fixed sentence. Members read it in the
 /// chat, the owner in the window. Neither raw JSON nor command lines, tokens,
 /// user names or paths are emitted.
-pub fn failure(output: &str) -> String {
+pub fn failure(output: &str) -> String { sentence(kind(output)).into() }
+fn kind(output: &str) -> &'static str {
     // Claude Code describes an overload as "not your usage limit".
     let text = output.to_ascii_lowercase().replace('\\',"").replace("not your usage limit","");
     let has = |terms:&[&str]| terms.iter().any(|s| text.contains(s));
@@ -500,52 +523,52 @@ pub fn failure(output: &str) -> String {
         .iter().any(|s| text.contains(&format!("{s}{n}"))));
     if has(&["unknown option","unknown argument","unrecognized option","unexpected argument",
         "not a recognized subcommand","invalid value for","unrecognized subcommand","needs an update","requires a newer version"]) {
-        "Codex 或 Claude Code 的版本不支持所需功能。请在运行 LabTwin 的电脑上更新，然后重试。"
+        "version"
     } else if http(&[402]) || has(&["usage limit","usage_limit","usagelimit","hit your ","hour limit","weekly limit","session limit",
         "spend limit","spendlimit","spend cap","extra usage","usage credits","quota","credit balance",
         "insufficient credits","out of credits","billing"]) {
-        "模型账号的可用额度已用完。请等额度恢复后再试，或在 LabTwin 中改选模型。"
+        "quota"
     } else if http(&[401]) || has(&["not logged in","not authenticated","login required","login is required","please log in","log in again",
         "sign in again","run /login","codex login","failed to authenticate","authentication failed","authentication_error","invalid api key",
         "incorrect api key","invalid_api_key","unauthorized","token has expired","expired token","refresh_token","could not be refreshed"]) {
-        "Codex 或 Claude Code 的登录不可用或已过期。请在运行 LabTwin 的电脑上重新登录，然后重试。"
+        "login"
     } else if http(&[413]) || has(&["contextwindowexceeded","context_length","context window","prompt is too long","prompt too long",
         "input too long","request_too_large"]) {
-        "内容超出模型可处理的长度。请缩短问题或资料后重新开始。"
+        "length"
     } else if has(&["flagged for possible","safeguards flagged","usage policy","cyberpolicy","biopolicy","policyviolation","content_filter"]) {
-        "模型服务按自己的安全规则拒绝了本次内容。请换一种说法后再试。"
+        "policy"
     } else if has(&["model_not_found","modelnotfound","model not found","model is not supported","model is not available",
         "issue with the selected model","have access to","unknown model","unsupported model","invalid model","is not available with the claude",
         "not_found_error","permission_error","use your claude subscription","upgrade to plus","organization has been disabled"]) {
-        "所选模型不可用，或当前账号没有使用权限。请核对订阅，或在 LabTwin 中改选模型。"
+        "model"
     } else if http(&[429,500,502,503,504,529]) || has(&["rate limit","rate_limit","ratelimit","too many requests","limiting requests",
         "overloaded","at capacity","capacity unavailable","capacity is unavailable","capacityunavailable","flexunavailable","high demand",
         "high load","temporarily unavailable","service unavailable","internal server error","internalservererror"]) {
-        "模型服务繁忙或请求过于频繁。请过几分钟再试。"
+        "busy"
     } else if http(&[400]) || has(&["400 bad request","badrequest","invalid_request_error"]) {
-        "模型服务拒绝了本次请求（400）。请在运行 LabTwin 的电脑上核对模型设置和服务地址。"
+        "request"
     } else if has(&["<html","<!doctype html"]) {
-        "模型服务返回了网页，没有回答。请在运行 LabTwin 的电脑上核对服务地址和代理。"
+        "page"
     } else if has(&["untrusted","not a trusted","directory is not trusted","not in a trusted",
         "trust this","project trust","--trust","trusted workspace"]) {
-        "Codex 或 Claude Code 没有信任该任务目录。请在运行 LabTwin 的电脑上核对它的信任设置，LabTwin 不会自动更改。"
+        "trust"
     } else if http(&[403,407]) || has(&["error sending request","network error","connection refused","connection reset","connection error",
         "connection timed out","connection closed before","mid-response","unable to connect","failed to fetch","fetch failed","getaddrinfo",
         "enotfound","etimedout","econnreset","econnrefused","dns error","certificate","tls handshake","proxy","disconnected",
         "connectionfailed","unsupported_country","country, region","request not allowed"]) {
-        "无法连接模型服务。请检查运行 LabTwin 的电脑的网络和代理，恢复后重试。"
+        "network"
     } else if has(&["permission denied","access denied","access is denied","not permitted",
         "approval required","permission_denied","permission was denied","not allowed by","forbidden",
         "blocked by policy","enterprise policy","managed policy","os error 5"]) {
-        "操作被本机权限或组织策略拒绝。请在运行 LabTwin 的电脑上查看 Codex 或 Claude Code 的权限设置。"
+        "permission"
     } else if has(&["timed out","timeout","deadline exceeded"]) {
-        "请求超时。请检查网络和待确认的操作，先核实已完成的部分再重试。"
+        "timeout"
     } else if has(&["mcp startup","mcp client","mcp server","mcp error","mcp transport",
         "failed to initialize","failed to connect to labrelay","handshake","transport closed"]) {
-        "Codex 或 Claude Code 与 LabTwin 窗口的连接没有建立或已关闭。请保持 LabTwin 打开，然后重试。"
+        "window"
     } else {
-        "Codex 或 Claude Code 没有完成本次请求。请稍后重试。如果反复出现，请在运行 LabTwin 的电脑上检查它的登录和版本。"
-    }.to_string()
+        "other"
+    }
 }
 
 #[cfg(test)]

@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import threading
 import time
 from types import SimpleNamespace as N
 import unittest
@@ -135,57 +136,128 @@ class HostConsent(unittest.TestCase):
         self.assertEqual(self.job.call_count,4)
 
 
-# What the author of a running task writes, and what that does to the task.
-PHRASES="""
-stop: 停止|停止当前任务|停止计算|取消|取消这个任务吧|终止任务|暂停|别算了|不用算了|stop|Cancel.|停|停。|停吧|停一下|停一下吧
-stop: 停下来|先停|先停一下！|快停|中止|中止任务|别做了|别做了吧|不用做了|别跑了|算了|算了吧|stop it|停～|停，别做了。
-ack: 谢谢|谢谢！|非常感谢|好的|好|好的，谢谢|收到|收到，谢谢～|嗯|嗯嗯|哦，知道了|ok|OK.|辛苦了|明白了|thanks|Thank you!|👍|👍🏻|谢谢老师
-queue: 另外一个任务，帮我算一下|新任务：查一下为什么激光这么慢|新问题：什么是磁光阱|顺便帮我查一下|帮我查一下 Rb87 的寿命|请计算 1+1
-queue: 另一个任务：查一下 Rb87 的寿命|另一个任务，帮我画能级图|另一个任务：为什么激光这么慢才锁住
-ask: 什么是磁光阱？|为什么用 RK4？|结果可信吗？|是否考虑了衰减|停在哪一步了？|好了吗|嗯？|感谢信怎么写|780 nm 和 795 nm 有什么区别？
-ask: 780nm和795nm有什么区别？|为什么用 780 nm 而不是 795 nm？|100 kHz 的拉比频率算大吗？|100 us 够吗？|780 nm 激光是否需要稳频|How long is a pi pulse at 1 MHz?
-status: 现在到哪了？|进度怎么样了？|还要多久？|怎么这么慢|问题在哪，你说话|卡在哪里了，为什么花了这么长时间|另一个任务怎么样了
-package: 是在装 QuTiP 吗？|不是，你要装quitp了？
-amend: 改成 88 kHz|失谐 2 MHz|use 88 kHz|波长不是 780 nm，是 795 nm|能改成 88 kHz 吗？|能改成88kHz吗？|失谐2MHz好吗？|可以用 88 kHz 吗？|能不能按 10 us 算？|失谐 2 MHz 好吗？
-amend: could you change it to 88 kHz?|补充，图改用黑白|不要网格|先别画图|图例放大一点|结果不对|继续|画一张 Rb87 的能级图
-amend: 停在 88 kHz|停止条件改成 1e-6|取消图例|算了一下大概是 3|好的，继续|好的，颜色改成红色|谢谢，再加一张图|收到，失谐改成 2 MHz|好慢|可以|确认
-"""
+class Added(unittest.IsolatedAsyncioTestCase):
+    """Whatever is written during a task reaches the model or gets an answer of its own. No wording decides about it."""
+    def setUp(self):
+        delivery.TURNS.clear();office.JOBS.clear()
+        self.addCleanup(delivery.TURNS.clear);self.addCleanup(office.JOBS.clear)
+        self.state={"step":{},"say":"","said":0}
+        for p in (patch.dict(os.environ,FEISHU_APP_ID="cli_lab"),patch.object(office,"authorized",return_value=True),patch.object(office,"identity",return_value=ASK),
+                  patch.object(live,"control",side_effect=lambda turn,op="status":self.ops.append(op) or self.state),
+                  patch.dict(sys.modules,{"agent":N(),"agent.prompt_builder":N(steer_user_row=lambda text:{"role":"user","content":text})})):
+            p.start();self.addCleanup(p.stop)
+        self.ops=[]
+        self.bot=N(_event_session_key=lambda e:"s",_mentions_self=lambda raw:"@" in raw.content,_handle_message_with_guards=AsyncMock())
+        self.agent=N(_model_request_active=N(is_set=lambda:True),redirect=MagicMock(return_value=True))
 
+    def turn(self,mid="om_ask",**state):
+        turn=delivery.begin(N(text="算一下",message_id=mid,source=N(**{**ASK,"message_id":mid})))
+        for k,v in {"session":"s","adapter":self.bot,"began":True,**state}.items():setattr(turn,k,v)
+        return turn
 
-class FollowUps(unittest.IsolatedAsyncioTestCase):
-    def test_phrases(self):
-        for line in PHRASES.strip().split("\n"):
-            kind,_,texts=line.partition(": ")
-            for text in texts.split("|"):
-                with self.subTest(text):self.assertEqual(live.intent(text),kind)
+    async def write(self,text,mid=None,**who):
+        mid=mid or "om_"+str(time.monotonic_ns())
+        raw=N(message_id=mid,message_type="text",chat_type="group",content="@")
+        event=N(text=text,message_id=mid,media_urls=[],media_types=[],raw_message=N(event=N(message=raw)),source=N(is_bot=False,**{**ASK,"message_id":mid,**who}))
+        taken=await live.follow(self.bot,event)
+        await asyncio.gather(*live.BACKGROUND)
+        return taken,event
 
-    def test_a_long_message_is_read_at_once(self):
-        start=time.monotonic()
-        for head,part in (("停止","吧"),("停止","这个任务"),("停","了"),("停","～"),("","嗯"),("","好的"),("","谢谢"),("","了解"),("请","先")):
-            self.assertEqual(live.intent((head+part*2500)[:4999]+"x"),"amend")
-        self.assertLess(time.monotonic()-start,2)
+    def step(self,turn):
+        """The next question to the model."""
+        request={"messages":[{"role":"user","content":"算一下"}],"api_messages":[{}]}
+        live.hand_over(turn,self.agent,request)
+        return request["messages"][1:]
 
-    async def follow(self,text,**state):
-        ctx={**ASK,"message_id":"om_"+str(time.monotonic_ns())}
-        turn=delivery.Turn("oc_lab","om_ask","ou_admin","正在计算…",{},question="算一下",**state)
-        adapter=N(send=AsyncMock(return_value=N(success=True)))
-        with patch.object(live,"active",return_value=turn),patch.object(live,"control",return_value={"rev":1}) as control,\
-                patch.object(live,"ask_side",AsyncMock()) as side,patch.object(delivery,"status",AsyncMock()) as status:
-            taken=await live.follow(adapter,N(text=text,message_id=ctx["message_id"],source=N(thread_id=None)),"s")
-            await asyncio.sleep(0)
-        return taken,turn,[c.args[1] for c in control.call_args_list],side.called or status.called or adapter.send.called
+    async def test_any_wording_reaches_the_running_answer_once_under_a_number(self):
+        runs,waits=self.turn("om_1"),self.turn("om_2",began=False,waits=True)
+        said=["发图","谢谢","为什么用 RK4？","另一个任务：查文献","先别画了，改成 88 kHz","停在 88 kHz"]
+        for text in said:self.assertTrue((await self.write(text))[0])
+        self.assertEqual((waits.added,runs.buried,len({m.n for m in runs.added})),([],True,len(said)))
+        row,=self.step(runs)
+        self.assertEqual(re.findall('<added n="(\\d+)">\n(.*?)\n</added>',row["content"]),[(str(m.n),t) for m,t in zip(runs.added,said)])
+        self.assertEqual(self.step(runs),[])
+        with patch.object(sys,"path",[str(POLICY),*sys.path]):import provider
+        self.assertEqual(provider.asked([{"role":"user","content":"算一下"},row]),"\n".join(["算一下",*said]))
+        cut='[Context from the interrupted assistant response]\nx\n\n<added n="1">\n甲\n</added>\n\n[Additional user correction]\n<added n="2">\n乙\n</added>'
+        self.assertEqual(provider.asked([{"role":"user","content":"算一下"},{"role":"user","content":cut}]),"算一下\n甲\n乙")
+        # The same message twice, another person, another chat, and commands.
+        self.assertTrue((await self.write("发图",runs.added[0].event.message_id))[0])
+        self.assertEqual(len(runs.added),len(said))
+        for text,who in (("发图",{"user_id":"ou_second"}),("发图",{"chat_id":"oc_other"}),("/new",{}),("!run ls",{}),("确认 3fa9c1d2",{}),("取消\n3fa9c1d2",{})):
+            with self.subTest(text,**who):self.assertFalse((await self.write(text,**who))[0])
+        runs.finishing=waits.finishing=True
+        self.assertFalse((await self.write("发图"))[0])
 
-    async def test_thanks_changes_nothing_and_stop_stops(self):
-        for text in ("谢谢","好的，收到"):
-            for state in ({},{"cancelled":True}):
-                taken,turn,calls,visible=await self.follow(text,**state)
-                self.assertEqual((taken,calls,visible,turn.question,turn.revision),(True,[],False,"算一下",0))
-        for text in ("停一下","取消 当前任务","取消\u3000当前任务"):
-            taken,turn,calls,visible=await self.follow(text)
-            with self.subTest(text):self.assertEqual((taken,calls,visible,turn.cancelled),(True,["stop"],True,True))
-        # A new task and an answer to a confirmation go on to the gateway. An input method may type another space.
-        for text in ("另一个任务：查文献","确认 3fa9c1d2","确认\u30003fa9c1d2","取消\n3fa9c1d2"):
-            with self.subTest(text):self.assertEqual((await self.follow(text))[::2],(False,[]))
+    async def test_the_model_starts_again_only_before_it_has_written_anything(self):
+        turn=self.turn();self.step(turn)
+        await self.write("改成 88 kHz")
+        self.agent.redirect.assert_called_once()
+        self.assertTrue(turn.added[0].seen and turn.reacts)
+        for state,answer,asking,seen in (({"action":"shell"},True,True,False),({},False,True,False),({},True,False,False)):
+            self.state={"step":state,"say":"","said":0};self.agent.redirect.return_value=answer;self.agent._model_request_active=N(is_set=lambda:asking)
+            await self.write("再加一张")
+            self.assertEqual(turn.added[-1].seen,seen)
+        self.assertEqual(self.step(turn)[0]["content"].count("再加一张"),3)
+
+    async def test_the_stop_command_ends_all_of_it(self):
+        runs,waits=self.turn("om_1"),self.turn("om_2",began=False,waits=True)
+        taken,event=await self.write("停！")
+        self.assertTrue(taken and runs.cancelled and waits.cancelled and self.ops.count("stop")==2)
+        self.assertEqual((runs.at,runs.added),(event.message_id,[]))
+        for text in ("停止。","STOP","@_user_1 停"):self.assertTrue(live.stops(text) or "@" in text)
+        for text in ("停在 88 kHz","停止条件改成 1e-6","先停一下看看结果"):self.assertFalse(live.stops(text))
+
+    async def test_the_reply_to_new_words_stays_above_the_card(self):
+        turn=self.turn(card_id="om_card");self.state={"step":{},"say":"我先算能级。","said":1}
+        self.assertEqual(live.view(turn,self.state).split("\n\n")[0],"我先算能级。")
+        await self.write("为什么用 RK4？")
+        self.assertIn("已收到新消息",live.view(turn,self.state))
+        self.step(turn)
+        self.assertNotIn("我先算能级",live.view(turn,self.state))  # It was no reply to that.
+        self.state={"step":{"action":"shell","lines":7},"say":"RK4 误差小，我继续算。","said":1}
+        self.assertEqual(live.view(turn,self.state).split(" · ")[0],"RK4 误差小，我继续算。\n\n正在写脚本，已写 5 行…")
+        self.state={"step":{},"say":"RK4 误差小，我继续算。","said":2}
+        with patch.object(delivery,"patch_card",AsyncMock(return_value=N(success=True))) as fixed:
+            await delivery.react(self.bot,turn,"RK4 误差小，我继续算。")
+        self.assertEqual((fixed.await_args.args[2]["elements"][0]["content"],turn.card_id,turn.reacts),("RK4 误差小，我继续算。","",False))
+        self.assertNotIn("RK4",live.view(turn,self.state))
+
+    async def test_nothing_that_runs_blocks_the_conversation(self):
+        gate=threading.Event();ran=[]
+        def slow(args,**more):
+            ran.append(args);gate.wait(5);return json.dumps({"status":0,"output":"done","files":["a.png"]})
+        tool=live.patient("lab_shell",slow)
+        def call():return asyncio.to_thread(lambda:json.loads(tool({"command":"x"})))
+        def wait(task):return asyncio.to_thread(live.ask_job,"wait",ASK,task)
+        self.agent._model_request_active=N(is_set=lambda:False)  # A tool is at work.
+        turn=self.turn();self.step(turn)
+        first=asyncio.create_task(call())
+        await asyncio.sleep(.1)
+        await self.write("加一条曲线")
+        task=(await asyncio.wait_for(first,2))["running"]
+        held=(await call())["held"]  # Decided before the words were read.
+        self.assertEqual(len(ran),1)
+        self.step(turn)
+        self.assertEqual([j["state"] for j in office.jobs(ASK)["jobs"]],["运行中","待运行"])
+        gate.set()
+        self.assertEqual((await wait(task))["files"],["a.png"])
+        self.assertEqual(((await wait(held))["output"],len(ran)),("done",2))
+        self.assertEqual(office.jobs(ASK)["jobs"],[])
+        with self.assertRaises(office.Problem):live.ask_job("tell",ASK,task,"改")
+        with self.assertRaises(office.Problem):office.job_of({**ASK,"user_id":"ou_second"},task)
+        # Nobody waited for this one. Its result still arrives, unless everything was stopped.
+        for stopped in (False,True):
+            gate.clear();turn.cancelled=False
+            left=asyncio.create_task(call());await asyncio.sleep(.1)
+            await self.write("先回答我");await left
+            job=[j for j in office.JOBS.values() if not j.done.is_set()][0]
+            with patch.object(live.Job,"report",autospec=True) as report:
+                turn.cancelled=stopped
+                live.close(turn);gate.set();job.done.wait(2);await asyncio.sleep(.05)
+                self.assertEqual(report.call_count,0 if stopped else 1)
+        turn.cancelled=True
+        self.assertIn("已停止",(await call())["error"])
 
 
 class LongOutput(unittest.TestCase):
@@ -217,7 +289,7 @@ class LongOutput(unittest.TestCase):
         worker=MagicMock()
         worker.socket.return_value.__enter__.return_value.makefile.return_value.__enter__.return_value.readline.return_value=b'{"uid":20001}'
         for cut in (False,True):
-            answer={"status":1,"output":"step 1\n","truncated":cut}
+            answer={"status":1,"output":"step 1\n","truncated":cut,"artifacts":["/workspace/a.png"]}
             with patch.object(plugin,"socket",worker),patch.object(research,"post",return_value=answer) as post:
                 reply=plugin.on_admitted(platform="feishu",text="!run python a.py",source=ASK)["reply"]
             post.assert_called_once()
@@ -225,26 +297,25 @@ class LongOutput(unittest.TestCase):
 
     def test_background_task(self):
         warning="一次最多交付 8 份文件，请合并其余文件。"
-        with self.job(artifact_warning=warning),patch.object(office,"execute") as send,patch.object(office.threading,"Thread",lambda target,daemon:N(start=target)):
+        with self.job(warning=warning),patch.object(office,"execute") as send,patch.object(live.threading,"Thread",lambda target,args=(),daemon=True:N(start=lambda:target(*args))):
             job=office._background({"command":"python a.py"},ASK)["started"]
         head,_,output=send.call_args.args[0]["text"].partition("\n")
         self.assertIn("失败 · 退出码 1",head)
-        self.assertTrue(output.endswith("\n"+warning))
-        output=output.removesuffix("\n"+warning)
-        self.check(output,6000)
-        self.assertEqual(office._job_status(ASK,job)["output"],output)
+        self.assertTrue(output.endswith("ValueError: detuning\n\n"+warning))
+        self.assertLessEqual(len(output),6000)
+        self.assertEqual(office.job_of(ASK,job).view()["output"],output)
 
     def test_coding_tool_receives_complete_json(self):
         delivery.begin(N(message_id=ASK["message_id"],text="",source=N(**ASK)))
         call={"id":"c1","type":"function","function":{"name":"lab_shell","arguments":'{"command":"python a.py"}'}}
-        answers=[{"role":"assistant","content":None,"tool_calls":[call]},{"role":"assistant","content":"失谐有误"}]
+        answers=[{"role":"assistant","content":None,"tool_calls":[call]},{"role":"assistant","content":delivery.sealed("失谐有误",["b.png"],[])}]
         sent=[]
         def post(path,body,*args):
             sent.append(body["messages"][-1]["content"]);return {"choices":[{"message":answers[len(sent)-1]}]}
-        extra={"timed_out":False,"delivery":{"staged":["a.csv"],"errors":[],"note":"已暂存"}}
+        extra={"timed_out":False,"files":["a.csv","b.png"]}
         with patch.object(research,"run",return_value=json.dumps({"output":self.TEXT,"status":1,**extra})),patch.object(research,"post",post):
             result=json.loads(research.delegate({"agent":"codex","task":"计算"}))
-        self.assertEqual((result["result"],result["exit_codes"],result["staged"]),("失谐有误",[1],["a.csv"]))
+        self.assertEqual((result["result"],result["exit_codes"],result["files"]),("失谐有误",[1],["b.png","a.csv"]))
         seen=json.loads(sent[1])
         self.check(seen.pop("output"),16000)
         self.assertEqual(seen,{"status":1,**extra})

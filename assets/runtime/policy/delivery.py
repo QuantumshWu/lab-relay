@@ -1,16 +1,16 @@
 """Feishu reply delivery for the pinned adapter.
 
-Only the admitted turn may stage files. Its output directory lives in work.
-The final answer still traverses Hermes's delivery ledger. A progress update
-and the final render share a lock and a single Feishu card ID per message.
+An answer names its files and the messages it deals with. Only this decides what goes out and what is asked again.
+The final answer still traverses Hermes's delivery ledger. A progress update and the final render share a lock and
+a single Feishu card ID per message.
 """
 from __future__ import annotations
 
 import asyncio
 import contextvars
 from dataclasses import dataclass, field
-import hashlib
 import io
+import itertools
 import json
 import logging
 from pathlib import PurePosixPath
@@ -25,23 +25,29 @@ FINAL = contextvars.ContextVar("labtwin_final_delivery", default=None)
 GUARD = threading.RLock()
 # Same process as the adapter; the provider and work container have no handle.
 TURNS: dict[tuple[str, str], "Turn"] = {}
-IMAGE = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
-FILES = IMAGE | {".csv", ".tsv", ".xls", ".xlsx", ".pdf", ".docx", ".pptx",
-                 ".txt", ".md", ".json", ".tex", ".py", ".ipynb", ".zip", ".svg", ".npy", ".npz", ".mat", ".h5", ".hdf5",
-                 ".tif", ".tiff", ".eps", ".dat", ".log", ".yaml", ".yml", ".m"}
-MAX_TOTAL = 24 * 1024 * 1024
+ORDER = itertools.count(1)
+MOVED = "回答已移到下方。"
 MAX_COUNT = 8
+MAX_FILE = 16 * 1024 * 1024
 MAX_IMAGE = 9 * 1024 * 1024
+UPLOADS = asyncio.Semaphore(3)  # Files that are in memory at the same time.
 
 
 @dataclass
 class Item:
     name: str
-    data: bytes
-    sha: str
-    inline: bool
-    key: str = ""
+    inline: bool  # Shown as a picture. Everything else goes out as a file.
+    key: str
     sent: bool = False
+
+
+@dataclass
+class Added:
+    """What the person wrote while the answer was under way."""
+    n: int
+    event: Any
+    text: str
+    seen: bool = False
 
 
 @dataclass
@@ -49,72 +55,88 @@ class Turn:
     chat: str
     mid: str
     actor: str
-    task: str
     metadata: dict
+    text: str = ""  # The message itself, with the blocks about its files.
+    person: str = ""
+    channel: str = ""
+    read: Any = None  # Reads a file of this conversation.
+    waits: bool = False  # Hermes has it in its queue.
+    began: bool = False  # The agent works on it.
+    started: float = field(default_factory=time.monotonic)
+    order: int = field(default_factory=lambda:next(ORDER))
+    session: str = ""
+    token: str = field(default_factory=lambda:secrets.token_hex(16))
+    agent: Any = None
+    loop: Any = None
+    adapter: Any = None
+    cancelled: bool = False
+    finishing: bool = False
+    result: Any = None
+    checks: str = ""
+    noted: bool = False
+    # What was added to it.
+    added: list[Added] = field(default_factory=list)
+    left: list[Added] = field(default_factory=list)  # Asked again on its own.
+    reacts: bool = False  # The next thing the model says is its reply to them.
+    said: int = 0
+    told: str = ""  # Already shown above the card.
+    # Its files. They are uploaded while the last words of the answer are written.
+    files: dict[str, Any] = field(default_factory=dict)
+    # Its card.
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     card_id: str = ""
     shown: str = ""
     stage: str = ""
-    stage_at: float = field(default_factory=time.monotonic)
-    last_command: str = ""
-    last_failure: str = ""
-    commands: int = 0
-    command_at: float = 0.0
-    stage_owner: str = ""
-    items: dict[str, Item] = field(default_factory=dict)
-    errors: dict[str, str] = field(default_factory=dict)
-    finishing: bool = False
+    at: str = ""  # The message the card replies to, if that is a later one.
+    buried: bool = False  # The person has said something below the card.
     disabled: bool = False
     failures: int = 0
     retry_at: float = 0.0
-    result: Any = None
-    loop: Any = None
-    adapter: Any = None
-    question: str = ""
-    person: str = ""
-    channel: str = ""
-    checks: str = ""
-    token: str = field(default_factory=lambda:secrets.token_hex(16))
-    started: float = field(default_factory=time.monotonic)
-    session: str = ""
-    followups: set[str] = field(default_factory=set)
-    note: str = ""
-    installation: str = ""
-    installing: bool = False
-    cancelled: bool = False
-    side: bool = False
-    bare: bool = False  # Only attachments so far, no words.
-    behind: bool = False  # A file waits for this answer to end. So does the question about it.
-    full: str = ""
-    revision: int = 0
+
+    def whole(self,covers=None):
+        """Everything the person wrote for this answer."""
+        return "\n".join([self.text,*(m.text for m in self.added if covers is None or m.n in covers)])
 
 
-def summary(text):
-    s=(text or "").lower()
-    if re.search(r"pdf|latex|lab_report|排版|报告|讲义",s):
-        return "正在整理报告所需的资料和计算条件…"
-    if re.search(r"画|作图|绘制|给我看|曲线|plot|可视化|振荡|光谱|直方图",s):
-        return "正在计算并准备图表…"
-    if re.search(r"文档|docx|wiki|报告",s):return "正在整理文档…"
-    if re.search(r"计算|算一下|算一|simulate|模拟|仿真|拟合|!run",s):return "正在计算并核对结果…"
-    return "正在查阅资料并整理回答…"
+# An answer carries what the gateway needs to deliver it. Hermes stores it like this, so the model can see later which
+# files went out. The person never sees this line.
+_SEAL=re.compile(r"\s*<delivery>(.*?)</delivery>\s*",re.S)
+_CODE=re.compile(r"(?s)(\x60{3}.*?\x60{3}|\x60[^\x60\n]*\x60)")
+_LOCAL=re.compile(r"(?im)^[ \t]*MEDIA[ \t]*[:：].*$\n?|!\[[^\]\n]*\]\((?!https?://)[^)\n]*\)")
+
+
+def sealed(text,files,covers):
+    """A path in the text is not a delivery. Hermes and Feishu would both try to act on one."""
+    text=_SEAL.sub("\n",str(text)).replace("<delivery>","")
+    text="".join(part if i%2 else _LOCAL.sub("",part).replace("MEDIA:","MEDIA：") for i,part in enumerate(_CODE.split(text)))
+    note=json.dumps({"files":[str(f).removeprefix("/workspace/") for f in files],"covers":list(covers)},
+                    ensure_ascii=False,separators=(",",":"))
+    return text.strip()+"\n\n<delivery>"+note.replace("<","\\u003c")+"</delivery>"
+
+
+def opened(content):
+    """The words of an answer, its files and the numbers of the added messages it deals with. None: not an answer of the model."""
+    text=str(content or "")
+    seals=_SEAL.findall(text)
+    if not seals:return text,[],None
+    try:note=json.loads(seals[-1])
+    except ValueError:note={}
+    return _SEAL.sub("\n",text).strip(),note.get("files") or [],note.get("covers") or []
 
 
 def begin(event):
+    from . import feishu_actions as office
     src=event.source
-    chat, mid, uid=src.chat_id,event.message_id,src.user_id
     thread=getattr(src,"thread_id",None)
-    meta={"thread_id":thread,"reply_to_message_id":mid} if thread else {}
-    if __package__:from . import attachments
-    else:import attachments
-    turn=Turn(chat,mid,uid,summary(attachments.words(getattr(event,"text",""))),meta)
-    turn.full=str(getattr(event,"text","") or "")
-    turn.question=attachments.words(turn.full)
-    turn.bare=getattr(event,"_labtwin_files",0)==2
-    turn.person=str(getattr(src,"user_name","") or "")
-    turn.channel="dm" if getattr(src,"chat_type","") in ("dm","p2p") else "group"
+    kind=getattr(src,"chat_type","") or ""
+    ctx={"platform":"feishu","user_id":src.user_id,"chat_id":src.chat_id,"chat_type":kind,"thread_id":thread or "","message_id":event.message_id}
+    turn=Turn(src.chat_id,event.message_id,src.user_id,
+        {"thread_id":thread,"reply_to_message_id":event.message_id} if thread else {},
+        text=str(getattr(event,"text","") or ""),person=str(getattr(src,"user_name","") or ""),
+        channel="dm" if kind in ("dm","p2p") else "group",waits=bool(getattr(event,"_labtwin_waits",False)),
+        read=lambda path:office.work_file(path,ctx=ctx))
     with GUARD:
-        return TURNS.setdefault((chat,mid),turn)
+        return TURNS.setdefault((turn.chat,turn.mid),turn)
 
 
 def find(ctx):
@@ -127,158 +149,102 @@ def stage(ctx,detail):
     with GUARD:
         turn=find(ctx)
         if turn and not turn.finishing:
+            if not turn.cancelled:start(turn)
             turn.stage=detail
-            turn.stage_at=time.monotonic()
 
 
-def _asks(noun):
-    # Both word orders: 给我代码 and 代码发我.
-    return (r"(?:给|发|附|提供|下载|返回|保留|想要|需要|(?:^|我|也|还|只)要(?!改|跑|运行|调|检查)|导出|传(?:我|给|一)|写[一个段份]|生成).{0,16}(?:"+noun+
-            r")|(?:"+noun+r")(?:.{0,8}(?:发(?:我|给|到|送|群|一|来|过来|出来|下)|给我|给一|传(?:我|给)|附|也给|(?:我|也)要|要一份|下载)|呢$)")
-_CODE=re.compile(_asks("代码|脚本|程序|notebook")+r"|\.(?:py|ipynb|m)(?![a-z0-9_])|(?:send|give|attach|include|provide|export|write|want|need).{0,22}\b(?:code|script|notebook)\b|\bcode only\b")
-_DATA=re.compile(_asks("数据|结果文件")+r"|(?:send|give|attach|include|provide|export|want|need).{0,22}\bdata\b")
+def start(turn):
+    """Only the agent at work reports a stage or asks the model. Until then a message waits its turn."""
+    if not turn.began:
+        turn.began=True
+        turn.started=time.monotonic()
 
 
-def requested_files(text):
-    """Only explicit deliverables, never inferred from the generated filename."""
-    text=str(text or "")
-    if text.lstrip().startswith(("!run ","!bg ","!get ")):return {"code","tex","zip"}
-    out=set()
-    for clause in re.split(r"[，。；！？\n,;!?]",text.lower()):
-        if re.search(r"不要|不需要|不用|不必|别发|别给|无需|免附|不附|去掉|排除|只要\s*pdf|\b(?:no|without|omit|exclude|not|don't|skip)\b",clause):continue
-        if re.search(r"源码|源代码|源文件|可编辑(?:版|的文稿|的源)|\bsource(?:s|\s+code|\s+files?)?\b",clause):
-            if not re.search(r"(?:python|仿真|计算|脚本)\s*(?:的)?源",clause):out.add("tex")
-            out.add("code")
-        if re.search(r"\.tex(?![a-z0-9_])|(?:latex|tex)\s*(?:原文|源|文件)",clause):out.add("tex")
-        if _CODE.search(clause):out.add("code")
-        if _DATA.search(clause):out.add("data")
-        if re.search(r"(?<![a-z0-9_])zip(?![a-z0-9_])|压缩包|打包",clause):out.add("zip")
-    return out
+def ahead(turn):
+    """How many answers of the same conversation come first."""
+    with GUARD:
+        return sum(t.session==turn.session and t.order<turn.order and not (t.finishing or t.result) for t in TURNS.values())
 
 
-def requested_path(path,wanted):
-    ext=PurePosixPath(path).suffix.lower()
-    if ext==".zip":return bool(wanted&{"zip","tex","code","data"})
-    if ext in (".py",".ipynb",".m"):return "code" in wanted
-    if ext==".tex":return "tex" in wanted
-    return True
-
+# --- Files ---------------------------------------------------------------------------------------------------------------
 
 def accept_file(path):
     if not isinstance(path,str) or len(path)>450 or any(c in path for c in ("\x00","\\","\r","\n")):
         raise ValueError("工作文件路径无效")
     p=PurePosixPath(path)
     if not p.is_absolute():p=PurePosixPath("/workspace")/p
-    if (p.parts[:2]!=("/","workspace") or any(part.startswith(".") for part in p.parts[2:])
+    if (p.parts[:2]!=("/","workspace") or len(p.parts)<3 or any(part.startswith(".") for part in p.parts[2:])
         or len(p.name)>160):
         raise ValueError("不是工作区内的公开文件")
-    if p.suffix.lower() not in FILES:raise ValueError("文件类型不支持")
     return p
 
 
-def prepare_file(path,read):
-    p=accept_file(path)
-    data=read(str(p))
-    if not isinstance(data,bytes) or not data:raise ValueError("文件为空")
-    if len(data)>16*1024*1024:raise ValueError("文件超过 16 MB")
-    inline=p.suffix.lower() in IMAGE
-    if inline:
-        from PIL import Image
-        try:
-            with Image.open(io.BytesIO(data)) as image:
-                if image.format not in ("PNG","JPEG","WEBP","GIF") or image.width*image.height>48_000_000:
-                    raise ValueError("size")
-                image.verify()
-        except Exception as exc:
-            raise ValueError("图片损坏、格式不支持或像素过大") from exc
-        if len(data)>MAX_IMAGE or p.suffix.lower()==".webp":
+def picture(data):
+    """What Feishu can show at full size. Everything else goes out as a file."""
+    from PIL import Image
+    try:
+        with Image.open(io.BytesIO(data)) as im:
+            kind=im.format
+            if kind not in ("PNG","JPEG","WEBP","GIF") or im.width*im.height>48_000_000:return None
+            im.verify()
+        if len(data)>MAX_IMAGE or kind=="WEBP":
             with Image.open(io.BytesIO(data)) as im:
-                im.thumbnail((3000,3000))
                 buf=io.BytesIO()
                 im.convert("RGB").save(buf,"JPEG",quality=91)
                 data=buf.getvalue()
-                p=p.with_suffix(".jpg")
-            if len(data)>MAX_IMAGE:raise ValueError("图片过大，请降低分辨率")
-    return Item(p.name,data,hashlib.sha256(data).hexdigest(),inline)
+        return data if len(data)<=MAX_IMAGE else None
+    except Exception:return None
 
 
-def why(exc):
-    # A ValueError here and an office.Problem carry fixed sentences.
-    return str(exc).partition("。")[0] if type(exc).__name__ in ("ValueError","Problem") else "无法读取"
+def prepare(path,read):
+    p=accept_file(path)
+    data=read(str(p))
+    if not isinstance(data,bytes) or not data:raise ValueError("文件为空")
+    if len(data)>MAX_FILE:raise ValueError("文件超过 16 MB")
+    return p.name,data,picture(data)
 
 
-def attach(ctx,files,read):
-    turn=find(ctx)
-    if not turn or turn.finishing:return {"error":"原提问已结束或身份不符，未发送任何文件。"}
-    if not isinstance(files,list) or not 1<=len(files)<=MAX_COUNT:
-        return {"error":"每次请提供 1 至 8 份结果文件。"}
-    ok=[];errors=[];omitted=[]
-    wanted=requested_files(turn.question)
-    for raw in files:
-        name=PurePosixPath(str(raw)).name[:80]
-        try:p=str(accept_file(raw))
-        except ValueError as exc:
-            errors.append(name+"（"+why(exc)+"）");continue
-        if not requested_path(p,wanted):
-            omitted.append(name);continue
-        try:
-            item=prepare_file(p,read)
-            with GUARD:
-                if turn.finishing or find(ctx) is not turn:raise ValueError("会话已结束")
-                others=[v for k,v in turn.items.items() if k!=p]
-                if len(others)>=MAX_COUNT or sum(len(v.data) for v in others)+len(item.data)>MAX_TOTAL:
-                    raise ValueError("本次附件合计超过 8 件或 24 MB")
-                turn.errors.pop(p,None)
-                if not any(v.sha==item.sha for v in others):
-                    turn.items[p]=item
-                ok.append(item.name)
-                turn.stage="图表和附件已准备，正在核对结论…" if item.inline else "已准备结果文件，正在核对结论…"
-        except Exception as exc:
-            errors.append(name+"（"+why(exc)+"）")
-            with GUARD:turn.errors[p]=why(exc)
-    note="已暂存的文件将随本条回复自动交付。请直接给出结论，不要贴路径或再次发送。" if ok else "本次没有暂存新文件。"
-    if omitted:note+="未附上 "+"、".join(omitted)+"，这类文件（源码、压缩包）只在本人要求时发送。本人若已要求，请其回复「把源码发我」或「把压缩包发我」。"
-    if errors:note+="未能附上 "+"、".join(errors)+"，请把文件名和原因告诉本人。"
-    return {"staged":ok,"errors":errors,"note":note}
+async def carry(adapter,read,path):
+    """Read and upload one file of an answer. Gives the item, or the reason why it stays behind."""
+    name=PurePosixPath(str(path)).name[:80] or "文件"
+    try:
+        async with UPLOADS:
+            name,data,image=await asyncio.to_thread(prepare,path,read)
+            if image:
+                try:return Item(name,True,await upload(adapter,name,image,True)),""
+                except Exception:pass  # Too long for a picture, for example. It still goes out as a file.
+            return Item(name,False,await upload(adapter,name,data,False)),""
+    except Exception as exc:
+        # A ValueError here and an office.Problem carry fixed sentences.
+        known=type(exc).__name__ in ("ValueError","Problem")
+        return Item(name,False,""),str(exc).partition("。")[0] if known else "读取或上传没有完成"
 
 
-def attach_bytes(ctx, files):
-    """Stage in-memory reports using the same turn ownership, size and image checks."""
-    if not isinstance(files,dict) or not files or any(
-            not isinstance(name,str) or PurePosixPath(name).name!=name for name in files):
-        return {"error":"请提供文件名和附件内容。"}
-    return attach(ctx,list(files),lambda path:files[PurePosixPath(path).name])
+def load(adapter,turn,paths):
+    """The answer can still be under way. Its files are ready, or nearly, when its last word is written."""
+    for path in paths[:MAX_COUNT]:
+        if path not in turn.files:turn.files[path]=asyncio.create_task(carry(adapter,turn.read,path))
 
 
 def background_target(ctx):
     """Capture the adapter, not a live turn. Its progress card belongs to the caller."""
     turn=find(ctx)
     if not turn or not turn.loop or not turn.adapter:return None
-    return turn.loop,turn.adapter,turn.chat,turn.mid,turn.actor,dict(turn.metadata),requested_files(turn.question)
+    return turn.loop,turn.adapter,turn.chat,turn.mid,turn.actor,dict(turn.metadata)
 
 
 def send_background(target,text,paths,read,still_authorized):
     """Deliver once on the original event loop, even after the caller's turn closed."""
-    loop,adapter,chat,mid,actor,meta,wanted=target
+    loop,adapter,chat,mid,actor,meta=target
     if not loop.is_running():return False
-    files={};left=[]
-    for path in paths[:MAX_COUNT]:
-        try:
-            if not requested_path(path,wanted):raise ValueError("源码或压缩包，提交任务时没有要求")
-            item=prepare_file(path,read)
-            if sum(len(v.data) for v in files.values())+len(item.data)>MAX_TOTAL:
-                raise ValueError("附件合计超过 24 MB")
-            files[path]=item
-        except Exception as exc:left.append(PurePosixPath(path).name+"（"+why(exc)+"）")
-    if left:text+="\n未附上 "+"、".join(left)+"。文件仍在本会话的工作目录里。"
     async def post():
         if not still_authorized():return False
-        turn=Turn(chat,mid,actor,"后台任务",meta,items=files)
+        turn=Turn(chat,mid,actor,meta,read=read)
         async def normal(content):
             return await adapter.send(chat,content,reply_to=mid,metadata=meta or None)
-        result=await deliver(adapter,turn,text,normal)
+        result=await deliver(adapter,turn,sealed(text,paths,[]),normal)
         return bool(getattr(result,"success",False))
-    return asyncio.run_coroutine_threadsafe(post(),loop).result(timeout=120)
+    return asyncio.run_coroutine_threadsafe(post(),loop).result(timeout=300)
 
 
 def card(text,images=(),plain=False):
@@ -333,8 +299,8 @@ async def composite(adapter,text,images):
         count+=1
         try:
             data=await asyncio.to_thread(formula_png,expr)
-            item=Item(f"equation-{count}.png",data,hashlib.sha256(data).hexdigest(),True)
-            await upload(adapter,item)
+            name=f"equation-{count}.png"
+            item=Item(name,True,await upload(adapter,name,data,True))
         except Exception:continue
         before=text[cursor:found.start()].strip()
         if before:parts.append({"tag":"markdown","content":before})
@@ -346,19 +312,45 @@ async def composite(adapter,text,images):
     return result
 
 async def create_card(adapter,turn,payload):
+    to=turn.at or turn.mid
+    meta={**turn.metadata,**({"reply_to_message_id":to} if "reply_to_message_id" in turn.metadata else {})}
     raw=await adapter._feishu_send_with_retry(chat_id=turn.chat,msg_type="interactive",
-        payload=json.dumps(payload,ensure_ascii=False),reply_to=turn.mid,metadata=turn.metadata or None)
+        payload=json.dumps(payload,ensure_ascii=False),reply_to=to,metadata=meta or None)
     return adapter._finalize_send_result(raw,"card send failed")
 
 
-async def patch_card(adapter,turn,payload):
+async def patch_card(adapter,turn,payload,mid=""):
     from lark_oapi.api.im.v1 import PatchMessageRequest,PatchMessageRequestBody
     body=PatchMessageRequestBody.builder().content(json.dumps(payload,ensure_ascii=False)).build()
-    req=PatchMessageRequest.builder().message_id(turn.card_id).request_body(body).build()
+    req=PatchMessageRequest.builder().message_id(mid or turn.card_id).request_body(body).build()
     raw=await adapter._run_blocking(adapter._client.im.v1.message.patch,req)
     result=adapter._finalize_send_result(raw,"card update failed")
-    if result.success:result.message_id=turn.card_id
+    if result.success:result.message_id=mid or turn.card_id
     return result
+
+
+async def move(adapter,turn,text):
+    """Go on below the newest message. A card that changes further up looks like no reply at all."""
+    async with turn.lock:
+        if turn.finishing:return
+        old=turn.card_id
+        try:result=await create_card(adapter,turn,card(text))
+        except Exception:result=None
+        # Without an answer from Feishu the card further up stays in use. The final answer tries again.
+        if not result or not result.success or not result.message_id:return
+        turn.card_id,turn.shown,turn.buried,turn.disabled,turn.failures=result.message_id,text,False,False,0
+        try:await patch_card(adapter,turn,card(MOVED),old)
+        except Exception:log.warning("An earlier Feishu card still shows its old text")
+
+
+async def react(adapter,turn,text):
+    """The card that took the new words in becomes the reply to them. The work goes on in a new card below it."""
+    async with turn.lock:
+        turn.reacts=False
+        if turn.finishing or not text or not turn.card_id:return
+        try:result=await patch_card(adapter,turn,card(text))
+        except Exception:return
+        if result.success:turn.card_id,turn.shown,turn.told="","",text
 
 
 async def status(adapter,turn,text):
@@ -369,6 +361,7 @@ async def status(adapter,turn,text):
             if turn.card_id:result=await patch_card(adapter,turn,payload)
             else:result=await create_card(adapter,turn,payload)
             if result.success and result.message_id:
+                if not turn.card_id:turn.buried=False
                 turn.card_id=result.message_id
                 turn.shown=text
                 turn.failures=0
@@ -381,57 +374,45 @@ async def status(adapter,turn,text):
         if not turn.card_id or turn.failures>=8:turn.disabled=True
 
 
-async def tick(adapter,turn,done,delay=10,interval=900):
-    loop=asyncio.get_running_loop()
-    turn.loop,turn.adapter=loop,adapter
-    start=loop.time()
-    live_enabled=bool(__package__ and (turn.session or turn.side))
-    heartbeat=start+(min(delay,0.8) if live_enabled else delay)
+async def tick(adapter,turn,done,pause=.9):
+    """Keep the card up to date until the answer is there."""
+    from . import live
+    turn.loop,turn.adapter=asyncio.get_running_loop(),adapter
+    idle=0.0
     while not done.done() and not turn.finishing:
-        await asyncio.wait([done],timeout=max(0,heartbeat-loop.time()))
-        if done.done() or turn.finishing:return
-        elapsed=loop.time()-start
-        msg=turn.stage or turn.task
-        body=""
-        if live_enabled and not turn.cancelled:
-            from . import live
-            try:
-                update=await asyncio.to_thread(live.control,turn)
-                if update.get("rev")==turn.revision:
-                    body=live.preview(update.get("preview"))
-                    if turn.revision and update.get("accepted",0)>=turn.revision:
-                        turn.note=""
+        await asyncio.wait([done],timeout=pause)
+        state={}
+        if turn.began and not done.done():
+            try:state=await asyncio.to_thread(live.control,turn)
             except Exception:pass
-            if done.done() or turn.finishing:return
-        if body:msg=body+"\n\n…"
-        elif live_enabled and elapsed>=12:msg=live.snapshot(turn,period=12)
-        elif elapsed>=60:msg+=f"（已用时 {int(elapsed//60)} 分钟）"
-        if turn.note:msg=turn.note+("\n\n"+msg if not turn.cancelled else "")
-        if live_enabled and elapsed<delay and not body and not turn.note and not turn.stage:
-            heartbeat=loop.time()+.8
-            continue
-        await status(adapter,turn,msg)
-        # Keep long tasks alive; never create a separate periodic message.
-        heartbeat=loop.time()+min(interval,.9 if live_enabled else 4 if turn.card_id else interval)
+        if done.done() or turn.finishing:return
+        if turn.waits and not turn.began:
+            idle=0.0 if ahead(turn) else idle or time.monotonic()
+            if idle and time.monotonic()-idle>90:  # Hermes has dropped it, for example after /new.
+                done.set_result("DROPPED")
+                return
+        load(adapter,turn,(state.get("step") or {}).get("files") or [])
+        if turn.reacts and state.get("said",0)>turn.said:await react(adapter,turn,live.preview(state.get("say")))
+        await (move if turn.buried and turn.card_id else status)(adapter,turn,live.view(turn,state))
 
 
-async def upload(adapter,item):
-    stream=io.BytesIO(item.data)
-    stream.name=item.name
-    if item.inline:
+async def upload(adapter,name,data,inline):
+    stream=io.BytesIO(data)
+    stream.name=name
+    if inline:
         body=adapter._build_image_upload_body(image_type="message",image=stream)
         req=adapter._build_image_upload_request(body)
         raw=await adapter._run_blocking(adapter._client.im.v1.image.create,req)
         key="image_key"
     else:
-        ft,_=adapter._resolve_outbound_file_routing(file_path=item.name,requested_message_type="file")
-        body=adapter._build_file_upload_body(file_type=ft,file_name=item.name,file=stream,duration=0)
+        ft,_=adapter._resolve_outbound_file_routing(file_path=name,requested_message_type="file")
+        body=adapter._build_file_upload_body(file_type=ft,file_name=name,file=stream,duration=0)
         req=adapter._build_file_upload_request(body)
         raw=await adapter._run_blocking(adapter._client.im.v1.file.create,req)
         key="file_key"
-    if not adapter._response_succeeded(raw):raise ValueError("upload refused")
-    item.key=adapter._extract_response_field(raw,key)
-    if not item.key:raise ValueError("upload did not return a key")
+    found=adapter._extract_response_field(raw,key) if adapter._response_succeeded(raw) else ""
+    if not found:raise ValueError("飞书没有接收，请核对应用的资源权限")
+    return found
 
 
 async def send_key(adapter,turn,item):
@@ -498,9 +479,10 @@ def readable_tables(text):
         if not table:
             out.append(line);i+=1;continue
         if out and out[-1].strip():out.append("")
-        simple=len(head)==2 and head[1].strip("* ") in ("值","结果","数值","计算结果","模拟结果","说明","Value","Result")
-        if simple:
-            for label,value in table:out.append("• "+(label or head[0])+"　"+(value or "—"))
+        if len(head)==2:
+            # The heads once on top, then a line for each row.
+            if any(head):out.append("　".join(h.strip("* ") or "—" for h in head))
+            for label,value in table:out.append("• "+(label or "—")+"　"+(value or "—"))
         else:
             # Keep units and column labels, including comparison tables where
             # the first column identifies one of several experimental cases.
@@ -512,68 +494,86 @@ def readable_tables(text):
     return "\n".join(out)
 
 
-def visible_text(text,items):
-    # Paths have no meaning to the recipient. Leave formulas and code intact.
-    for item in items:
-        text=text.replace(item,"").replace("![]()","")
-    return re.sub(r"(?im)^\s*MEDIA\s*[:：].*$","",text).strip()
+def settle(turn,covers):
+    """The answer is written. What it does not deal with is asked again on its own. A stop drops it.
+    A failure is said once, for everything the model had been shown."""
+    with GUARD:
+        if not turn.finishing:
+            turn.finishing=True
+            turn.left=[] if turn.cancelled else [m for m in turn.added if not m.seen or covers is not None and m.n not in covers]
+
+
+def hand_in(adapter,turn):
+    """Every message gets an answer, in the order in which they were written."""
+    with GUARD:left,turn.left=turn.left,[]
+    if not left:return
+    from . import live
+    async def again():
+        for m in left:await adapter._handle_message_with_guards(m.event)
+    live.spawn(again())
 
 
 async def deliver(adapter,turn,content,normal):
+    text,paths,covers=opened(content)
     if turn.cancelled:
-        turn.items.clear();turn.errors.clear()
-        content="本轮已停止，不再执行后续步骤。已完成的操作不会自动撤销。"
-    if turn.card_id and not turn.disabled and any(x.name.lower().endswith(".pdf") for x in turn.items.values()):
-        await status(adapter,turn,"正在上传 PDF 和附件…")
-    with GUARD:turn.finishing=True
+        text,paths="已停止。已经完成的操作不会自动撤销。" if turn.began else "已取消，没有执行。",[]
+    settle(turn,covers)
+    try:return await render(adapter,turn,text,list(dict.fromkeys(paths)),normal)
+    finally:hand_in(adapter,turn)
+
+
+async def render(adapter,turn,text,paths,normal):
     async with turn.lock:
         if turn.result is not None:return turn.result
-        images=[];files=[];problems=[]
-        for item in turn.items.values():
-            if not item.key:
-                try:await upload(adapter,item)
-                except Exception:
-                    problems.append("图片" if item.inline else "附件")
-                    continue
-            (images if item.inline else files).append(item)
-        text=readable_tables(visible_text(content,turn.items))
-        if not text:text="计算结果如下。" if images or files else ""
-        if problems:
-            text="、".join(dict.fromkeys(problems))+"上传失败，未能交付。请检查文件及飞书资源权限。\n\n"+text
-        if turn.errors:
-            text=("未能附上 "+"、".join(PurePosixPath(p).name+"（"+reason+"）" for p,reason in turn.errors.items())+"。\n\n"+text).strip()
-        if not text:text="本次未能取得结果文件。"
+        # Something was said below the card. The answer comes below that, where it is seen.
+        old=turn.card_id if turn.buried else ""
+        if old:turn.card_id=""
+        async def show(payload):
+            result=await (patch_card if turn.card_id else create_card)(adapter,turn,payload)
+            if result.success and result.message_id:turn.card_id=result.message_id
+            return result
+        text=readable_tables(text)
+        load(adapter,turn,paths)
+        going=[turn.files[p] for p in paths[:MAX_COUNT]]
+        if (turn.card_id or old) and not turn.disabled and not all(f.done() for f in going):
+            # Nobody should wait for a picture to read the words.
+            words=text if len(text.encode())<=22000 else text[:3500]
+            try:await show(card((words+"\n\n正在上传图片和附件…").strip()))
+            except Exception:pass
+        images=[];files=[];lost=[PurePosixPath(p).name[:80]+f"（一次最多 {MAX_COUNT} 份）" for p in paths[MAX_COUNT:]]
+        for item,reason in await asyncio.gather(*going):
+            if reason:lost.append(item.name+"（"+reason+"）")
+            else:(images if item.inline else files).append(item)
+        text=text or ("结果见附件。" if images or files else "本次没有可以显示的结果。")
+        if lost:text="未能附上 "+"、".join(lost)+"。\n\n"+text
         fallback=[]
         # Give the same card a final body. Ordinary short text retains native
         # post formatting when no progress or visual output was needed.
-        formatted=await composite(adapter,text,images) if turn.card_id or not turn.disabled else None
-        if turn.card_id or ((images or formatted) and not turn.disabled):
+        formatted=await composite(adapter,text,images) if turn.card_id or old or not turn.disabled else None
+        if turn.card_id or old or ((images or formatted) and not turn.disabled):
+            brief=text
             try:
-                brief=text
                 if len(text.encode())>22000:
                     brief=text[:3500]+"\n\n完整回答见随附文件。"
-                    full=Item("完整回答.md",text.encode(),"",False)
-                    try:
-                        await upload(adapter,full)
-                        files.append(full)
+                    try:files.append(Item("完整回答.md",False,await upload(adapter,"完整回答.md",text.encode(),False)))
                     except Exception:
                         brief=text[:3500]+"\n\n回答过长，完整文件未能上传。"
-                fn=patch_card if turn.card_id else create_card
-                result=await fn(adapter,turn,formatted or card(brief,images))
+                result=await show(formatted or card(brief,images))
                 if not result.success:
-                    result=await fn(adapter,turn,card(brief,images,plain=True))
+                    result=await show(card(brief,images,plain=True))
                 if result.success:
                     turn.result=result
                     for im in images:im.sent=True
-            except Exception:
+            except Exception:pass
+            if turn.result is None and (turn.card_id or old):
                 # PATCH is idempotent. Retry only against the known message.
-                if turn.card_id:
-                    try:
-                        result=await patch_card(adapter,turn,card(brief,images,plain=True))
-                        if result.success:
-                            turn.result=result
-                            for im in images:im.sent=True
-                    except Exception:pass
+                turn.card_id=turn.card_id or old
+                try:
+                    result=await patch_card(adapter,turn,card(brief,images,plain=True))
+                    if result.success:
+                        turn.result=result
+                        for im in images:im.sent=True
+                except Exception:pass
         if turn.result is None:
             fallback=images
             if turn.card_id:
@@ -583,6 +583,9 @@ async def deliver(adapter,turn,content,normal):
                     bare=await patch_card(adapter,turn,card(text,plain=True))
                     if bare.success:turn.result=bare
                 except Exception:pass
+        if turn.result is not None and old and old!=turn.card_id:
+            try:await patch_card(adapter,turn,card(MOVED),old)
+            except Exception:log.warning("An earlier Feishu card still shows its old text")
         failures=[]
         for item in [*fallback,*files]:
             if item.sent:continue
@@ -608,23 +611,25 @@ async def deliver(adapter,turn,content,normal):
 
 
 async def finish(adapter,event,outcome,expected=None):
+    from . import live
     key=(event.source.chat_id,event.message_id)
     with GUARD:
         if expected is not None and TURNS.get(key) is not expected:return
         turn=TURNS.pop(key,None)
     if not turn:return
-    turn.finishing=True
-    if __package__ and (turn.session or turn.side):
-        from . import live
-        try:await asyncio.to_thread(live.control,turn,"close")
-        except Exception:pass
+    turn.cancelled|=outcome=="CANCELLED"
+    settle(turn,None)
+    hand_in(adapter,turn)
+    try:await asyncio.to_thread(live.close,turn)
+    except Exception:log.warning("Work of a finished turn may still run")
     async with turn.lock:
         if turn.card_id and not turn.result:
-            detail={"CANCELLED":"任务已取消。","FAILURE":"处理未完成，请重试。"}.get(outcome,"本轮处理已结束。")
+            detail={"CANCELLED":"任务已取消。","FAILURE":"处理未完成，请重试。","DROPPED":"这条没有开始处理，请重发一次。"}.get(outcome,"本轮处理已结束。")
             try:await patch_card(adapter,turn,card(detail))
             except Exception:log.warning("Feishu progress card could not be closed")
-        turn.items.clear()
-        turn.errors.clear()
+        for upload_task in turn.files.values():upload_task.cancel()
+        turn.files.clear()
+        turn.agent=None
 
 
 def install(cls):
@@ -644,14 +649,15 @@ def install(cls):
         turn=FINAL.get()
         async def normal(text):
             return await send(self,chat_id,text,reply_to=reply_to,metadata=metadata)
-        if not turn or turn.chat!=chat_id:return await normal(content)
+        answer,_,covers=opened(content)
+        if not turn or turn.chat!=chat_id:return await normal(answer)
         result=await deliver(self,turn,content,normal)
-        if __package__ and getattr(result,"success",False) and turn.question and not turn.cancelled:
+        if getattr(result,"success",False) and not turn.cancelled and not turn.noted:
+            turn.noted=True
             try:
-                from . import learning
-                learning.enqueue(turn.mid,turn.actor,turn.channel,turn.question,
-                                 str(content or ""),turn.checks,turn.person)
-                turn.question=""
+                from . import attachments,learning
+                question=attachments.words(turn.whole(covers))
+                if question:learning.enqueue(turn.mid,turn.actor,turn.channel,question,answer,turn.checks,turn.person)
             except Exception:log.warning("Twin review unavailable for this turn")
         return result
 

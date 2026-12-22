@@ -30,13 +30,12 @@ class Endpoint(http.server.BaseHTTPRequestHandler):
             self.server.bad_tools=names
             return self.send_error(400)
         prompt=dump(body.get('input') or body.get('messages'))
-        if "LABTWIN_STREAM_CASE" in prompt:
-            revised="改成 88 kHz" in prompt
-            response={"action":"answer","value":"新条件是 88 kHz，结果已经更新。" if revised else "已核对输入条件，正在进行第一轮计算。最早的测试值为 100 kHz。"}
-        elif 'RABI_REQUEST' in prompt:
+        if 'RABI_REQUEST' in prompt:
             if 'LABTWIN_RABI_DONE' in prompt:
-                self.server.visual_ok=all(x in prompt for x in ('rabi.png','population.csv','staged'))
-                response={"action":"answer","value":"理想模型计算。π 脉冲 5 μs，振荡周期 10 μs。"}
+                import re
+                files=sorted(set(re.findall(r"output-[\w-]+/(?:rabi\.png|population\.csv)",prompt)))
+                self.server.visual_ok=len(files)==2
+                response={"action":"answer","files":files,"value":"理想模型计算。π 脉冲 5 μs，振荡周期 10 μs。"}
             elif not getattr(self.server,'visual_started',False):
                 from pathlib import Path
                 self.server.visual_started=True
@@ -87,24 +86,6 @@ class Endpoint(http.server.BaseHTTPRequestHandler):
                     {"type":"content_block_stop","index":0},
                     {"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":None},"usage":{"output_tokens":27}},
                     {"type":"message_stop"}]
-        if "LABTWIN_STREAM_CASE" in prompt and not revised:
-            prefix=reply[:reply.index("最早")]
-            if codex:
-                start=[events[0],{"type":"response.output_item.added","output_index":0,"item":{**item,"content":[],"status":"in_progress"}},
-                       {"type":"response.content_part.added","item_id":item["id"],"output_index":0,"content_index":0,"part":{"type":"output_text","text":"","annotations":[]}},
-                       {"type":"response.output_text.delta","item_id":item["id"],"output_index":0,"content_index":0,"delta":prefix}]
-                tail=[{"type":"response.output_text.delta","item_id":item["id"],"output_index":0,"content_index":0,"delta":reply[len(prefix):]},*events[1:]]
-            else:
-                start=[*events[:2],{**events[2],"delta":{"type":"text_delta","text":prefix}}]
-                tail=[{**events[2],"delta":{"type":"text_delta","text":reply[len(prefix):]}},*events[3:]]
-            self.send_response(200);self.send_header("Content-Type","text/event-stream");self.end_headers()
-            try:
-                for batch in [start,tail]:
-                    self.wfile.write("".join(f"event: {e['type']}\ndata: {dump(e)}\n\n" for e in batch).encode())
-                    self.wfile.flush()
-                    if batch is start:time.sleep(10)
-            except OSError:pass
-            return
         data="".join(f"event: {e['type']}\ndata: {dump(e)}\n\n" for e in events).encode()
         self.send_payload(data,"text/event-stream")
 

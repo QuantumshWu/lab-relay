@@ -31,9 +31,6 @@ try:
     other=research.caller({**ctx,"user_id":"ou_other_fixture"})[0]
     def setting(action,value="",kind="report"):
         return research.office.request({"op":"preference","action":action,"kind":kind,"value":value},ctx)
-    turn.question="这次用单栏"
-    assert "error" in setting("set","单栏")
-    turn.question="以后我的报告都用双栏排版"
     assert "saved" in setting("set","报告采用双栏排版")
     assert learning.personal(actor)["report"]=="报告采用双栏排版" and not learning.personal(other)
     def recall():
@@ -49,19 +46,13 @@ try:
     assert "双栏排版" not in copy_context().run(group,"ou_other_fixture")
     assert research.current()==ctx
     assert "双栏排版" not in learning.context("报告格式")
-    turn.question="清除我的排版偏好"
     assert "cleared" in setting("clear") and "双栏排版" not in recall()
-    turn.question=event.text
     src=(base/"demo.tex").read_text("utf8")
     result=json.loads(tool.handler({"source":src}))
     print("lab_report",result,flush=True)
     title=research.report_stem(src)
-    assert result["staged"]==[title+".pdf"] and len(turn.items)==1
-    turn.items.clear()
-    turn.question="请生成中文报告，附源码"
-    result=json.loads(tool.handler({"source":src}))
-    assert not result.get("errors") and set(result["staged"])=={title+".pdf",title+"-source.zip"}
-    files={x.name:x.data for x in turn.items.values()}
+    assert [Path(x).name for x in result["files"]]==[title+".pdf"] and result["source_zip"],result
+    files={Path(x).name:research.office.work_file(x,ctx=ctx) for x in (*result["files"],result["source_zip"])}
     assert files[title+".pdf"].startswith(b"%PDF-")
     with zipfile.ZipFile(io.BytesIO(files[title+"-source.zip"])) as z:
         assert z.read("main.tex").decode()==src.strip()

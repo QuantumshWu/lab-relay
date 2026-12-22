@@ -27,6 +27,8 @@ def clip(text,limit):
 
 
 def run(args, **kwargs):
+    """Run a command in the work container and wait for its result. Everybody uses this one way: the model, a helper,
+    a report, !run and background work."""
     from . import delivery, feishu_actions, research
     try:
         ctx=kwargs.get("ctx")
@@ -35,10 +37,6 @@ def run(args, **kwargs):
         actor,private=caller(ctx)
     except Exception:
         return json.dumps({"error":"Missing authorized Feishu session."})
-    staging=not kwargs.get("background") and delivery.find(ctx) is not None
-    if staging:
-        from . import live
-        if delivery.find(ctx).cancelled:return json.dumps({"error":"任务已停止。"})
     timeout = args.get("timeout") or 180
     seconds = min(3600, max(1, timeout)) if isinstance(timeout, int) else 180
     try:
@@ -49,37 +47,29 @@ def run(args, **kwargs):
             client.sendall((json.dumps(request,ensure_ascii=False)+"\n").encode("utf8"))
             with client.makefile("rb") as stream:
                 uid=json.loads(stream.readline(4096))["uid"]
-        if staging:
-            turn=delivery.find(ctx)
-            if not turn or turn.cancelled:return json.dumps({"error":"任务已停止。"})
-            revision=turn.revision
-            live.command_start(ctx,args["command"])
         result=research.post("job",{"command":args["command"],"scope":scope,"actor":actor,
             "private":private,"uid":uid,"timeout":seconds},seconds+330)
         if result.get("truncated"):  # The runner keeps the first 64 KB, so this end is not the real one.
             result["output"]=str(result.get("output") or "")+"\n（输出超过 64 KB，后面的部分没有保留。可将完整结果写入工作文件。）"
-        if staging:live.command_end(ctx,result)
-        if staging and (turn.cancelled or turn.revision!=revision):
-            result["artifacts"]=[]
-            result["note"]="命令已返回，但条件已变化。复核结果后再根据最新要求交付文件，不要重复有副作用的操作。"
-        if staging and result.get("status")==0 and not result.get("timed_out"):
-            turn=delivery.find(ctx)
-            if turn and isinstance(result.get("output"),str):
-                turn.checks=(turn.checks+"\n"+result["output"][:1200]).strip()[-1200:]
-        if staging and result.get("artifacts"):
-            result["delivery"]=delivery.attach(ctx,result["artifacts"],
-                lambda path:feishu_actions.work_file(path,ctx=ctx))
+        result["files"]=[path.removeprefix("/workspace/") for path in result.pop("artifacts",None) or []]
+        warning=result.pop("artifact_warning",None)
+        if warning:result["warning"]=warning
+        turn=delivery.find(ctx)
+        if turn and result.get("status")==0 and not result.get("timed_out") and isinstance(result.get("output"),str):
+            turn.checks=(turn.checks+"\n"+result["output"][:1200]).strip()[-1200:]
         return json.dumps(result, ensure_ascii=False)
     except Exception:
-        if staging and "turn" in locals() and turn and turn.command_at:
-            live.command_end(ctx,{"error":"no receipt"})
         return json.dumps({"error":"未收到独立容器的完整执行结果。请检查本机通道和工作卷，避免重复执行。"},ensure_ascii=False)
 
 
 async def async_admitted(**kwargs):
     # Hermes invokes sync hooks inline. Never wait on bash, SDK I/O or a
     # work-service slot on the gateway event loop.
-    return await asyncio.to_thread(on_admitted,**kwargs)
+    done=await asyncio.to_thread(on_admitted,**kwargs)
+    if done and done.get("reply"):
+        from . import delivery
+        done["reply"]=delivery.sealed(done["reply"],done.pop("files",[]),[])
+    return done
 
 
 def on_admitted(platform="", text="", source=None, **kwargs):
@@ -153,8 +143,13 @@ def on_admitted(platform="", text="", source=None, **kwargs):
     command = text[5:].strip()
     if not command:
         return {"action":"handled","reply":"在 !run 后面输入要执行的 Bash 命令。"}
+    if __package__:
+        from . import delivery,live
+        delivery.stage(source,live.RUNNING["lab_shell"])
+    files=[]
     try:
         result = json.loads(run({"command":command,"timeout":180},direct=True,ctx=source))
+        files = result.get("files") or []
         output = result.get("error") or result.get("output") or "（无输出）"
         if result.get("timed_out"):
             output = "执行超时\n" + output
@@ -164,7 +159,7 @@ def on_admitted(platform="", text="", source=None, **kwargs):
         reply = "退出码 "+str(result.get("status","未知"))+"\n"+output
     except Exception:
         reply = "未收到完整执行结果，请先核对工作文件，避免重复运行。"
-    return {"action":"handled","reply":reply}
+    return {"action":"handled","reply":reply,"files":files}
 
 
 LIBRARY = Path("/opt/data/labrelay")
@@ -194,15 +189,13 @@ def reference(args, **kwargs):
 
 def register(ctx):
     from . import feishu_actions as office
-    from . import research
+    from . import live as work, research
     research.register(ctx)
     if os.getenv("LABRELAY_GATEWAY") == "1":
         from .feishu_link import install
         from . import learning,live
         ctx.register_hook("pre_llm_call",learning.presentation)
-        ctx.register_hook("pre_api_request",live.model_start)
         ctx.register_hook("pre_auxiliary_call",live.aux_start)
-        ctx.register_hook("post_auxiliary_call",live.aux_end)
         install()
     ctx.register_hook("post_gateway_admission", async_admitted)
     ctx.register_tool(name="lab_feishu",toolset="lab_shell",
@@ -210,12 +203,12 @@ def register(ctx):
             "type":"object","properties":{"request":{"type":"string","description":"Single JSON object with op and arguments."}},
             "required":["request"]}},handler=office.tool,check_fn=lambda:True,default_platforms=("feishu",))
     schema = {"name":"lab_shell",
-              "description":"Run Linux Bash with the authenticated sender's rights. Owner-level callers can maintain Hermes and persist system changes. All roles apply in DMs and group mentions. Use relative paths or $LABTWIN_WORKSPACE. Save deliverables directly under $LABTWIN_OUTPUT_DIR. Optional task selects a separate job workspace. No Windows shell or gateway credentials.",
+              "description":"Run Linux Bash with the authenticated sender's rights. Owner-level callers can maintain Hermes and persist system changes. All roles apply in DMs and group mentions. Use relative paths or $LABTWIN_WORKSPACE. Save deliverables directly under $LABTWIN_OUTPUT_DIR, they come back as files. No Windows shell or gateway credentials.",
               "parameters":{"type":"object","properties":{
                   "command":{"type":"string","description":"Complete Bash program."},
                   "timeout":{"type":"integer","minimum":1,"maximum":3600,"description":"Seconds. Default 180."}
               },"required":["command"]}}
-    ctx.register_tool(name="lab_shell",toolset="lab_shell",schema=schema,handler=run,
+    ctx.register_tool(name="lab_shell",toolset="lab_shell",schema=schema,handler=work.patient("lab_shell",run),
                       check_fn=lambda: True,default_platforms=("feishu",))
 
     ctx.register_tool(name="lab_reference",toolset="lab_shell",

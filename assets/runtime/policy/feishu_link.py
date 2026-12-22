@@ -1,4 +1,5 @@
 """Observability and transport for the pinned Lark SDK in this gateway only."""
+from collections import deque
 from datetime import datetime, timezone
 import asyncio
 import contextvars
@@ -160,12 +161,12 @@ async def feedback(adapter, event, done):
         pass
 
 
-async def progress(adapter, event, done, delay=10, interval=900):
+async def progress(adapter, event, done):
     FEEDBACK.set(True)
     turn=delivery.find({"chat_id":event.source.chat_id,"message_id":event.message_id,"user_id":event.source.user_id})
     if not turn:return
     try:
-        await delivery.tick(adapter,turn,done,delay,interval)
+        await delivery.tick(adapter,turn,done)
         # The final send can take longer than the status interval. Its ledger
         # remains active until the processing hook resolves this exact turn.
         if not done.done():
@@ -173,6 +174,27 @@ async def progress(adapter, event, done, delay=10, interval=900):
     finally:
         outcome=done.result() if done.done() and not done.cancelled() else "CANCELLED"
         await delivery.finish(adapter,event,outcome,expected=turn)
+
+
+UNASKED = deque(maxlen=512)  # Messages of a group that did not mention the robot.
+
+
+def replayed(event):
+    """A message that Hermes takes from its queue again after a restart. It comes back without the data of Feishu."""
+    text = str(getattr(event, "text", "") or "")
+    return (not getattr(event, "internal", False) and str(event.message_id).startswith("om_") and
+            event.message_id not in UNASKED and bool(text) and not text.startswith(("/", "!", "reaction:")))
+
+
+async def settle(adapter, event, done, outcome):
+    """A queued message reports a failure just before the text that explains it. Leave its card open for that text."""
+    turn = delivery.find({"chat_id":event.source.chat_id,"message_id":event.message_id,"user_id":event.source.user_id})
+    for _ in range(40):
+        if outcome == "SUCCESS" or not turn or not turn.waits or turn.result:
+            break
+        await asyncio.sleep(.25)
+    if not done.done():
+        done.set_result(outcome)
 
 
 async def processing(adapter, hook, event, outcome=None):
@@ -183,7 +205,7 @@ async def processing(adapter, hook, event, outcome=None):
     if hook == "on_processing_complete":
         done = pending.pop(mid, None)
         if done is not None and not done.done():
-            done.set_result(getattr(outcome, "name", ""))
+            spawn(settle(adapter, event, done, getattr(outcome, "name", "") or str(outcome or "")))
         return
     source = event.source
     if __package__:from .audience import permitted
@@ -194,9 +216,10 @@ async def processing(adapter, hook, event, outcome=None):
     # The official adapter has already checked @mentions. Exclude synthetic
     # events such as card clicks and incoming emoji notifications as well.
     raw = getattr(getattr(event.raw_message, "event", None), "message", None)
-    if not raw or getattr(raw, "message_id", None) != mid:
+    if not (getattr(raw, "message_id", None) == mid if raw else replayed(event)):
         return
-    if getattr(raw,"chat_type",None) == "group" and not adapter._mentions_self(raw):
+    if raw and getattr(raw,"chat_type",None) == "group" and not adapter._mentions_self(raw):
+        UNASKED.append(mid)
         return
     if len(pending) >= 256:
         return
@@ -207,17 +230,14 @@ async def processing(adapter, hook, event, outcome=None):
             done.set_result("TIMEOUT")
     timer = asyncio.get_running_loop().call_later(7200, expire)
     done.add_done_callback(lambda _: timer.cancel())
-    if __package__:
-        from . import attachments
-        attachments.recall(event)
     turn=delivery.begin(event)
     if __package__ and hasattr(adapter,"_event_session_key"):
-        from . import live
         turn.adapter=adapter
         turn.session=adapter._event_session_key(event)
+        from . import live
         live.install_model_headers()
     spawn(feedback(adapter, event, done))
-    spawn(progress(adapter, event, done,delay=2))
+    spawn(progress(adapter, event, done))
 
 
 def install_feedback():

@@ -16,10 +16,11 @@ from io import StringIO
 
 import requests
 
-spec=importlib.util.spec_from_file_location("link",Path(__file__).resolve().parents[1]/"assets/runtime/policy/feishu_link.py")
-sys.path.insert(0,str(Path(spec.origin).parent))
-link=importlib.util.module_from_spec(spec)
-spec.loader.exec_module(link)
+POLICY=Path(__file__).resolve().parents[1]/"assets/runtime/policy"
+spec=importlib.util.spec_from_file_location("lab_shell",POLICY/"lab_shell.py",submodule_search_locations=[str(POLICY)])
+sys.modules[spec.name]=importlib.util.module_from_spec(spec)
+spec.loader.exec_module(sys.modules[spec.name])
+from lab_shell import feishu_link as link
 
 
 class TransportTest(unittest.TestCase):
@@ -131,7 +132,7 @@ class FeedbackTest(unittest.IsolatedAsyncioTestCase):
             done.set_result("SUCCESS")
             return N(success=True,message_id="om_progress")
         with patch.object(link.delivery,"create_card",side_effect=first) as posted, patch.object(link.delivery,"patch_card",new=AsyncMock()):
-            await link.progress(self.adapter,self.event,done,.001,.1)
+            await link.progress(self.adapter,self.event,done)
             posted.assert_awaited_once()
             self.adapter.send.assert_not_awaited()
 
