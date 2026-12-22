@@ -17,7 +17,25 @@ fn send(w:&mut impl Write,v:Value)->Res<()>{
     writeln!(w,"{v}").and_then(|_|w.flush()).map_err(|_|INVALID.into())
 }
 
-pub(super) fn generate(mut cmd:Command,codex:bool,input:&str,settings:&Value,
+/// The prompt, then every picture or recording after its name.
+fn parts(codex:bool,input:&str,media:&[Value])->Vec<Value>{
+    let text=|s:&str|if codex{json!({"type":"text","text":s,"text_elements":[]})}else{json!({"type":"text","text":s})};
+    let mut all=vec![text(input)];
+    for m in media{
+        let (name,mime,data)=(m["name"].as_str().unwrap_or(""),m["mime"].as_str().unwrap_or(""),m["data"].as_str().unwrap_or(""));
+        let sound=mime.starts_with("audio/");
+        if sound&&!codex{
+            all.push(text(&format!("{name}（当前的 Claude 助手听不了语音，请如实告诉发言人，并请对方改发文字）")));
+            continue
+        }
+        all.push(text(name));
+        all.push(if codex{json!({"type":if sound{"audio"}else{"image"},"url":format!("data:{mime};base64,{data}")})}
+            else{json!({"type":"image","source":{"type":"base64","media_type":mime,"data":data}})});
+    }
+    all
+}
+
+pub(super) fn generate(mut cmd:Command,codex:bool,input:&str,media:&[Value],settings:&Value,
         closed:&AtomicBool,seconds:u64,preview:&dyn Fn(&str))->Res<String>{
     let cwd=work()?;
     let mut child=cmd.current_dir(&cwd).stdin(Stdio::piped()).stdout(Stdio::piped())
@@ -43,7 +61,9 @@ pub(super) fn generate(mut cmd:Command,codex:bool,input:&str,settings:&Value,
                 "capabilities":{"experimentalApi":true,"requestAttestation":false}}}))?;
             Some(writer)
         }else{
-            writer.write_all(input.as_bytes()).map_err(|_|INVALID)?;
+            if media.is_empty(){writer.write_all(input.as_bytes()).map_err(|_|INVALID)?;}
+            else{send(&mut writer,json!({"type":"user","message":{"role":"user","content":parts(false,input,media)},
+                "parent_tool_use_id":null,"session_id":"labtwin"}))?;}
             drop(writer);None
         };
         let mut partial=String::new();
@@ -80,7 +100,7 @@ pub(super) fn generate(mut cmd:Command,codex:bool,input:&str,settings:&Value,
                         primary=msg["result"]["thread"]["id"].as_str().ok_or(INVALID)?.to_owned();
                         let schema:Value=serde_json::from_str(SHAPE).map_err(|_|INVALID)?;
                         send(w,json!({"id":3,"method":"turn/start","params":{"threadId":primary,
-                            "input":[{"type":"text","text":input,"text_elements":[]}],"outputSchema":schema}}))?;
+                            "input":parts(true,input,media),"outputSchema":schema}}))?;
                         continue
                     }
                     _=>()
@@ -136,6 +156,16 @@ pub(super) fn generate(mut cmd:Command,codex:bool,input:&str,settings:&Value,
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn pictures_follow_the_prompt_in_the_form_of_each_client(){
+        let media=[json!({"name":"图片 1","mime":"image/png","data":"QUJD"}),json!({"name":"语音 1","mime":"audio/wav","data":"QUJD"})];
+        let codex=parts(true,"问题",&media);
+        assert_eq!((codex.len(),&codex[1]["text"],&codex[2]["type"],&codex[2]["url"],&codex[4]["type"]),
+            (5,&json!("图片 1"),&json!("image"),&json!("data:image/png;base64,QUJD"),&json!("audio")));
+        let claude=parts(false,"问题",&media);
+        assert_eq!((claude.len(),&claude[2]["source"]["media_type"]),(4,&json!("image/png")));
+        assert!(claude[3]["text"].as_str().unwrap().contains("听不了语音"));
+        assert_eq!(parts(true,"问题",&[]).len(),1);
+    }
     #[test]fn only_public_answer_text_is_previewed(){
         assert_eq!(answer_prefix(r#"{"action":"answer","value":"中文\n第一段"#).as_deref(),Some("中文\n第一段"));
         assert_eq!(answer_prefix(r#"{"action":"answer","value":"第一\"项"}"#).as_deref(),Some("第一\"项"));

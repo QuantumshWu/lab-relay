@@ -21,6 +21,7 @@ SHARES = WORK / ".labtwin-shares"
 SYSTEM = WORK / ".labtwin-system"
 SERVICE = LINK / ".labtwin-hermes"
 MAX_FILE = 16*1024*1024
+MAX_WHOLE = 110*1024*1024  # A large file arrives in parts of MAX_FILE.
 UID_MIN,UID_MAX = 20000,59999
 NEXT = UID_MIN
 
@@ -106,14 +107,23 @@ def transfer(task,directory,uid):
     fd=os.open(directory,flags)
     try:
         for name in path.parts[:-1]:
-            sub=os.open(name,flags,dir_fd=fd)
+            try:sub=os.open(name,flags,dir_fd=fd)
+            except FileNotFoundError:
+                if "put" not in task:raise
+                os.mkdir(name,0o700,dir_fd=fd)
+                os.chown(name,uid,uid,dir_fd=fd,follow_symlinks=False)
+                sub=os.open(name,flags,dir_fd=fd)
             os.close(fd)
             fd=sub
         if "put" in task:
             data=base64.b64decode(task["put"],validate=True)
             if len(data)>MAX_FILE:raise ValueError
-            out=os.open(path.name,os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW|os.O_WRONLY,0o600,dir_fd=fd)
-            with os.fdopen(out,"wb") as file:
+            more=task.get("more") is True
+            how=os.O_APPEND|os.O_NONBLOCK if more else os.O_CREAT|os.O_EXCL
+            out=os.open(path.name,how|os.O_NOFOLLOW|os.O_WRONLY,0o600,dir_fd=fd)
+            with os.fdopen(out,"ab" if more else "wb") as file:
+                info=os.fstat(file.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_uid not in (0,uid) or info.st_size+len(data)>MAX_WHOLE:raise ValueError
                 file.write(data)
                 os.fchown(file.fileno(),uid,uid)
             return {"file":str(Path("/workspace")/path),"bytes":len(data)}

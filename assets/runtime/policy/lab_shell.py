@@ -81,6 +81,9 @@ def on_admitted(platform="", text="", source=None, **kwargs):
     if platform!="feishu" or not isinstance(text,str) or not isinstance(source,dict):return None
     source=dict(source)
     if kwargs.get("message_id"):source["message_id"]=kwargs["message_id"]
+    if __package__:
+        from . import attachments
+        text=attachments.BLOCK.sub("",text)  # A command may quote a file.
     if __package__ and re.fullmatch(r"!(?:共享记忆|待核实|(?:采纳|遗忘)\s+[a-f0-9]{16})",text.strip()):
         from . import learning,audience
         from .feishu_actions import authorized

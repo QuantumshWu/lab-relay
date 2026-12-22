@@ -9,7 +9,7 @@ import functools
 import logging
 import re
 import time
-from . import delivery,feishu_actions as office,research
+from . import attachments,delivery,feishu_actions as office,research
 
 log=logging.getLogger(__name__)
 CANCEL=re.compile(r"^(?:请|先|帮我|麻烦)?(?:停止|结束|终止|取消|暂停|停下|别算了|不用算了|stop|cancel)(?:一下|吧|当前|这次|这个|本次|上一个|刚才的|这个任务|吧|了|的|任务|计算|运行|生成|执行|操作|重算|回复|\s)*[。.!！]*$",re.I)
@@ -142,8 +142,9 @@ def active(adapter,event,session):
     if getattr(src,"is_bot",False) or getattr(event,"internal",False):return
     if getattr(event,"media_urls",None) or getattr(event,"media_types",None):return
     raw=getattr(getattr(getattr(event,"raw_message",None),"event",None),"message",None)
+    files=getattr(event,"_labtwin_files",0)  # Already converted to text by attachments.py.
     if not raw or not getattr(event,"message_id",None) or raw.message_id!=event.message_id:return
-    if getattr(raw,"message_type","text") not in ("text","post"):return
+    if getattr(raw,"message_type","text") not in ("text","post") and not files:return
     if getattr(raw,"chat_type","")=="group" and not adapter._mentions_self(raw):return
     uid,chat=getattr(src,"user_id",""),getattr(src,"chat_id","")
     if not office.authorized({"user_id":uid,"chat_id":chat,"chat_type":getattr(src,"chat_type","")}):return
@@ -160,7 +161,7 @@ def intent(text):
     if QUESTION.search(text) and INSTALL.search(text) and not re.search(r"^(不要|别装|先别|不用装|禁止)",text):return "package"
     if EDIT.search(text):return "amend"
     if QUESTION.search(text) or re.search(r"哪里|哪儿|在哪|为何|什么|几点|多少|如何|怎么|是否|什么原因",text):return "ask"
-    if re.match(r"^(?:请|帮我|给我|麻烦)?(?:计算|查一下|新建|创建|运行|帮我写|启动|发给|删除|做一个)",text):return "queue"
+    if re.match(r"^(?:请|麻烦|你|您|可以|能|帮忙|帮|给|我|一下|\s)*(?:计算|查一下|新建|创建|运行|帮我写|启动|发给|删除|做一个)",text):return "queue"
     return "amend"
 
 
@@ -192,7 +193,7 @@ async def ask_side(adapter,event,parent,text):
         return await adapter.send(turn.chat,answer,reply_to=turn.mid,metadata=turn.metadata or None)
     try:
         messages=[{"role":"system","content":"你是当前 Hermes 的前台助手。用户在原任务仍运行时追问。根据快照回答最新问题，事实不明时直说。仅解释，不执行或授权操作、改变任务，也不声称看到未返回的结果。回答简洁。"},
-                  {"role":"user","content":parent.question[:3500]},
+                  {"role":"user","content":parent.full or parent.question},
                   {"role":"assistant","content":snapshot(parent)+"。"+parent.installation},
                   {"role":"user","content":text}]
         try:
@@ -211,12 +212,17 @@ async def ask_side(adapter,event,parent,text):
 
 async def follow(adapter,event,session):
     text=(getattr(event,"text","") or "").strip()
-    if not text or len(text)>5000 or text.startswith(("!","/","！","确认 ","取消 ")):return False
+    said=attachments.words(text)
+    if not text or len(said)>5000 or len(text)>60000 or text.startswith(("!","/","！","确认 ","取消 ")):return False
     turn=active(adapter,event,session)
     if not turn:return False
     mid=event.message_id
     if mid in turn.followups:return True
-    kind=intent(text)
+    kind=intent(said)
+    bare=getattr(event,"_labtwin_files",0)==2
+    # A picture and the question about it are two messages. Whichever comes second joins the first.
+    if bare:kind="amend" if turn.bare or time.monotonic()-turn.started<90 else "queue"
+    elif turn.bare and kind in ("ask","queue"):kind="amend"
     log.info("Feishu busy turn: route=%s elapsed=%ds",kind,time.monotonic()-turn.started)
     if kind=="queue":return False
     if turn.cancelled and kind not in ("status","package"):return False
@@ -238,7 +244,9 @@ async def follow(adapter,event,session):
             turn.cancelled=True
             turn.note="已取消后续步骤，正在收尾。已开始的操作可能仍在运行。"
         else:
-            turn.question+="\n"+text
+            if not bare:turn.question=(turn.question if not turn.bare else "")+"\n"+said;turn.bare=False
+            turn.full+="\n"+text
+            if getattr(event,"_labtwin_files",0):attachments.joined_late(event.source,text)
             turn.note="已收到补充，下一次决策会使用新要求。"
         if not turn.finishing:
             await delivery.status(adapter,turn,turn.note)

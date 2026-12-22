@@ -80,6 +80,8 @@ class Turn:
     installing: bool = False
     cancelled: bool = False
     side: bool = False
+    bare: bool = False  # Only attachments so far, no words.
+    full: str = ""
     revision: int = 0
 
 
@@ -99,8 +101,12 @@ def begin(event):
     chat, mid, uid=src.chat_id,event.message_id,src.user_id
     thread=getattr(src,"thread_id",None)
     meta={"thread_id":thread,"reply_to_message_id":mid} if thread else {}
-    turn=Turn(chat,mid,uid,summary(getattr(event,"text","")),meta)
-    turn.question=str(getattr(event,"text","") or "")
+    if __package__:from . import attachments
+    else:import attachments
+    turn=Turn(chat,mid,uid,summary(attachments.words(getattr(event,"text",""))),meta)
+    turn.full=str(getattr(event,"text","") or "")
+    turn.question=attachments.words(turn.full)
+    turn.bare=getattr(event,"_labtwin_files",0)==2
     turn.person=str(getattr(src,"user_name","") or "")
     turn.channel="dm" if getattr(src,"chat_type","") in ("dm","p2p") else "group"
     with GUARD:

@@ -9,6 +9,8 @@ use std::os::windows::process::CommandExt;
 use std::sync::{Mutex,atomic::{AtomicBool,Ordering},mpsc};
 type Res<T>=Result<T,String>;
 const LIMIT:usize=2_000_000;
+/// One line with pictures. Codex repeats its whole input in an event.
+const FRAME:usize=64_000_000;
 const MAX_PDF:usize=4_000_000;
 const MAX_TEX:usize=150_000;
 const SHAPE:&str=r#"{"type":"object","properties":{"action":{"type":"string","enum":["answer","shell","reference","feishu","codex","claude","report","host","instrument"]},"value":{"type":"string"}},"required":["action","value"],"additionalProperties":false}"#;
@@ -263,6 +265,12 @@ fn content(text:&str,request:&Value)->Res<Value>{
     }
     Ok(json!({"action":action,"value":value}))
 }
+/// A client reduces a larger picture itself. The gateway cuts one that would become unreadable.
+fn side(kind:&str)->u32{if kind=="codex"{6000}else{2000}}
+fn sendable(m:&Value)->bool{
+    matches!(m["mime"].as_str(),Some("image/png"|"image/jpeg"|"image/gif"|"image/webp"|"audio/wav"))&&m["name"].is_string()&&
+        m["data"].as_str().is_some_and(|s|!s.is_empty()&&s.bytes().all(|b|b.is_ascii_alphanumeric()||b"+/=".contains(&b)))
+}
 fn complete(kind:&str,custom:&str,settings:&Value,request:&Value,closed:&AtomicBool,preview:&dyn Fn(&str))->Res<Value>{
     let messages=request["messages"].as_array().filter(|m|!m.is_empty()).ok_or(INVALID)?;
     let shell=request["shell"]==true;
@@ -284,9 +292,13 @@ fn complete(kind:&str,custom:&str,settings:&Value,request:&Value,closed:&AtomicB
     // delegated coding turn can legitimately exceed the old 240 s deadline.
     let seconds=if request["long_turn"]==true{760}else{240};
     let live=request["live"]==true&&request["learn"]!=true&&request["coder"].is_null();
-    let cmd=provider(kind,custom,settings,role,live)?;
-    if live{
-        let raw=live_model::generate(cmd,kind=="codex",&input,settings,closed,seconds,preview)?;
+    let media=request["media"].as_array().map(Vec::as_slice).unwrap_or_default();
+    if !media.iter().all(sendable){return Err(INVALID.into())}
+    let wire=live||!media.is_empty();
+    let mut cmd=provider(kind,custom,settings,role,wire)?;
+    if wire{
+        if kind=="claude"&&!media.is_empty(){cmd.args(["--input-format","stream-json"]);}
+        let raw=live_model::generate(cmd,kind=="codex",&input,media,settings,closed,seconds,if live{preview}else{&|_|{}})?;
         return content(&raw,request)
     }
     let (ok,out,err)=capture_until(cmd,input.into_bytes(),seconds,kind=="codex",closed)?;
@@ -359,8 +371,8 @@ fn concurrency(raw:Option<&str>)->usize{
 }
 fn read_frame(input:&mut impl BufRead)->Res<Option<Value>>{
     let mut line=Vec::new();
-    if input.take(LIMIT as u64+1).read_until(b'\n',&mut line).map_err(|_|INVALID)?==0{return Ok(None)}
-    if line.len()>LIMIT||!line.ends_with(b"\n"){return Err(INVALID.into())}
+    if input.take(FRAME as u64+1).read_until(b'\n',&mut line).map_err(|_|INVALID)?==0{return Ok(None)}
+    if line.len()>FRAME||!line.ends_with(b"\n"){return Err(INVALID.into())}
     serde_json::from_slice(&line).map(Some).map_err(|_|INVALID.into())
 }
 fn handle_frame(id:&str,request:&Value,closed:&AtomicBool,preview:&dyn Fn(&str))->Res<Value>{
@@ -390,7 +402,8 @@ fn handle_frame(id:&str,request:&Value,closed:&AtomicBool,preview:&dyn Fn(&str))
             for k in ["host","instrument"]{turn[k]=json!(open&&request[k]==true)}
         }
     }
-    complete(&kind,&custom,&settings,&turn,closed,preview)
+    // The owner can change the assistant while the robot runs.
+    complete(&kind,&custom,&settings,&turn,closed,preview).map(|mut v|{v["side"]=json!(side(&kind));v})
 }
 
 // Independent queues for model turns, compilation and Docker calculations.
@@ -479,7 +492,7 @@ fn serve(id:&str,child:&mut Child)->Res<()>{
     let greeting=read_frame(&mut input)?.ok_or(INVALID)?;
     if greeting["type"]!="ready"||greeting["version"]!=2{return Err(INVALID.into())}
     let width=concurrency(env::var("LABTWIN_MODEL_CONCURRENCY").ok().as_deref());
-    let config=json!({"type":"configure","version":2,"parallelism":width});
+    let config=json!({"type":"configure","version":2,"parallelism":width,"side":link(id).map_or(2000,|l|side(&l.0))});
     writeln!(upstream,"{config}").and_then(|_|upstream.flush()).map_err(|_|INVALID)?;
     if read_frame(&mut input)?.ok_or(INVALID)?["type"]!="started"{return Err(INVALID.into())}
     mark(id,true)?;

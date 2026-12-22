@@ -207,6 +207,9 @@ async def processing(adapter, hook, event, outcome=None):
             done.set_result("TIMEOUT")
     timer = asyncio.get_running_loop().call_later(7200, expire)
     done.add_done_callback(lambda _: timer.cancel())
+    if __package__:
+        from . import attachments
+        attachments.recall(event)
     turn=delivery.begin(event)
     if __package__ and hasattr(adapter,"_event_session_key"):
         from . import live

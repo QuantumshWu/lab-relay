@@ -18,6 +18,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 MODEL = "labrelay-local"
 LIMIT = 2_000_000
+FRAME = 40_000_000  # With pictures. The text part keeps the limit above.
 MAX_SOURCE = 150_000
 MAX_PDF = 4_000_000
 MAX_REPLY = MAX_PDF + 4096
@@ -25,7 +26,7 @@ MAX_REPLY = MAX_PDF + 4096
 
 def send_frame(value):
     line = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
-    if len(line.encode()) + 1 > LIMIT:
+    if len(line.encode()) + 1 > FRAME:
         raise ValueError("frame size")
     data = memoryview(line.encode() + b"\n")
     while data:
@@ -76,7 +77,7 @@ def flow(token,op="status",text="",mid=""):
             if not isinstance(mid,str) or not mid or len(mid)>200:raise ValueError()
             if r.answered or r.stopped:return {"late":True}
             if op=="amend":
-                if not isinstance(text,str) or not text.strip() or len(text)>5000 or len(r.notes)>=32:raise ValueError()
+                if not isinstance(text,str) or not text.strip() or len(text)>60000 or len(r.notes)>=32:raise ValueError()
                 r.notes.append(text)
             else:r.stopped=True
             r.seen.add(mid)
@@ -173,7 +174,7 @@ class Bridge:
             # never take a model slot or block the head of the model queue.
             return self.closed or (waiting[0] == key and
                                    sum(r == lane for r,_ in self.pending.values()) < width)
-        if len(json.dumps(frame, ensure_ascii=False, separators=(",", ":")).encode())+1 > LIMIT:
+        if len(json.dumps(frame, ensure_ascii=False, separators=(",", ":")).encode())+1 > FRAME:
             raise ValueError("frame size")
         with self.changed:
             if len(waiting) >= width * 8:
@@ -208,6 +209,7 @@ class Bridge:
                 raise TimeoutError("owner response timed out") from None
             if response is None:
                 raise ConnectionError("owner disconnected")
+            if type(response.get("side")) is int:self.side=response["side"]
             return response
         finally:
             if active:
@@ -309,6 +311,8 @@ def convert(body):
             messages.append({"role":role,"content":content})
     if not messages:
         raise ValueError("empty prompt")
+    import attachments
+    media=attachments.media(messages,getattr(globals().get("bridge"),"side",2000))
     tools = {f.get("name"): f for t in body.get("tools") or [] if (f := t.get("function"))}
     if body.get("tool_choice") == "none":
         tools.clear()
@@ -318,10 +322,10 @@ def convert(body):
     if coder is not None and (coder not in ("codex","claude") or body.get("labtwin_research") is not True
                               or set(tools)!={"lab_shell"}):
         raise ValueError("Invalid coding tool")
-    question=next((m["content"] for m in reversed(messages) if m["role"]=="user"),"")
+    question=attachments.words(next((m["content"] for m in reversed(messages) if m["role"]=="user"),""))
     extended=bool(body.get("labtwin_research") is True or
                   "lab_report" in tools and re.search(r"pdf|[xluae]*latex|lab_report|排版|报告|讲义|推导|文稿|论文",question,re.I))
-    return {"type":"completion","messages":messages,"long_turn":extended,"learn":learn,
+    return {"type":"completion","messages":messages,**({"media":media} if media else {}),"long_turn":extended,"learn":learn,
             "host":"lab_host" in tools, "instrument":"lab_instrument" in tools, "coder":coder,
             "shell":"lab_shell" in tools, "reference":"lab_reference" in tools,
             "delegate":"lab_delegate" in tools, "report":"lab_report" in tools,
@@ -348,7 +352,8 @@ def output_context(request):
     question=""
     for m in reversed(request["messages"]):
         if m["role"]=="user":
-            question=m["content"]
+            import attachments
+            question=attachments.words(m["content"])
             break
         if m["role"]=="assistant":
             for line in m["content"].splitlines():
@@ -414,8 +419,8 @@ def completion(body):
     latest = request["messages"][-1]
     if request["reference"] and not request["learn"] and not request["coder"]:
         try:
-            import learning
-            question=next((m["content"] for m in reversed(request["messages"]) if m["role"]=="user"),"")
+            import attachments,learning
+            question=attachments.words(next((m["content"] for m in reversed(request["messages"]) if m["role"]=="user"),""))
             knowledge=learning.context(question)
             if knowledge:request["messages"].insert(0,{"role":"tool","content":knowledge})
         except Exception:
@@ -426,6 +431,10 @@ def completion(body):
         return {"role":"assistant","content":"未能确认本次执行结果。请核对工作文件，避免重复执行。"}, "stop"
     try:
         reply = exchange(request)
+        if request.get("media") and reply.get("action")=="error" and "超时" not in str(reply.get("message","")):
+            # A picture stays in the history. One that the model service refuses must not block this chat for good.
+            note={"role":"developer","content":"The attached pictures or recordings could not be delivered. Say so plainly and answer what is possible without them."}
+            reply=exchange({**{k:v for k,v in request.items() if k!="media"},"messages":[*request["messages"],note]})
     except TimeoutError:
         if request["coder"]:raise CodingError("编程助手等待超时，请先检查已有结果。")
         return {"role":"assistant","content":"本轮模型等待超时。请让我根据已有结果继续，避免重复执行任务。"},"stop"
@@ -566,6 +575,7 @@ def serve(port=18761):
         if config.get("type")!="configure" or config.get("version")!=2:
             raise ValueError("Invalid bridge configuration")
         bridge=Bridge(config.get("parallelism"))
+        bridge.side=config.get("side") if type(config.get("side")) is int else 2000
         send_frame({"type":"started","version":2,"port":http.server_port})
         for worker in (bridge.read_owner,bridge.write_owner):
             threading.Thread(target=worker,args=(http,),daemon=True).start()
