@@ -2,8 +2,14 @@ name: Publish verified LabRelay image
 on:
   workflow_dispatch:
     inputs:
+      image:
+        description: runtime adds LabTwin's files to the published base. base rebuilds everything from upstream Hermes and the locks
+        required: true
+        default: runtime
+        type: choice
+        options: [runtime, base]
       release:
-        description: Existing draft version to receive the offline TAR, or blank for registry only
+        description: Existing draft version to receive the offline TAR of the runtime, or blank for registry only
         required: false
         type: string
 permissions:
@@ -22,15 +28,21 @@ jobs:
         with:
           persist-credentials: false
       - name: Assemble pinned Linux amd64 archive
+        env:
+          KIND: ${{ inputs.image }}
+          RELEASE: ${{ inputs.release }}
         run: |
           set -euo pipefail
           if ! command -v skopeo >/dev/null || ! /usr/bin/python3 -c 'import requests'; then
             sudo apt-get update -qq
             sudo apt-get install -y --no-install-recommends skopeo python3-requests
           fi
-          /usr/bin/python3 -B tools/stage_runtime.py --cache "$RUNNER_TEMP/cache" --output "$RUNNER_TEMP/verified"
+          # A published tag is never replaced: every EXE pins the digest behind it.
+          args=()
+          if [ "$KIND" = base ]; then args+=(--base); elif [ -n "$RELEASE" ]; then args+=(--reuse-published); fi
+          /usr/bin/python3 -B tools/stage_runtime.py "${args[@]}" --cache "$RUNNER_TEMP/cache" --output "$RUNNER_TEMP/verified"
           cd "$RUNNER_TEMP/verified"
-          sha256sum -c runtime.sha256
+          if [ "$KIND" != base ]; then sha256sum -c runtime.sha256; fi
           test "sha256:$(skopeo inspect --raw dir:manifest | sha256sum | cut -d' ' -f1)" = "$(cat digest)"
       - name: Publish the unchanged manifest and verify it at GHCR
         id: registry
@@ -49,7 +61,7 @@ jobs:
             echo "Verified $ref"
           done
       - name: Add the verified offline image to the draft
-        if: ${{ !cancelled() && inputs.release != '' && steps.registry.outcome != 'skipped' }}
+        if: ${{ !cancelled() && inputs.image == 'runtime' && inputs.release != '' && steps.registry.outcome != 'skipped' }}
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE: ${{ inputs.release }}

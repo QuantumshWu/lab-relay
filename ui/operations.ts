@@ -1,5 +1,5 @@
 import {api,type Instance,type Result,type Probe} from "./api.js"
-import {action,area,ask,choose,col,el,field,group,info,input,line,link,list,note,row,say,show,space,status,task,two,words,wrap} from "./view.js"
+import {action,area,ask,choose,col,el,group,info,line,link,list,note,row,say,show,space,status,task,two,words,wrap} from "./view.js"
 import {course} from "./wizard.js"
 import {Dialog,Segmented} from "./zlc/fluent/index.js"
 
@@ -157,17 +157,18 @@ export function maintenance(host:HTMLElement,p:Instance,ctrl:Ops,state:Result|un
     note("未收到回复时，依次检查进程、长连接、应用发布、该应用的 Open ID、模型与回传。每次复测请换一个标记。"))
   host.replaceChildren(two(col(gateway,files),col(panel,group("离线与迁移",[],note("电脑休眠时，其他设备不会代答。离线期间的消息可能丢失。迁机前先停止旧实例，在新主机导入备份并重新授权。"),action("查看接入配置",()=>ctrl.go("access"))))))
 }
-export function restore(reload:Ops["reload"]){
-  choose(".json",15000000,async s=>{
-    const backup=JSON.parse(s)
-    if(backup?.format!=="LabTwin-knowledge-v1"||!Array.isArray(backup.revisions))throw Error("请选择 LabTwin 导出的知识备份。")
-    const d=new Dialog("导入为全新实例")
-    const id=input("","新实例 ID",32)
-    const r=backup.revisions[0]
-    d.content.append(field("实例 ID",id),words(String(r?.name??"")+" · "+backup.revisions.length+" 个版本"),words(String(r?.notes??"").slice(0,1200),"review"),note("仅导入可信备份。包含停用技能，不会替换本机实例或恢复凭据。"))
+export function restore(run:(job:()=>Promise<string>)=>unknown){
+  const wrong=async():Promise<string>=>{throw Error("请选择 LabTwin 导出的知识备份。")}
+  choose(".json",15000000,text=>run(async()=>{
+    let backup
+    try{backup=JSON.parse(text)}catch{}
+    if(backup?.format!=="LabTwin-knowledge-v1"||!Array.isArray(backup.revisions))return wrong()
+    const d=new Dialog("导入为新机器人"),r=backup.revisions[0],notes=String(r?.notes??"").slice(0,1200)
+    d.content.append(words(String(r?.name??"")+" · "+backup.revisions.length+" 个版本 · "+(r?.materials?.length??0)+" 项资料"),...(notes?[words(notes,"review")]:[]),note("仅导入可信备份。包含停用技能，不会替换本机实例或恢复凭据。"))
     d.addAction("取消","cancel");d.addAction("导入","ok","primary")
-    if(await d.open()!=="ok")return
-    const obj=await api<Instance>("restore",{backup,id:id.value.trim()})
-    await reload("已恢复新实例。请复核技能和知识后再绑定飞书。",obj.id)
-  })
+    if(await d.open()!=="ok")return ""
+    const {id}=await api<{id:string}>("draft")
+    await api("restore",{backup,id})
+    return "已导入为新机器人。请复核技能和知识后再部署。"
+  }),()=>run(wrong))
 }

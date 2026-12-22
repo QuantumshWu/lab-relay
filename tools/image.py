@@ -1,5 +1,9 @@
-"""Assemble the public Feishu, science and template layer for the unified runtime.
-The publisher verifies its uncompressed tar digest, independent of zlib versions.
+"""Assemble the public Feishu, science and template layers for the unified runtime.
+The image has two halves. assets/image/base.Dockerfile is the full recipe of the
+slow one: upstream Hermes, Debian packages and the locked dependencies below.
+assets/image/Dockerfile adds the reviewed LabTwin files to its published digest,
+so members only download that small layer. Uncompressed tar digests are verified,
+independent of zlib versions.
 No instance, developer profile or credential files are used as inputs.
 """
 from __future__ import annotations
@@ -10,14 +14,21 @@ OUT=ROOT/'assets/image'
 LAYER_SHA='23e8e44924d59ee30b3d5fcbce4d3875cb811f55fe458a4d166835f22572bf5d'
 HERMES='d4d5a7ccb8970eb225a094b96e310c3ab72f7ce271d79e9c54e91b5e7bf2bd7b'
 TAG="ghcr.io/quantumshwu/labrelay-hermes-feishu:1.0.4-2.0.1-r13"
+# The published base, and the locks() value it was built from. After any change
+# to a lock or to base.Dockerfile, publish a new base under BASE_TAG first.
 BASE="ghcr.io/quantumshwu/labrelay-hermes-feishu@sha256:11129de2183355e87b26ead928b76a3b9f2c399f7f23f5fff9e03d37d21ef57c"
+BASE_LOCKS="85dcfa2b085325a943ff649338f069cc41464985340baa27e590eedba8171f1c"
+BASE_TAG="ghcr.io/quantumshwu/labrelay-hermes-feishu:1.0.4-2.0.1-base1"
 COMMIT="4ddf7c2c7ed6d4664e7c17b24f17c20e94225116"
+PLUGIN='89ebf0637ba70f24949775133253d6fab6a81fd786c6776251eb230967b8f687'
+LARK=('1.0.101','39bdfb5e290bd81061117b66d994f2cdf160a23139ee7bb2e01301c4e3253334')
 # Each wheel is platform-independent. The base image already contains
 # requests, Crypto, httpx, websockets, pypng, and qrcode 7.4.2.
 WHEELS={
  'lark_oapi-1.7.5-py3-none-any.whl':'ff70fd5cdf436e26d80bf903fdd7a80cbdbd71981b87ce4c2aa49bb95fc96020',
  'requests_toolbelt-1.0.0-py2.py3-none-any.whl':'cccfdd665f0a24fcf4726e690f65639d272bb0637b9b92dfd91a5568ccf6bd06'}
 SCIENCE=json.loads((OUT/'science.json').read_text(encoding='utf-8'))
+DEBIAN=json.loads((OUT/'debian-packages.json').read_text(encoding='utf-8'))
 FONTS={'NotoSansSC-Regular.otf':('Sans/SubsetOTF/SC/NotoSansSC-Regular.otf','faa6c9df652116dde789d351359f3d7e5d2285a2b2a1f04a2d7244df706d5ea9'),
        'OFL-NotoSansSC.txt':('LICENSE','6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2')}
 def sha(data):return hashlib.sha256(data).hexdigest()
@@ -33,7 +44,20 @@ def safe(path):
     p=PurePosixPath(path)
     if p.is_absolute() or '..' in p.parts or '\\' in path or ':' in path:raise ValueError("Unexpected archive entry")
     return p.as_posix()
-def original_dependencies(cache):
+def locks():
+    """One digest over every input of the base image, including its recipe."""
+    recipe=[line for line in (OUT/'base.Dockerfile').read_text(encoding='utf-8').splitlines() if line and not line.startswith('#')]
+    return sha(encode({"recipe":recipe,"hermes":HERMES,"debian":DEBIAN["packages"],"feishu":[COMMIT,PLUGIN],
+                       "lark_cli":LARK,"wheels":WHEELS,"science":SCIENCE,"fonts":FONTS}))
+
+def check_base():
+    # Without this, an edited lock is silently ignored: the daily build only
+    # adds files to whatever the pinned base already contains.
+    if locks()!=BASE_LOCKS:
+        raise ValueError("A dependency lock or base.Dockerfile differs from the published base. "
+                         "Build and publish a new base, then update BASE and BASE_LOCKS (docs/image.md). Current locks: "+locks())
+
+def dependencies(cache):
     # Verify the files by content, not a branch name or archive metadata.
     data={}
     with zipfile.ZipFile(cache/'plugin.zip') as z:
@@ -44,7 +68,7 @@ def original_dependencies(cache):
             if parts[-1] in ['pytest.ini','.gitignore']:continue
             data['opt/hermes/plugins/'+safe('/'.join(parts))]=z.read(n)
     digest=sha(b"".join((n+"\n"+sha(b)+"\n").encode() for n,b in sorted(data.items())))
-    if digest!='89ebf0637ba70f24949775133253d6fab6a81fd786c6776251eb230967b8f687':raise ValueError('Plugin integrity '+digest)
+    if digest!=PLUGIN:raise ValueError('Plugin integrity '+digest)
     for name,h in WHEELS.items():
         w=cache/'wheels'/name
         if hash_file(w)!=h:raise ValueError("Wheel digest mismatch: "+name)
@@ -71,16 +95,17 @@ def office(data,cli,scientific_cache=None):
         font=cache/name
         if hash_file(font)!=expected:raise ValueError("Font source mismatch")
         data['usr/local/share/fonts/labtwin/'+name]=font.read_bytes()
-    if hash_file(cli)!='39bdfb5e290bd81061117b66d994f2cdf160a23139ee7bb2e01301c4e3253334':
-        raise ValueError('Unverified official Linux x64 lark-cli 1.0.101 release')
+    if hash_file(cli)!=LARK[1]:
+        raise ValueError('Unverified official Linux x64 lark-cli '+LARK[0]+' release')
     with tarfile.open(cli) as src:
         data['usr/local/bin/lark-cli']=src.extractfile('lark-cli').read()
         data['opt/labrelay/LICENSE-lark-cli']=src.extractfile('LICENSE').read()
     return data
 
-def overlay(cache=None):
-    # r7 already pins the vendor runtime, science stack and TeX packages.
+def overlay():
+    # The base already holds the vendor runtime, science stack and Debian packages.
     # Only reviewed public software files are admitted to the incremental build.
+    check_base()
     raw,packed=pack(managed_files())
     if sha(raw)!=LAYER_SHA:
         raise ValueError('Runtime layer content changed. Review the managed files before updating the pin: '+sha(raw))
@@ -112,7 +137,7 @@ def managed_files():
     data['opt/hermes/plugins/lab_shell/labtwin.sty']=(ROOT/'assets/tex/labtwin.sty').read_bytes()
     for name in ('guard.py','bind_feishu.py','permission_batch.py','provider.py','worker.py','config.yaml','managed.env'):
         data['opt/labrelay/policy/'+name]=(ROOT/'assets/runtime/policy'/name).read_bytes()
-    data['opt/labrelay/release.json']=encode({"image":TAG,"lark_cli":"1.0.101","science":SCIENCE,"fonts":FONTS,"hermes":HERMES,"feishu":COMMIT,"wheels":WHEELS})
+    data['opt/labrelay/release.json']=encode({"image":TAG,"lark_cli":LARK[0],"science":SCIENCE,"fonts":FONTS,"hermes":HERMES,"feishu":COMMIT,"wheels":WHEELS})
     return data
 
 def pack(data):

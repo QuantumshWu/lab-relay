@@ -4,13 +4,13 @@ import {action,area,ask,el,field,input,note,row,space,studyLog,summaryLabel,word
 import {ComboBox,Dialog,Segmented,checkBox,setChecked,form,row as setting,ruledList} from "./zlc/fluent/index.js"
 
 type Settings = {model:string;effort:string;access:string;speed:string}
-type Model = {model:string;efforts:string[];speeds:string[]}
+type Model = {model:string;label?:string;efforts:string[];speeds:string[]}
 export type Saved = {kind:string;custom:string;settings:Settings}
 const defaults=():Settings=>({model:"",effort:"",access:"",speed:""})
 const names:Record<string,string>={fast:"Fast",priority:"Fast",ultrafast:"Ultra Fast",standard:"标准",full:"Full Access",workspace:"工作区写入",readonly:"只读",inherit:"跟随客户端",auto:"Auto",manual:"手动批准",acceptEdits:"自动编辑"}
-const choice=(label:string,items:string[],selected:string,change:(v:string)=>void,placeholder="跟随客户端")=>{
+const choice=(label:string,items:string[],selected:string,change:(v:string)=>void,placeholder="跟随客户端",titles:Record<string,string>={})=>{
   const box=new ComboBox(v=>change(String(v??"")))
-  box.setChoices([...new Set(["",...items])].map(v=>[v,v?(names[v]??v):placeholder] as const))
+  box.setChoices([...new Set(["",...items])].map(v=>[v,v?(titles[v]??names[v]??v):placeholder] as const))
   box.value=items.includes(selected)?selected:""
   box.root.setAttribute("aria-label",label)
   return box.root
@@ -18,13 +18,16 @@ const choice=(label:string,items:string[],selected:string,change:(v:string)=>voi
 
 export class Preferences {
   constructor(private role:"operator"|"robot"){}
-  private catalog:Model[]=[]
+  private catalog:Record<string,Model[]>={}
+  private listing?:Promise<void>
   private settings:Record<string,Settings>={}
   private key(kind:string){return "labrelay."+this.role+".2."+kind}
+  /** Each client names its own models. Its next version, or a login, can change them. */
+  find(custom="",fresh=false){
+    return this.listing=api<Record<string,Model[]>>("models",{custom,fresh}).then(v=>{this.catalog=v??{}}).catch(()=>{})
+  }
   async load(id:string){
-    const [models,record]=await Promise.all([api<Model[]>("models").catch(()=>[]),
-      id?api<Saved|null>("assistant",{id}).catch(()=>null):null])
-    this.catalog=Array.isArray(models)?models:[]
+    const record=id?await api<Saved|null>("assistant",{id}).catch(()=>null):null
     this.settings={}
     for(const kind of ["codex","claude"]){
       let v=defaults()
@@ -45,11 +48,14 @@ export class Preferences {
     const box=wrap("preferences vbox")
     const paint=()=>{
       const codex=kind==="codex", p=this.get(kind)
-      const models=codex?this.catalog.map(m=>m.model):["opus","sonnet","haiku","fable"]
+      const list=this.catalog[kind]??[]
+      // Until the client has answered, the saved choice stays as it is.
+      const models=(list.length?list.map(m=>m.model):[p.model]).filter(Boolean)
       if(!models.includes(p.model))p.model=""
-      const model=this.catalog.find(m=>m.model===p.model)
-      const efforts=codex?(model?.efforts??["low","medium","high","xhigh"]):["low","medium","high","xhigh","max"]
-      const speeds=codex?["standard",...(model?.speeds??[])]:["standard",...(["opus","fable"].includes(p.model)?["fast"]:[])]
+      const model=list.find(m=>m.model===p.model)
+      const efforts=model?.efforts??["low","medium","high","xhigh",...(codex?[]:["max"])]
+      const speeds=["standard",...(model?.speeds??(list.length?[]:[p.speed].filter(Boolean)))]
+      const titles=Object.fromEntries(list.map(m=>[m.model,m.label??m.model]))
       const controls=form("narrow")
       const add=(k:keyof Settings,title:string,items:string[],hint?:string)=>{
         if(!items.includes(p[k]))p[k]=""
@@ -59,7 +65,7 @@ export class Preferences {
           if(k==="model"){p.effort="";p.speed=""}
           paint()
           box.querySelector<HTMLSelectElement>('select[aria-label="'+title+'"]')?.focus({preventScroll:true})
-        },hint)
+        },hint,k==="model"?titles:{})
         control.disabled=!items.length
         controls.append(setting(title,control))
       }
@@ -75,24 +81,39 @@ export class Preferences {
       if(["priority","ultrafast","fast"].includes(p.speed))box.append(note("加速可能额外计费。"))
     }
     paint()
+    void this.listing?.then(()=>{if(box.isConnected)paint()})
     return box
   }
 }
 
-type Material={queries?:string[];domain?:string;section?:string;stale?:boolean;sources?:string[];file?:string;key:string;hash:string;title:string;summary:string;category:string;source:string;location?:string;modified?:number;kind:"memory"|"skill"|"asset";body:string}
+type Material={queries?:string[];domain?:string;section?:string;stale?:boolean;hidden?:number;transfer?:boolean;own?:boolean;sources?:string[];file?:string;key:string;hash:string;title:string;summary:string;category:string;source:string;location?:string;modified?:number;kind:"memory"|"skill"|"asset";body:string}
+type Edits={topics:Material[];edited?:Record<string,string>;revised?:Record<string,{hash:string;body:string}>}
 type Found={items:Material[];skipped:number;available?:{memory:number;skill:number;limited:number;excluded?:number}}
 const label=(m:Material)=>m.kind==="skill"?"技能":m.kind==="asset"?"原件":"记忆"
+// An equal hash means the same chapter text, perhaps edited for one robot with an older version.
+const differs=(old:Material|undefined,now:Material)=>!!old&&old.hash!==now.hash&&old.body!==now.body
+const sections:Record<string,string>={OVERVIEW:"研究地图",SOUL:"研究与交流习惯",MEMORY:"研究记忆",SKILL:"操作方法",
+  THEORY:"理论与推导",CONVENTIONS:"符号与约定",TROUBLESHOOTING:"排障",CASES:"案例",REFERENCES:"依据",FILE:"原件"}
+// Chapters the owner has seen and left out, per robot. The quick update never offers them again.
+const leftOut=(id:string)=>{
+  try{const list=JSON.parse(localStorage.getItem("labtwin.left."+id)??"null");return Array.isArray(list)?new Set<string>(list):undefined}catch{return undefined}
+}
 export class Review {
   private saved=new Map<string,Material>()
   private chosen=new Map<string,Material>()
   private drafts=new Map<string,Material>()
   private sources=new Map<string,Material>()
+  private rewritten=new Map<string,Material>()
+  private shown:string[]=[]
+  private waiting:Material[]=[]
+  private id=""
   private all:Material[]=[]
   private skipped=0
   private countsForStudy?:Found["available"]
   ready=false
   async scan(id:string){
     const [found,owned]=await Promise.all([api<Found>("discoverMaterials"),id?api<Material[]>("materials",{id}):[]])
+    this.id=id
     this.countsForStudy=found?.available
     this.skipped=found?.skipped??0
     this.sources=new Map((found?.items??[]).map(x=>[x.key,x]))
@@ -111,8 +132,67 @@ export class Review {
     const other=new Review()
     other.countsForStudy=this.countsForStudy
     other.saved=new Map(this.saved);other.chosen=new Map(this.chosen);other.originalFiles=new Set(this.originalFiles);other.sources=new Map(this.sources)
-    other.drafts=new Map(this.drafts);other.all=this.all.slice();other.skipped=this.skipped;other.ready=this.ready
+    other.drafts=new Map(this.drafts);other.rewritten=new Map(this.rewritten);other.all=this.all.slice();other.skipped=this.skipped;other.ready=this.ready;other.id=this.id;other.waiting=this.waiting
     return other
+  }
+  // Chapters the owner has edited and a later run has written again. The robot may hold an edit that the notebook does not know:
+  // made with an older version, or before the notebook was started anew.
+  private rewrites(data:Edits){
+    const found={...data.revised}
+    for(const x of data.topics){
+      const old=this.saved.get(x.key)
+      if(data.edited?.[x.key]===x.hash)x.own=true
+      else if(old?.own&&differs(old,x))found[x.key]??={hash:old.hash,body:old.body}
+    }
+    return found
+  }
+  // What the quick update may offer: changed text of deployed chapters, and chapters that are new to the owner.
+  async latest(){
+    const data=await api<Edits&{revision:number;finished?:boolean;before?:object;framework?:number;query?:string;guide?:string}>("knowledgeOpen",{library:true,preview:true})
+    const left=leftOut(this.id),next=this.copy(),edits=this.rewrites(data)
+    const fresh=(x:Material)=>left?!left.has(x.key.slice(0,12)):!!data.before&&!(x.key in data.before)
+    const open=data.finished?data.topics.filter(x=>!x.stale&&!x.transfer&&x.source==="AI 蒸馏"&&x.kind!=="asset"&&
+      (this.saved.has(x.key)?differs(this.saved.get(x.key),x):fresh(x))):[]
+    const rows=open.filter(x=>!(x.key in edits))
+    next.waiting=open.filter(x=>!rows.includes(x))
+    for(const x of rows){next.chosen.set(x.key,x);next.drafts.set(x.key,x)}
+    const domains=[...new Set(rows.map(x=>x.domain||x.title))]
+    const scope=domains.slice(0,2).map(n=>"「"+n+"」").join("、")+(domains.length>2?"等 "+domains.length+" 个方向":"")
+    return {next,scope,count:rows.length,revision:data.revision,framework:data.framework,query:data.query||"",guide:data.guide||""}
+  }
+  remember(id:string){
+    if(!this.shown.length)return
+    const left=leftOut(id)??new Set<string>()
+    for(const key of this.shown)if(this.chosen.has(key))left.delete(key.slice(0,12));else left.add(key.slice(0,12))
+    try{localStorage.setItem("labtwin.left."+id,JSON.stringify([...left]))}catch{}
+  }
+  // The question before the quick action publishes. Every change stands there by name.
+  async question(robot:string,restart:boolean){
+    const all=[...this.chosen.values()],d=new Dialog("更新记忆与技能 · "+robot)
+    const waiting=this.waiting.filter(x=>this.chosen.get(x.key)?.hash!==x.hash).length
+    d.content.classList.add("detail-dialog")
+    d.content.append(note((restart?"确认后保存并立即重启，进行中的问答可能中断。":"确认后只保存，机器人下次启动时生效。")+
+      (waiting?"另有 "+waiting+" 章你改过，有新版，不会自动更换，可以逐章核对。":"")))
+    const list=(title:string,items:Material[])=>{
+      const unit=items.every(x=>x.section&&x.kind!=="asset")?" 章":" 项"
+      if(items.length)d.content.append(words(title+" "+items.length+unit+"\n"+items.slice(0,12).map(x=>x.title+" · "+(sections[x.section??""]??label(x))).join("\n")+
+        (items.length>12?"\n等 "+items.length+unit:"")))
+    }
+    list("更新",all.filter(x=>this.saved.has(x.key)&&this.saved.get(x.key)!==x))
+    list("新增",all.filter(x=>!this.saved.has(x.key)))
+    list("移除",[...this.saved.values()].filter(x=>!this.chosen.has(x.key)))
+    if(this.originalFiles.size)d.content.append(words("附带原件 "+this.originalFiles.size+" 份"))
+    d.addAction("取消","no");d.addAction("逐章核对","review");d.addAction(restart?"更新并重启":"更新","yes","primary")
+    return d.open()
+  }
+  // Chapters saved in the notebook from this dialog. Cancelling the selection does not take them back.
+  readonly kept=new Map<string,Material>()
+  // A selection that still waits, for this robot or another one, must not publish the text he has replaced.
+  renew(kept:Map<string,Material>){
+    for(const [key,now] of kept){
+      const old=this.saved.get(key),mine=this.chosen.get(key)
+      if(mine&&mine!==old)this.chosen.set(key,old?.body===now.body?old:now)
+    }
   }
   get size(){return this.chosen.size+this.originalFiles.size}
   differsFrom(other:Review){
@@ -133,27 +213,38 @@ export class Review {
     const all=[...this.chosen.values()],n=all.filter(x=>x.kind==="skill").length,f=all.filter(x=>x.kind==="asset").length
     return (all.length-n-f)+" 条记忆 · "+n+" 项技能"+(f?" · "+f+" 份原件":"")
   }
+  // A later run rewrote text the owner had edited. A plain tick keeps the deployed text or takes his own, only 「选用新版」 takes the other.
+  private pick(x:Material){const own=this.rewritten.get(x.key);return own?this.saved.get(x.key)??own:this.drafts.get(x.key)??x}
   private state(k:string){
     const old=this.saved.get(k),now=this.sources.get(k)
     if(!old)return "新增"
     if(!now)return "仅保留已发布版"
     return old.hash!==now.hash?"源文件有更新":"已发布"
   }
-  private async edit(k:string,paint:()=>void){
+  // A chapter of the local notebook is saved there first (keep). Its title belongs to all its sections.
+  private async edit(k:string,paint:()=>void,keep?:(body:string)=>Promise<void>){
     const m=this.drafts.get(k)!,source=this.sources.get(k)
     const dialog=new Dialog("核对"+label(m))
     dialog.content.classList.add("skill-dialog")
     const title=input(m.title,"资料标题"),body=area(m.body,"审核正文","",256000)
     body.rows=11
-    dialog.content.append(note(m.source+" · "+(source?.location??"已有版本")+(source?.modified?" · "+new Date(source.modified).toLocaleDateString():"")),
-      field("标题",title),body,note("确认选择仅修改草稿。请移除个人路径、凭据和未获准共享的内容。"))
+    dialog.content.append(...(keep?[words([m.domain,m.title].filter(Boolean).join(" · "))]:
+      [note(m.source+" · "+(source?.location??"已有版本")+(source?.modified?" · "+new Date(source.modified).toLocaleDateString():"")),field("标题",title)]),
+      body,note((keep?"保存后，本机笔记里的这一章以你的文本为准，以后的蒸馏和导出也用它。":"确认选择仅修改草稿。")+"请移除个人路径、凭据和未获准共享的内容。"))
     if(source&&source.body!==m.body)dialog.content.append(row(action("载入本地原文",()=>{body.value=source.body;title.value=source.title})))
     dialog.addAction("取消","no")
-    const yes=dialog.addAction("保存并选中","yes","primary")
+    const issue=note("")
+    const yes=keep?action("保存并选中",async()=>{
+      dialog.root.inert=true;issue.textContent="正在保存…"
+      try{await keep(body.value.trim());paint();dialog.close("kept")}
+      catch(e){issue.textContent="没有保存。"+(e instanceof Error?e.message:String(e))+"文字仍在这里。"}
+      finally{dialog.root.inert=false}
+    },"primary"):dialog.addAction("保存并选中","yes","primary")
+    if(keep){dialog.content.append(issue);dialog.actions.append(yes)}
     const valid=()=>yes.disabled=!body.value.trim()||!title.value.trim()
     body.oninput=title.oninput=valid
     if(await dialog.open()!=="yes")return
-    const draft={...m,hash:source?.hash??m.hash,title:title.value.trim(),body:body.value.trim(),summary:body.value.trim().slice(0,120)}
+    const draft={...m,hash:source?.hash??m.hash,title:title.value.trim(),body:body.value.trim(),summary:body.value.trim().slice(0,120),hidden:body.value.split("[已隐藏]").length-1}
     this.drafts.set(k,draft);this.chosen.set(k,draft);paint()
   }
   private linked(x:Material){
@@ -165,7 +256,7 @@ export class Review {
     }
     return [...this.sources.values()].filter(v=>v.key!==x.key&&v.source===x.source&&paths.has(v.location?.toLowerCase()??""))
   }
-  task?:{scope:"all"|"custom";query:string;instructions:string;paths:string[];conversationIds:string[];revision:number}
+  task?:{scope:"all"|"custom";query:string;instructions:string;extra?:string;paths:string[];conversationIds?:string[];revision:number}
   private originalFiles=new Set<string>()
   async includeApprovedCopies(id:string){
     if(!this.originalFiles.size)return
@@ -177,7 +268,7 @@ export class Review {
     const page=wrap("review-list"),ai=wrap("review-list")
     const tabs=new Segmented(v=>{
       tabs.setCurrent(v)
-      page.replaceChildren(v==="ai"?ai:this.raw(changed))
+      page.replaceChildren(v==="ai"?ai:this.raw(changed,local))
     },"导入方式")
     tabs.setChoices([["ai","本机成果"],["raw","原始资料"]])
     tabs.setCurrent("ai")
@@ -190,9 +281,10 @@ export class Review {
     const sourceNote=note(sourceHint)
     const deployed=note(robot?"「"+robot+"」已部署 "+this.saved.size+" 项。勾选仅用于这台机器人。":"本机成果可供任何机器人选择。部署时才会应用。")
     type Source={title:string;hash?:string;kind?:string;approved?:boolean;missing?:boolean;status?:string;origin:string}
-    type Save={framework?:number;scope?:"all"|"custom";unstructured?:boolean;paths?:string[];log?:{kind:string;time:number;text:string}[];report?:string;revision:number;topics:Material[];query:string;guide:string;feedback:string;questions?:object[];
+    type Save=Edits&{framework?:number;scope?:"all"|"custom";unstructured?:boolean;paths?:string[];log?:{kind:string;time:number;text:string}[];report?:string;revision:number;query:string;guide:string;feedback:string;questions?:object[];
       finished?:boolean;chats?:boolean;sources?:Record<string,Source>;stats?:{total:number;cited?:number;chapters?:number}
-      changes?:{added:number;modified:number;missing:number};updatedKeys?:string[];transfer?:{imported:number;skipped:number;conflicts:number}}
+      changes?:{added:number;modified:number;missing:number};updatedKeys?:string[];transfer?:{imported:number;skipped:number;conflicts:number}
+      exportIssue?:string}
     let saved:Save={revision:0,topics:[],query:"",guide:"",feedback:""}
     const query=input("","只整理这些关键词（可选）",160)
     query.setAttribute("aria-label","研究范围")
@@ -293,9 +385,8 @@ export class Review {
       this.originalFiles.clear();paths.clear();chats=emptyChats();apply(data);changed()
     })
     reset.hidden=true
-    const sections:Record<string,string>={OVERVIEW:"研究地图",SOUL:"研究与交流习惯",MEMORY:"研究记忆",SKILL:"操作方法",
-      THEORY:"理论与推导",CONVENTIONS:"符号与约定",TROUBLESHOOTING:"排障",CASES:"案例",REFERENCES:"依据",FILE:"原件"}
-    const expanded=new Set<string>()
+    // Show at once where a prepared selection differs from the robot.
+    const expanded=new Set([...this.chosen.values()].filter(x=>x.source==="AI 蒸馏"&&this.saved.get(x.key)!==x).map(x=>x.domain||"其他"))
     const render=()=>{
       const scroll=results.scrollTop
       results.replaceChildren()
@@ -309,10 +400,13 @@ export class Review {
       const ready=rows.filter(x=>!x.stale)
       const changedKeys=new Set(saved.updatedKeys)
       const selected=(x:Material)=>this.chosen.has(x.key)
-      const newer=(x:Material)=>this.saved.has(x.key)&&this.saved.get(x.key)!.hash!==x.hash&&this.chosen.get(x.key)?.hash!==x.hash
+      const newer=(x:Material)=>differs(this.saved.get(x.key),x)&&this.chosen.get(x.key)?.hash!==x.hash
+      // The owner's own text was replaced by a later distillation. Only he decides between the two.
+      const own=(x:Material)=>saved.revised?.[x.key]
+      const undecided=(x:Material)=>!!own(x)&&this.saved.get(x.key)?.hash!==x.hash&&this.chosen.get(x.key)?.hash!==x.hash
       const choose=(items:Material[],on:boolean)=>{
         for(const x of items){
-          if(on&&!this.chosen.has(x.key))this.chosen.set(x.key,this.drafts.get(x.key)??x)
+          if(on&&!this.chosen.has(x.key))this.chosen.set(x.key,this.pick(x))
           else if(!on)this.chosen.delete(x.key)
         }
         changed()
@@ -330,11 +424,11 @@ export class Review {
         const all=checked===ready.length
         const toggle=action(all?"取消全选":"全选专题",()=>{choose(ready,!all);render()})
         toggle.disabled=!ready.length
-        const updates=ready.filter(newer)
+        const updates=ready.filter(x=>newer(x)&&!own(x))
         const pickUpdates=()=>{for(const x of updates)this.chosen.set(x.key,this.drafts.get(x.key)??x);changed();render()}
         if(ready.length)results.append(row(note("已选 "+checked+" / "+ready.length+" 项"),space(),
           ...(updates.length?[action("选用新版 · "+updates.length,pickUpdates)]:[]),toggle))
-        const priority=(items:Material[])=>items.some(newer)?0:items.some(x=>!this.saved.has(x.key))?1:2
+        const priority=(items:Material[])=>items.some(x=>changedKeys.has(x.key)&&!x.stale)?0:items.some(newer)?1:items.some(x=>!this.saved.has(x.key))?2:3
         for(const [domain,items] of [...domains].sort((a,b)=>priority(a[1])-priority(b[1]))){
           const available=items.filter(x=>!x.stale)
           const count=available.filter(selected).length
@@ -356,7 +450,8 @@ export class Review {
           const installed=items.filter(x=>this.saved.has(x.key)).length
           const label=robot?[installed?"已部署 "+installed:"",items.length>installed?"本机新增 "+(items.length-installed):"",updated?"有新版 "+updated:""].filter(Boolean).join(" · "):
             count&&count<available.length?"已选 "+count+" 项":""
-          const badge=label?note(label):space()
+          const recent=available.filter(x=>changedKeys.has(x.key)).length
+          const badge=recent?note("本轮更新 "+recent+" 章"+(installed?" · 已部署 "+installed:"")):label?note(label):space()
           results.append(wrap("list-row",row(box,badge,space(),open),body))
         }
       }
@@ -375,25 +470,33 @@ export class Review {
           for(const chapter of group){
             const m=this.drafts.get(chapter.key)??chapter
             const choice=checkBox(sections[chapter.section??""]??label(chapter),on=>{
-              if(on)this.chosen.set(chapter.key,this.drafts.get(chapter.key)??chapter)
+              if(on)this.chosen.set(chapter.key,this.pick(chapter))
               else this.chosen.delete(chapter.key)
               changed()
             })
             choice.disabled=!!chapter.stale
             setChecked(choice,!chapter.stale&&this.chosen.has(chapter.key))
-            const controls=row(choice,space())
-            const previous=this.saved.get(chapter.key)
-            if(previous&&previous.hash!==m.hash){
-              const useNew=this.chosen.get(chapter.key)?.hash===m.hash
+            const mine=chapter.stale?undefined:own(chapter)
+            const controls=row(choice,...(undecided(chapter)?[note("你改过，有新版")]:[]),...(m.hidden?[note(m.hidden+" 处已隐藏")]:[]),space())
+            const previous=this.saved.get(chapter.key),useNew=this.chosen.get(chapter.key)?.hash===m.hash
+            if(previous&&differs(previous,m)){
               const old=el("details","wizard-details")
               old.append(summaryLabel("查看已部署版本"),words(previous.body))
               rows.append(old)
-              controls.append(action(useNew?"保留已部署版":"选用新版",()=>{
-                this.chosen.set(chapter.key,useNew?previous:m);changed();render();review.close("updated")
-              }))
+            }
+            if(previous?differs(previous,m):mine&&!useNew)controls.append(action(useNew?"保留已部署版":"选用新版",()=>{
+              this.chosen.set(chapter.key,useNew?previous!:m);changed();render();review.close("updated")
+            }))
+            if(mine){
+              if(previous?.hash!==mine.hash){
+                const old=el("details","wizard-details")
+                old.append(summaryLabel("查看你改过的文本"),words(mine.body))
+                rows.append(old)
+              }
+              controls.append(action("用回你改的文本",async()=>{await keep(chapter.key,mine.body,this.chosen.has(chapter.key));changed();render();review.close("restored")}))
             }
             if(!chapter.stale)controls.append(action("核对与编辑",async()=>{
-              await this.edit(chapter.key,()=>{changed();render()})
+              await this.edit(chapter.key,()=>{changed();render()},local(chapter.key))
               review.close("edited")
             }))
             const citations=(chapter.sources??[]).map(k=>(saved.sources?.[k]?.title||k)+(saved.sources?.[k]?.missing?"（本次未找到）":""))
@@ -407,7 +510,8 @@ export class Review {
         const outdated=group.some(x=>x.stale)
         const updated=group.some(newer)
         const parent=containers.get(group[0]!.domain||(group[0]!.source==="AI 蒸馏"?"其他":"已部署的原始资料"))??results
-        const state=outdated?"有来源变化，需核对":updated?"已部署 · 有新版":group.some(x=>this.saved.has(x.key))?"已部署":robot?"本机可用":group.some(x=>changedKeys.has(x.key))&&changedKeys.size<ready.length?"本轮更新":""
+        const state=outdated?"有来源变化，需核对":group.some(undecided)?"你改过，有新版":updated?"已部署 · 有新版":
+          group.some(x=>differs(this.saved.get(x.key),x)&&this.chosen.has(x.key))?"已部署 · 已选新版":group.some(x=>this.saved.has(x.key))?"已部署":robot?"本机可用":group.some(x=>changedKeys.has(x.key))&&changedKeys.size<ready.length?"本轮更新":""
         parent.append(wrap("list-row",row(box,space(),open),note([summary,state].filter(Boolean).join("　"))))
       }
       const candidates=Object.entries(saved.sources??{}).filter(([,x])=>x.approved&&x.hash&&x.origin==="项目文件"&&["已读","部分已读","已引用"].includes(x.status??""))
@@ -429,13 +533,28 @@ export class Review {
       }
       results.scrollTop=scroll
     }
-    const apply=(data:Save)=>{
-      saved=data
+    const take=(data:Save)=>{
+      saved=data;data.revised=this.rewrites(data);this.rewritten.clear();this.shown=data.topics.filter(x=>!x.stale).map(x=>x.key)
       for(const x of data.topics){
+        const own=data.revised[x.key]
+        if(own)this.rewritten.set(x.key,{...x,...own,own:true,summary:own.body.slice(0,120)})
         this.sources.set(x.key,x)
-        const edited=this.drafts.get(x.key)
-        if(!x.stale&&(!edited||edited.hash!==x.hash||edited===this.saved.get(x.key)))this.drafts.set(x.key,x)
+        if(!x.stale&&this.drafts.get(x.key)?.hash!==x.hash)this.drafts.set(x.key,x)
       }
+    }
+    const keep=async(key:string,body:string,tick=true)=>{
+      const known=saved.topics.find(x=>x.key===key)
+      // Saving a later version as it stands is his decision for it, so the notebook must hear of it.
+      const write=known?.body.trim()!==body||!!saved.revised?.[key]
+      if(write)take(await api<Save>("knowledgeEdit",{library:true,revision:saved.revision,key,body}))
+      const now=saved.topics.find(x=>x.key===key)!,old=this.saved.get(key)
+      if(write)this.kept.set(key,now)
+      if(tick)this.chosen.set(key,old?.body===now.body?old:now)
+      if(saved.exportIssue)status.textContent="已保存到本机笔记，导出 Twin.md 没有成功。"+saved.exportIssue
+    }
+    const local=(key:string)=>saved.framework===5&&saved.topics.some(x=>x.key===key&&!x.stale&&!x.transfer)?(body:string)=>keep(key,body):undefined
+    const apply=(data:Save)=>{
+      take(data)
       query.value=data.framework===5?data.query??"":""
       guide.value=data.framework===5?data.guide??"":""
       ready=true
@@ -468,7 +587,7 @@ export class Review {
     page.append(ai)
     return wrap("review-list",row(tabs.root),page)
   }
-  private raw(changed:()=>void){
+  private raw(changed:()=>void,local:(key:string)=>((body:string)=>Promise<void>)|undefined){
     const root=wrap("review-list")
     const search=input("","搜索标题、摘要或来源")
     search.setAttribute("aria-label","搜索资料")
@@ -479,7 +598,7 @@ export class Review {
     const category=form("narrow")
     category.append(setting("分类",filters))
     const select=action("选中筛选结果",()=>{
-      for(const x of visible)this.chosen.set(x.key,x)
+      for(const x of visible)if(!this.chosen.has(x.key))this.chosen.set(x.key,this.pick(x))
       changed();paint()
     })
     const clear=action("取消选中",()=>{
@@ -508,7 +627,7 @@ export class Review {
         for(const x of rows.slice(cursor,cursor+30)){
           const k=x.key
           const check=checkBox(x.title,on=>{
-            if(on)this.chosen.set(k,x);else this.chosen.delete(k)
+            if(on)this.chosen.set(k,this.pick(x));else this.chosen.delete(k)
             count.textContent="已选 "+this.counts
             changed()
             select.disabled=visible.every(x=>this.chosen.has(x.key));clear.disabled=!visible.some(x=>this.chosen.has(x.key))
@@ -517,7 +636,7 @@ export class Review {
           setChecked(check,this.chosen.has(k))
           const state=this.drafts.get(k)!==this.saved.get(k)&&this.saved.has(k)?"已编辑":this.state(k)
           const tag=note([label(x),x.source,state].join(" · "))
-          const preview=action("核对",()=>this.edit(k,()=>{changed();paint()}))
+          const preview=action("核对",()=>this.edit(k,()=>{changed();paint()},local(k)))
           const linked=this.linked(x).filter(v=>!this.chosen.has(v.key))
           const dependencies=linked.length?[action("补选 "+linked.length+" 篇关联正文",()=>{
             for(const v of linked)this.chosen.set(v.key,this.drafts.get(v.key)??v)

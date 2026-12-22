@@ -10,14 +10,14 @@ fn progress(job:&Session,i:u64,state:&str,detail:&str)->Res<()>{
     Ok(())
 }
 
-// Update the current line without generating hundreds of history entries or
-// rewriting the same recovery checkpoint every second during a large pull.
 fn image_progress(job:&Session,stage:&str,size:f64)->Res<()>{
+    if stage.contains("秒"){tick(job,format!("{stage} · 首次下载约 {size:.2} GB"))}else{tick(job,stage.to_owned())}
+}
+// Update the current line without generating hundreds of history entries or
+// rewriting the same recovery checkpoint every second during a long wait.
+fn tick(job:&Session,detail:String)->Res<()>{
     let mut s=job.lock();
     s.ready()?;
-    let detail=if stage.contains("秒"){
-        format!("{stage} · 首次下载约 {size:.2} GB")
-    }else{stage.to_owned()};
     if s.ui["steps"][0]["detail"]!=detail{
         s.ui["steps"][0]["detail"]=json!(detail);
         s.ui["notice"]=json!(detail);
@@ -42,6 +42,45 @@ fn long_pull_updates_one_line_and_still_cancels(){
     assert!(image_progress(&job,"正在下载",1.805).is_err());
 }
 
+/// Docker Desktop is open. Its engine may need minutes, and the first time also
+/// an answer in Docker's own window.
+fn engine_start(job:&Session,check:fn()->Value)->Res<Value>{
+    let start=Instant::now();
+    loop{
+        let round=thread::spawn(move||{thread::sleep(Duration::from_secs(2));check()});
+        while !round.is_finished(){
+            tick(job,format!("正在等待 Docker Desktop 启动，已等待 {} 秒。首次使用请在它的窗口阅读并决定协议。",start.elapsed().as_secs()))?;
+            thread::sleep(Duration::from_millis(150));
+        }
+        let facts=round.join().map_err(|_|"无法检查本机 Docker。")?;
+        // It may restart itself, and is then not seen for a moment.
+        if start.elapsed().as_secs()>=180||(facts["starting"]!=true&&facts["next"]!="docker_start"){return Ok(facts)}
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn docker_gets_time_to_start_but_a_refusal_or_the_person_ends_it(){
+    use std::sync::atomic::{AtomicU8,Ordering};
+    static ROUNDS:AtomicU8=AtomicU8::new(0);
+    let job=Job::new(json!({"task":"deploy","quick":true}));
+    job.lock().ui["steps"]=json!([{"title":"检查本机环境","state":"running"}]);
+    let facts=engine_start(&job,||match ROUNDS.fetch_add(1,Ordering::SeqCst){
+        0=>json!({"starting":true,"next":"manual"}),_=>json!({"next":"ready"})
+    }).unwrap();
+    assert_eq!((facts["next"].as_str(),ROUNDS.load(Ordering::SeqCst)),(Some("ready"),2));
+    let state=job.snapshot();
+    let seconds:String=state["notice"].as_str().unwrap().chars().filter(char::is_ascii_digit).collect();
+    assert!(seconds.parse::<u64>().unwrap()>=3&&state["events"]==json!([]));
+    assert_eq!(engine_start(&job,||json!({"next":"manual","permissionDenied":true})).unwrap()["permissionDenied"],true);
+    let start=Instant::now();
+    thread::scope(|s|{
+        s.spawn(||{thread::sleep(Duration::from_millis(300));job.lock().cancel=true});
+        assert!(engine_start(&job,||Value::Null).is_err());
+    });
+    assert!(start.elapsed()<Duration::from_millis(1800));
+}
+
 fn host(job:&Session)->Res<()>{
     let mut facts=prereqs::inspect();
     // Existing engines skip all installers and never enter the operator sandbox.
@@ -50,14 +89,9 @@ fn host(job:&Session)->Res<()>{
         let name=field(&facts,"next");
         if name=="ready"{return Ok(())}
         if name=="manual"{
-            if facts["installed"]==true && facts["compose"]==true && facts["permissionDenied"]!=true &&
-                facts["rebootRequired"]!=true && !prereqs::busy(){
-                for _ in 0..8{
-                    job.lock().ready()?;
-                    thread::sleep(Duration::from_secs(2));
-                    let probe=docker::handle("probe",&json!({}))?;
-                    if probe["engine"]==true && probe["compose"]==true{return Ok(())}
-                }
+            if facts["starting"]==true{
+                facts=engine_start(job,prereqs::inspect)?;
+                if facts["next"]=="ready"{return Ok(())}
             }
             break
         }
@@ -173,6 +207,27 @@ fn application(job:&Session,id:&str)->Res<()>{
     Ok(())
 }
 
+/// A robot that is already in use answers again before its permissions are
+/// checked. That check may wait for an administrator for days.
+fn plan(title:&str,back:bool)->Value{
+    let mut steps=vec!["检查本机环境",title,"绑定飞书","一次申请全部应用权限","选择使用成员","启动机器人","试用机器人"];
+    if back{steps[3..6].rotate_left(1)}
+    json!({"steps":steps})
+}
+
+#[cfg(test)]
+#[test]
+fn a_robot_in_use_is_back_before_its_permissions_are_checked(){
+    let job=Job::new(json!({"task":"deploy","quick":true}));
+    job.dispatch("set_plan",plan("连接",false)).unwrap();
+    for i in 1..=3{progress(&job,i,"done","").unwrap()}
+    job.dispatch("set_plan",plan("连接",true)).unwrap();
+    let steps=job.snapshot()["steps"].clone();
+    let titles:Vec<_>=steps.as_array().unwrap().iter().map(|s|field(s,"title")).collect();
+    assert_eq!(titles[2..],["绑定飞书","选择使用成员","启动机器人","一次申请全部应用权限","试用机器人"]);
+    assert!((0..7).all(|i|(steps[i]["state"]=="done")==(i<3)));
+}
+
 pub(super) fn run(job:&Session)->Res<()>{
     let c=&job.cfg;
     let id=field(c,"id");
@@ -181,8 +236,7 @@ pub(super) fn run(job:&Session)->Res<()>{
     let custom=field(&robot,"custom");
     let name=if kind=="claude"{"Claude Code"}else{"Codex"};
     let title=format!("连接机器人模型 · {name}");
-    let steps=json!(["检查本机环境",title,"绑定飞书","一次申请全部应用权限","选择使用成员","启动机器人","试用机器人"]);
-    job.dispatch("set_plan",json!({"steps":steps}))?;
+    job.dispatch("set_plan",plan(&title,false))?;
     progress(job,1,"running","正在本机检查 Docker、运行镜像和实例。")?;
     let check=thread::spawn({
         let k=kind.clone();let path=custom.clone();
@@ -208,8 +262,9 @@ pub(super) fn run(job:&Session)->Res<()>{
     if replace{
         // Prepare and check the new image and client before interrupting the
         // selected service. Stop uses container IDs, never the old Compose.
-        let target=json!({"id":id,"version":job.lock().knowledge_version});
+        let target=json!({"id":id,"version":job.lock().knowledge_version,"idle":true});
         let status=docker::handle("status",&target)?;
+        if status["busy"]==true{return Err(docker::BUSY.into())}
         progress(job,2,"running","正在备份并替换当前机器人的运行文件，保留个人知识和飞书配置。")?;
         if status["stopped"]!=true||status["workRunning"]==true{
             docker::handle("stop",&target)?;
@@ -231,9 +286,18 @@ pub(super) fn run(job:&Session)->Res<()>{
         if info["appReady"]!=true{return Err("尚未完成飞书应用绑定，已保留本机进度。".into())}
     }
     progress(job,3,"done","已绑定飞书应用。")?;
-    progress(job,4,"running","正在核对整批飞书权限…")?;
-    permissions::ensure(job,&id)?;
-    progress(job,4,"done","全部标配应用权限已生效。")?;
+    let members=||workspace::deployment_audience("audienceGet",&json!({"id":id}));
+    let empty=info["userCount"].as_u64().unwrap_or(0)==0;
+    let fresh=members()?["configured"]!=true&&!replace&&(c["new"]==true||
+        docker::handle("status",&json!({"id":id}))?["running"]!=true);
+    let back=!first_binding&&!empty&&!fresh;
+    let (scopes,people,start)=if back{(6,4,5)}else{(4,5,6)};
+    let permit=||->Res<()>{
+        progress(job,scopes,"running",if back{"机器人已经在运行。正在核对整批飞书权限…"}else{"正在核对整批飞书权限…"})?;
+        permissions::ensure(job,&id)?;
+        progress(job,scopes,"done","全部标配应用权限已生效。")
+    };
+    if back{job.dispatch("set_plan",plan(&title,true))?;}else{permit()?}
     // The QR flow owns the name. Resolve it before the first gateway
     // starts so its profile, welcome prompt and picker all agree.
     if field(c,"name").starts_with("待绑定飞书 · ")&&let Ok(bot)=docker::refresh_bot_name(&id){
@@ -244,19 +308,16 @@ pub(super) fn run(job:&Session)->Res<()>{
         }
         job.lock().ui["feishuName"]=bot["name"].clone();
     }
-    let mut access=workspace::deployment_audience("audienceGet",&json!({"id":id}))?;
-    let empty=info["userCount"].as_u64().unwrap_or(0)==0;
-    let fresh=access["configured"]!=true&&!replace&&(c["new"]==true||
-        docker::handle("status",&json!({"id":id}))?["running"]!=true);
     if empty||fresh{
+        let mut access=members()?;
         access["suggestAll"]=json!(!replace&&access["configured"]!=true&&(c["new"]==true||first_binding||empty));
-        progress(job,5,"running","确认哪些成员可以使用机器人。")?;
+        progress(job,people,"running","确认哪些成员可以使用机器人。")?;
         job.ask(json!({"type":"audience","question":"谁可以使用这台机器人？","access":access}))?;
-        progress(job,5,"done","已保存成员范围。")?;
+        progress(job,people,"done","已保存成员范围。")?;
     }else{
-        progress(job,5,"done","沿用已确认的成员范围，可在「管理」中修改。")?;
+        progress(job,people,"done","沿用已确认的成员范围，可在「管理」中修改。")?;
     }
-    progress(job,6,"running","正在启动 Hermes 网关和独立 Linux 工作容器。")?;
+    progress(job,start,"running","正在启动 Hermes 网关和独立 Linux 工作容器。")?;
     let v=docker::handle("status",&json!({"id":id}))?;
     if v["running"]!=true{
         docker::handle("launch",&json!({"id":id}))?;
@@ -264,32 +325,38 @@ pub(super) fn run(job:&Session)->Res<()>{
         docker::handle("start",&json!({"id":id}))?;
     }else if v["workRunning"]==true{
         model::attach(&id)?;
-    }else{return Err("工作容器未启动，请在运行维护中核对服务。".into())}
-    let start=Instant::now();
+    }else{return Err("工作容器没有启动。请在「管理」中重新启动这台机器人，再点「续办」。".into())}
+    let clock=Instant::now();
     let mut previous=None;
     loop{
         job.lock().ready()?;
         let checked=docker::handle("status",&json!({"id":id}))?;
         if checked["running"]!=true || checked["workRunning"]!=true{
-            return Err("网关或工作容器已退出，请检查运行维护中的诊断。".into())
+            return Err("机器人启动后又退出了。请用「检查与维护」查看原因，处理后点「续办」。".into())
         }
         if checked["feishu"]=="connected" && checked["modelOnline"]==true{
             if checked["feishuName"].is_string(){job.lock().ui["feishuName"]=checked["feishuName"].clone();}
             break
         }
-        let elapsed=start.elapsed().as_secs();
+        let elapsed=clock.elapsed().as_secs();
         if elapsed>=180{
             return Err("容器已启动，飞书连接仍在重试。网络恢复后点「续办」即可，不用重扫。".into())
         }
         let key=(checked["feishu"]=="disconnected",elapsed/5);
         if previous!=Some(key){
             let reason=if key.0{"暂未连上飞书，正在自动重试。"}else{"正在等待飞书长连接握手。"};
-            progress(job,6,"running",&format!("{reason}请等连接成功后再发消息。已等待 {elapsed} 秒。"))?;
+            progress(job,start,"running",&format!("{reason}请等连接成功后再发消息。已等待 {elapsed} 秒。"))?;
             previous=Some(key)
         }
         for _ in 0..7{thread::sleep(Duration::from_millis(200));job.lock().ready()?;}
     }
-    progress(job,6,"done","飞书长连接、工作容器和本机模型通道均已就绪。")?;
+    progress(job,start,"done","飞书长连接、工作容器和本机模型通道均已就绪。")?;
+    if back{
+        // Shown when the person stops here or the check fails.
+        job.lock().ui["report"]=json!("机器人已经在运行。只有飞书权限还没有核对完，缺少的权限开通后点「续办」即可。");
+        permit()?;
+        job.lock().ui["report"]=json!("");
+    }
     progress(job,7,"running","在飞书私聊试用一个示例，核对实际回复。")?;
     let answer=job.dispatch("confirm_delivery",json!({}))?;
     let verified=answer["approved"]==true;

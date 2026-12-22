@@ -21,7 +21,7 @@ pub(crate) fn run_job(id:&str,req:&Value)->Res<Value>{
     let seconds=req["timeout"].as_u64().filter(|n|(1..=3600).contains(n)).ok_or("超时参数错误。")?;
     let program=req["command"].as_str().filter(|s|!s.trim().is_empty()&&s.len()<=262144&&!s.contains('\0'))
         .ok_or("请输入不超过 256 KB 的命令。")?;
-    workspace::verify_runtime(id)?;
+    workspace::verify_runtime(id).map_err(|_|"机器人的运行文件正在更新或已变化，这次没有执行。请在 LabTwin 中核对这台机器人。")?;
     let target=Target{root:workspace::path_for(id)?,exe:executable().ok_or(NOT_INSTALLED)?,project:format!("labrelay-{id}")};
     let _lease=super::job_lease(&target.root,false)?;
     let actor=key(&req["actor"]).ok_or("缺少飞书发言人身份。")?;
@@ -30,13 +30,13 @@ pub(crate) fn run_job(id:&str,req:&Value)->Res<Value>{
     let privileged=role==workspace::Role::Admin;
     if !req["target"].is_null(){
         if !machine{return Err("沙盒隔离已开启，或当前发言者没有实验操作权限。".into())}
-        return super::machine::execute(&target.root,scope,&req["target"],program,privileged,seconds)
+        return super::machine::execute(&target.root,scope,actor,&req["target"],program,privileged,seconds)
     }
     let uid=member(req)?;
-    let image_id=inspect_runtime(&target.exe,image::TAG)?.ok_or("统一镜像不存在。")?;
+    let image_id=inspect_runtime(&target.exe,image::TAG)?.ok_or("缺少运行镜像，这次没有执行。请在 LabTwin 中重新部署这台机器人。")?;
     let project=target.containers()?;
-    let work=project.work.filter(|c|c.state=="running").ok_or("工作目录服务尚未就绪。")?;
-    let gateway=project.gateway.filter(|c|c.state=="running").ok_or("网关尚未就绪。")?;
+    let work=project.work.filter(|c|c.state=="running").ok_or("工作容器没有运行，这次没有执行。请在 LabTwin 的「管理」中重新启动这台机器人。")?;
+    let gateway=project.gateway.filter(|c|c.state=="running").ok_or("机器人正在启动或停止，这次没有执行。请稍后再试。")?;
     let fmt=r#"[{{json .Image}},{{json .HostConfig.NetworkMode}},{{json .Mounts}}]"#;
     let check=hidden(cli(&target.exe).args(["container","inspect","--format",fmt,&work.id,&gateway.id]),20)?;
     if !check.success()||check.truncated{return Err(FOREIGN.into())}
@@ -87,9 +87,9 @@ pub(crate) fn run_job(id:&str,req:&Value)->Res<Value>{
     thread::spawn(move||{let _=w.write_all(data.as_bytes());});
     let result=captured(&mut cmd,seconds+210,Stdio::from(r),900_000)?;
     if !result.success()||result.truncated{
-        return Err("独立容器未正常结束。请确认 Docker 支持子目录挂载并检查工作卷空间，勿重复提交有副作用的任务。".into())
+        return Err("计算没有正常结束，结果未知。可能是任务被停止，或内存、磁盘不足。请先核对已有文件，不要直接重复有副作用的任务。".into())
     }
-    let mut response:Value=serde_json::from_str(result.out.trim()).map_err(|_|"计算容器未返回有效结果。")?;
+    let mut response:Value=serde_json::from_str(result.out.trim()).map_err(|_|"计算没有返回有效结果。请先核对已有文件，不要直接重复有副作用的任务。")?;
     if !response.is_object(){return Err("执行结果格式错误。".into())}
     response["owner"]=json!(privileged);
     response["environment"]=json!("docker");

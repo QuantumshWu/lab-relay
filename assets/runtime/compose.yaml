@@ -65,6 +65,7 @@ services:
         target: /opt/lab/policy/provider.py
         read_only: true
         bind: {create_host_path: false}
+      # The image holds a copy of every plugin module. A mount that is missing here runs that old copy.
       - type: bind
         source: ./policy/lab_shell.py
         target: /opt/hermes/plugins/lab_shell/__init__.py

@@ -1,7 +1,7 @@
 //! Local Docker Desktop only. No free-form commands, shell, or raw diagnostic text over IPC.
 #[path="image_cleanup.rs"]
 pub(crate) mod image_cleanup;
-use crate::{workspace,image};
+use crate::{workspace,image,model::Seen};
 use serde_json::{json, Value};
 use std::env;
 use std::io::Read;
@@ -158,7 +158,14 @@ fn same_dir(label: &str, path: &Path) -> bool {
 }
 
 #[derive(Default)]
-struct Project{gateway:Option<Container>,work:Option<Container>}
+struct Project{gateway:Option<Container>,work:Option<Container>,extra:bool}
+impl Project{
+    /// No setup, self-check or permission check beside the two services.
+    fn alone(self)->Res<Self>{
+        if self.extra{return Err("此实例还有设置或自检容器。请等待该操作结束。".into())}
+        Ok(self)
+    }
+}
 fn parse_project(list:&str,root:&Path)->Res<Project>{
     let mut found=Project::default();
     for line in list.lines().filter(|s| !s.is_empty()) {
@@ -169,9 +176,7 @@ fn parse_project(list:&str,root:&Path)->Res<Project>{
             !matches!(*service,"hermes"|"work") || !same_dir(dir,root) || !same_dir(config,&root.join("compose.yaml")) {
             return Err(FOREIGN.into());
         }
-        if oneoff.eq_ignore_ascii_case("true") {
-            return Err("此实例还有设置或自检容器。请等待该操作结束。".into());
-        }
+        if oneoff.eq_ignore_ascii_case("true") { found.extra=true; continue; }
         let slot=if *service=="hermes"{&mut found.gateway}else{&mut found.work};
         if !oneoff.eq_ignore_ascii_case("false") || slot.is_some() { return Err(FOREIGN.into()); }
         *slot = Some(Container { id:id.to_string(), state:state.to_string() });
@@ -180,7 +185,7 @@ fn parse_project(list:&str,root:&Path)->Res<Project>{
 }
 
 #[cfg(test)]
-fn owned(list:&str,root:&Path)->Res<Option<Container>>{Ok(parse_project(list,root)?.gateway)}
+fn owned(list:&str,root:&Path)->Res<Option<Container>>{Ok(parse_project(list,root)?.alone()?.gateway)}
 
 // The manifest and the image config are both content addressed. Docker
 // Desktop's containerd store reports the former as .Id, classic Docker the latter.
@@ -264,7 +269,7 @@ fn fetch_public<F:FnMut(&str)->Res<()>>(exe:&Path,reference:&str,mut tick:F)->Re
                 for msg in rx.try_iter(){layers.observe(&msg)}
                 if let Some(status)=child.try_wait().map_err(|_|"镜像下载进程状态异常。")?{break status}
                 if ping.elapsed().as_secs()>=1{
-                    let update=if start.elapsed().as_secs()>3600{Err("下载超时。请检查到 ghcr.io 的连接或使用离线包。".to_owned())}
+                    let update=if start.elapsed().as_secs()>6*3600{Err("镜像下载已用 6 小时，先停在这里。已下载完的层会保留，点「续办」继续。如果一直很慢，请检查 Docker 到 ghcr.io 的连接。".to_owned())}
                         else{tick(&layers.status(start.elapsed().as_secs(),attempt))};
                     if let Err(e)=update{let _=child.kill();let _=child.wait();return Err(e)}
                     ping=Instant::now();
@@ -322,18 +327,24 @@ struct Target {
     project: String,
 }
 
+pub(crate) const BUSY:&str="机器人仍在计算或保存环境，任务结束后可续办更新。";
 // Jobs may run concurrently, but template replacement must not overlap the
 // final commit of a package or source snapshot. The OS releases on exit.
 pub(crate) fn job_lease(root:&Path,maintenance:bool)->Res<std::fs::File>{
     let lease=std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false)
         .open(workspace::child(root,".workers.lock")?).map_err(|_|"无法核对计算任务状态。")?;
-    if maintenance{
-        lease.try_lock().map_err(|_|"机器人仍在计算或保存环境，任务结束后可续办更新。")?;
-    }else{
-        lease.try_lock_shared().map_err(|_|"正在更新机器人，稍后再试。")?;
+    // busy() takes the same lock for an instant.
+    for _ in 0..10{
+        if (if maintenance{lease.try_lock()}else{lease.try_lock_shared()}).is_ok(){return Ok(lease)}
+        thread::sleep(Duration::from_millis(50));
     }
-    Ok(lease)
+    Err(if maintenance{BUSY}else{"正在更新机器人，稍后再试。"}.into())
 }
+/// A job, or a program it started on this PC, is running. Never waits.
+fn busy(root:&Path)->bool{
+    workspace::child(root,".workers.lock").ok().and_then(|p|std::fs::File::open(p).ok()).is_some_and(|f|f.try_lock().is_err())
+}
+fn full_id(id:&str)->bool{id.len()==64&&id.bytes().all(|c|c.is_ascii_hexdigit())}
 
 impl Target {
     fn compose(&self) -> Command {
@@ -344,13 +355,58 @@ impl Target {
         cmd
     }
 
-    fn current(&self)->Res<Option<Container>>{Ok(self.containers()?.gateway)}
+    fn current(&self)->Res<Option<Container>>{Ok(self.containers()?.alone()?.gateway)}
     fn containers(&self) -> Res<Project> {
         let filter = format!("label=com.docker.compose.project={}",self.project);
         let list = hidden(cli(&self.exe).args(["ps","--all","--no-trunc","--filter",&filter,
             "--format",LIST_FORMAT]),20)?;
         if !list.success() || list.truncated { return Err("无法核验本机容器归属。请检查 Docker Desktop。".into()); }
         parse_project(&list.out,&self.root)
+    }
+
+    fn stop(&self,ids:&[String],grace:&str,limit:u64)->bool{
+        hidden(cli(&self.exe).args(["stop","--time",grace]).args(ids),limit).is_ok_and(|r|r.success())
+    }
+    /// This robot's disposable job containers, named only by their label.
+    fn jobs(&self)->Vec<String>{
+        let filter=format!("label=io.labtwin.job={}",self.project);
+        hidden(cli(&self.exe).args(["ps","--no-trunc","-q","--filter",&filter]),20)
+            .map(|r|r.out.lines().filter(|s|full_id(s)).map(str::to_owned).collect()).unwrap_or_default()
+    }
+    fn end_jobs(&self)->bool{
+        let ids=self.jobs();
+        if !ids.is_empty(){self.stop(&ids,"5",40);}
+        !ids.is_empty()
+    }
+    /// Works while jobs run, unless the caller asks for an idle robot. The
+    /// gateway goes first, so that no new job arrives. Its open turns wait for
+    /// their jobs, so these are ended meanwhile.
+    fn halt(&self,project:Project,idle:bool,patience:u64)->Res<&'static str>{
+        let lease=if idle{
+            let lease=job_lease(&self.root,true)?;
+            if !self.jobs().is_empty(){return Err(BUSY.into())}
+            Some(lease)
+        }else{None};
+        let down=thread::scope(|s|{
+            let gateway=project.gateway.map(|c|s.spawn(move||self.stop(&[c.id],"60",120)));
+            while gateway.as_ref().is_some_and(|t|!t.is_finished()){
+                self.end_jobs();
+                thread::sleep(Duration::from_millis(500));
+            }
+            gateway.is_none_or(|t|t.join().unwrap_or(false))
+        });
+        if !down{return Err("停止失败，请刷新实例状态。".into())}
+        // The last job may still be saving. A program on this PC is not ended
+        // from here, an instrument could be left half-way.
+        let start=Instant::now();
+        let (left,held)=loop{
+            let state=(self.end_jobs(),lease.is_none()&&busy(&self.root));
+            if state==(false,false)||start.elapsed().as_secs()>=patience{break state}
+            thread::sleep(Duration::from_millis(500));
+        };
+        if project.work.is_some_and(|c|!self.stop(&[c.id],"60",120))||left{return Err("停止失败，请刷新实例状态。".into())}
+        Ok(if held{"已停止该实例，知识与配置已保留。它在这台电脑上启动的程序仍在运行，没有被中断，最多 3 分钟后结束。请核对实验状态。"}
+            else{"已停止该实例，知识与配置已保留。"})
     }
 
     fn interactive(&self) -> Res<Value> {
@@ -604,17 +660,21 @@ pub fn cancel_binding(id:&str){
     }
 }
 
-pub fn open_pipe(id:&str)->Res<Option<std::process::Child>>{
-    let root=workspace::path_for(id)?;
-    let exe=executable().ok_or(NOT_INSTALLED)?;
-    let target=Target{exe,root,project:format!("labrelay-{id}")};
-    let Some(container)=target.current()? else{return Ok(None)};
-    if !matches!(container.state.as_str(),"running"|"restarting"|"created"){return Ok(None)}
-    let child=cli(&target.exe).args(["exec","-i","--user","hermes",&container.id,
+pub fn open_pipe(id:&str)->Result<std::process::Child,Seen>{
+    let exe=executable().ok_or(Seen::NoEngine)?;
+    let target=Target{exe,root:workspace::path_for(id).map_err(|_|Seen::Changed)?,project:format!("labrelay-{id}")};
+    let container=target.containers().map_err(|_|Seen::NoEngine)?.gateway.ok_or(Seen::Missing)?;
+    if !matches!(container.state.as_str(),"running"|"restarting"|"created"){return Err(Seen::Stopped)}
+    cli(&target.exe).args(["exec","-i","--user","hermes",&container.id,
         "/opt/hermes/.venv/bin/python","-I","-B","-u","/opt/lab/policy/provider.py"])
         .creation_flags(0x08000000).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())
-        .spawn().map_err(|_|"无法附加到指定实例的模型通道。")?;
-    Ok(Some(child))
+        .spawn().map_err(|_|Seen::Refused)
+}
+/// Both containers run. A single docker call for the periodic check in model.rs.
+pub fn serving(id:&str)->bool{
+    let (Some(exe),Ok(root))=(executable(),workspace::path_for(id))else{return false};
+    Target{exe,root,project:format!("labrelay-{id}")}.containers().is_ok_and(|p|
+        [p.gateway,p.work].iter().all(|c|c.as_ref().is_some_and(|c|c.state=="running")))
 }
 
 // Removal never runs Compose or reads a command from the instance. Its current
@@ -638,7 +698,6 @@ mod removal {
         volumes:BTreeMap<String,String>,
     }
     fn fingerprint(v:&Value)->String{format!("{:x}",Sha256::digest(v.to_string().as_bytes()))}
-    fn full_id(id:&str)->bool{id.len()==64&&id.bytes().all(|c|c.is_ascii_hexdigit())}
     fn inspection(target:&Target,args:&[&str])->Res<String>{
         let r=hidden(cli(&target.exe).args(args),20)?;
         if permission_denied(&r){return Err(PIPE_DENIED.into())}
@@ -717,7 +776,7 @@ mod removal {
         let mut plan=Plan::default();
         let mut mounts=BTreeMap::new();
         let mut network_modes=Vec::new();
-        let project=t.containers()?;
+        let project=t.containers()?.alone()?;
         for (role,item) in [("hermes",project.gateway),("work",project.work)]{
             let Some(c)=item else{continue};
             if !matches!(c.state.as_str(),"running"|"exited"|"created"){
@@ -930,8 +989,13 @@ pub fn handle(op:&str, args:&Value) -> Res<Value> {
     let exe=executable().ok_or(NOT_INSTALLED)?;
     engine(&exe)?;
     let target=Target{exe,root,project:format!("labrelay-{id}")};
-    let _jobs=if matches!(op,"start"|"launch"|"stop"){Some(job_lease(&target.root,true)?)}else{None};
-    let project=target.containers()?;
+    let _jobs=if matches!(op,"start"|"launch"){Some(job_lease(&target.root,true)?)}else{None};
+    let mut project=target.containers()?;
+    // The permission check may repeat for days beside a robot in use. Looking at
+    // the robot or stopping it need not wait for that, an update does.
+    if args["idle"]==true||!matches!(op,"status"|"logs"|"stop")||
+        project.gateway.as_ref().is_none_or(|c|c.state!="running"){project=project.alone()?}
+    if op=="stop"{return Ok(json!({"detail":target.halt(project,args["idle"]==true,30)?}))}
     let current=project.gateway;
     if matches!(op,"start"|"launch"){
         workspace::stage_materials(id)?;
@@ -942,6 +1006,7 @@ pub fn handle(op:&str, args:&Value) -> Res<Value> {
             let mut v=state(current.as_ref());
             v["workRunning"]=json!(project.work.as_ref().is_some_and(|v|v.state=="running"));
             v["modelOnline"]=json!(crate::model::online(id));
+            v["busy"]=json!(busy(&target.root));
             if let Some(c)=current.as_ref(){
                 let link=link_status(&target,id,c);
                 v["feishu"]=link["feishu"].clone();
@@ -957,7 +1022,7 @@ pub fn handle(op:&str, args:&Value) -> Res<Value> {
             return Ok(json!({"detail":classify(&log)}));
         }
         "setup"=>{
-            let a=workspace::assistant(id)?.ok_or("请在部署向导选择 Codex 或 Claude Code 并开始部署。")?;
+            let a=workspace::assistant(id)?.ok_or(crate::model::UNSET)?;
             crate::model::ready(a["kind"].as_str().unwrap_or(""),a["custom"].as_str().unwrap_or(""))?;
             if current.as_ref().is_some_and(|c|c.state=="running"){crate::model::attach(id)?}
             "已核对本机助手，不需要另选模型。"
@@ -985,7 +1050,7 @@ pub fn handle(op:&str, args:&Value) -> Res<Value> {
             "本机已启动。"
         }
         "start" => {
-            let a=workspace::assistant(id)?.ok_or("请在部署向导中选择本机助手并继续。")?;
+            let a=workspace::assistant(id)?.ok_or(crate::model::UNSET)?;
             crate::model::ready(a["kind"].as_str().unwrap_or(""),a["custom"].as_str().unwrap_or(""))?;
             target.check()?;
             workspace::verify_runtime(id)?;
@@ -1003,14 +1068,6 @@ pub fn handle(op:&str, args:&Value) -> Res<Value> {
             }
             crate::model::attach(id)?;
             "已启动网关和独立工作容器。请在飞书确认消息及计算结果。"
-        }
-        "stop" => {
-            for item in [current.as_ref(),project.work.as_ref()].into_iter().flatten(){
-                if !hidden(cli(&target.exe).args(["stop","--time","60",&item.id]),120)?.success() {
-                    return Err("停止失败，请刷新实例状态。".into());
-                }
-            }
-            "已停止该实例，知识与配置已保留。"
         }
         _ => unreachable!()
     };
@@ -1088,6 +1145,12 @@ mod tests {
             line.replace(&"a".repeat(64),"bad-id"),line.repeat(2),String::from("unexpected")] {
             assert!(owned(&other,root).is_err());
         }
+        // A permission check runs in its own container beside a robot in use.
+        let check=line.replace(&"a".repeat(64),&"b".repeat(64)).replace("False","True");
+        assert!(owned(&format!("{line}{check}"),root).is_err());
+        let both=parse_project(&format!("{line}{check}"),root).unwrap();
+        assert!(both.extra&&both.gateway.is_some_and(|c|c.id==item.id));
+        assert!(parse_project(&check.replace("工作站 A","工作站 B"),root).is_err());
     }
 
     #[test]
@@ -1113,6 +1176,65 @@ mod tests {
             refused.out="LABRELAY_OK\nprivate42".into();
             assert!(!guard(&refused).unwrap_err().contains("private42"));
         }
+    }
+
+    fn scratch()->PathBuf{
+        let dir=env::temp_dir().join(format!("labtwin-docker-test-{}-{}",std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir(&dir).unwrap();
+        dir
+    }
+    #[test]
+    fn a_running_job_blocks_updates_but_not_members_or_status(){
+        let dir=scratch();
+        assert!(!busy(&dir));
+        let first=job_lease(&dir,false).unwrap();
+        let second=job_lease(&dir,false).unwrap();
+        assert!(busy(&dir));
+        assert_eq!(job_lease(&dir,true).unwrap_err(),BUSY);
+        drop(first);
+        assert!(busy(&dir));
+        drop(second);
+        assert!(!busy(&dir));
+        let update=job_lease(&dir,true).unwrap();
+        assert!(busy(&dir)&&job_lease(&dir,false).is_err());
+        drop(update);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn stop_ends_jobs_while_the_gateway_waits_for_them(){
+        // The gateway of this stand-in stays up until the job that arrived
+        // during its shutdown is gone.
+        let dir=scratch();
+        let [gateway,work,job]=["a","b","c"].map(|c|c.repeat(64));
+        std::fs::write(dir.join("docker.cmd"),format!("@echo off\r\ncd /d \"%~dp0\"\r\n\
+            if %3==ps (if exist job type job)& exit /b 0\r\nif %5==5 (del job& echo %6>>order)& exit /b 0\r\n\
+            if %6=={work} goto done\r\necho {job}>job\r\n:drain\r\nif exist job (ping -n 2 127.0.0.1 >nul& goto drain)\r\n\
+            :done\r\necho %6>>order\r\n")).unwrap();
+        let target=Target{exe:dir.join("docker.cmd"),root:dir.clone(),project:"labrelay-lin".into()};
+        let project=||{
+            let item=|id:&str|Some(Container{id:id.into(),state:"running".into()});
+            Project{gateway:item(&gateway),work:item(&work),extra:false}
+        };
+        let order=||{
+            let text=std::fs::read_to_string(dir.join("order")).unwrap_or_default();
+            let _=std::fs::remove_file(dir.join("order"));
+            text.split_whitespace().map(str::to_owned).collect::<Vec<_>>()
+        };
+        let all=[job.clone(),gateway.clone(),work.clone()];
+        let program=job_lease(&dir,false).unwrap();
+        // An update asks for an idle robot and touches nothing.
+        assert_eq!(target.halt(project(),true,1).unwrap_err(),BUSY);
+        assert!(order().is_empty());
+        assert!(target.halt(project(),false,1).unwrap().contains("仍在运行"));
+        assert_eq!(order(),all);
+        drop(program);
+        assert_eq!(target.halt(project(),false,1).unwrap(),"已停止该实例，知识与配置已保留。");
+        assert_eq!(order(),all);
+        std::fs::write(dir.join("job"),format!("{job}\r\n")).unwrap();
+        assert_eq!(target.halt(project(),true,1).unwrap_err(),BUSY);
+        assert!(order().is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

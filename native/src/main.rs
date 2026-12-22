@@ -45,7 +45,10 @@ fn draft()->Value{
 fn run(op:&str,a:&Value)->Result<Value,String>{
     let id=a["id"].as_str().unwrap_or("");
     match op {
-      "claudeStatus"=>Ok(json!({"ready":model::ready("claude",a["custom"].as_str().unwrap_or("")).is_ok()})),
+      "claudeStatus"=>{
+          let open=cli::login_open();
+          Ok(json!({"ready":model::ready("claude",a["custom"].as_str().unwrap_or("")).is_ok(),"open":open}))
+      }
       "claudeLogin"=>cli::login_claude(a["custom"].as_str().unwrap_or("")),
       "draft"=>workspace::allocate_draft(a),
       "localRobots"|"robotRemovalPreview"|"removeLocalRobot"|"localImages"|"removeLocalImage"=>cleanup::handle(op,a),
@@ -58,11 +61,14 @@ fn run(op:&str,a:&Value)->Result<Value,String>{
           open(dir.to_str().ok_or("实验程序路径无效。")?)
       }
       "feishuScopes"=>Ok(json!({"manifest":include_str!("../../assets/image/feishu-scopes.json")})),
-      "models"=>Ok(preferences::models()),
+      "models"=>Ok(preferences::models(a["custom"].as_str().unwrap_or(""),a["fresh"]==true)),
       "discoverMaterials"=>materials::discover(),
-      "knowledgeOpen"|"knowledgeClear"|"knowledgePublished"|"knowledgeFolder"|"knowledgePin"=>knowledge::handle(op,a),
+      "knowledgeOpen"|"knowledgeEdit"|"knowledgeClear"|"knowledgePublished"|"knowledgeFolder"|"knowledgePin"=>knowledge::handle(op,a),
       "studyPick"=>evidence::pick(a),
       "chatCatalog"=>conversations::list(a),
+      "chatConnect"=>conversations::desktop::attach(),
+      "chatConnection"=>conversations::desktop::info(),
+      "chatSync"=>conversations::desktop::sync(),
       "chatImports"|"forgetChatImports"|"openChatImports"=>conversations::imports::handle(op),
       "assistant"=>Ok(workspace::assistant(id)?.unwrap_or(Value::Null)),
       "saveAssistant"=>{
@@ -136,10 +142,17 @@ fn resource(_:wry::WebViewId, req:Request<Vec<u8>>)->Response<Cow<'static,[u8]>>
       .body(Cow::Borrowed(content.map(|e|e.1).unwrap_or_default())).unwrap()
 }
 enum Signal { Reply(String), Exit(i32), Caption(Value), PageReady }
+/// A window has no terminal. Handles left by whatever started it, such as the empty ones after an update,
+/// would reach the sign-in consoles opened later and end them at once.
+fn drop_terminal(){
+    use windows_sys::Win32::System::Console::{SetStdHandle,STD_ERROR_HANDLE,STD_INPUT_HANDLE,STD_OUTPUT_HANDLE};
+    // SAFETY: no thread runs yet, and the window neither reads nor writes these handles.
+    for h in [STD_INPUT_HANDLE,STD_OUTPUT_HANDLE,STD_ERROR_HANDLE]{unsafe{SetStdHandle(h,std::ptr::null_mut());}}
+}
 fn boot()->Result<(),String>{
     let smoke=env::args().nth(1).as_deref()==Some("--self-test");
     let updated=env::args().nth(1).as_deref()==Some("--updated");
-    if !smoke{update::clean(updated);model::restore()}
+    if !smoke{drop_terminal();update::clean(updated);model::restore();conversations::connection::start()}
     let app_dir=if smoke {
       let p=env::temp_dir().join(format!("labrelay-smoke-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos()));
       fs::create_dir(&p).map_err(|_|"无法创建隔离测试目录。")?;
@@ -148,7 +161,7 @@ fn boot()->Result<(),String>{
       p
     }else{data()?};
     let events=EventLoopBuilder::<Signal>::with_user_event().build();
-    let window=WindowBuilder::new().with_title("LabTwin").with_visible(false)
+    let window=WindowBuilder::new().with_title(concat!("LabTwin v",env!("CARGO_PKG_VERSION"))).with_visible(false)
       .with_inner_size(LogicalSize::new(750.,555.)).with_min_inner_size(LogicalSize::new(460.,340.))
       .build(&events).map_err(|_|"无法创建桌面窗口。")?;
     let caption_proxy=events.create_proxy();
@@ -165,8 +178,8 @@ fn boot()->Result<(),String>{
           break;
         }
         if smoke && !matches!(req["op"].as_str(),Some("manual"|"create"|"list"|"skills"|"publish"|"rollback"|"skill"|"backup"|"restore"|"access")){continue}
-        if matches!(req["op"].as_str(),Some("chatCatalog"|"refreshBotName"|"checkUpdate"|"installUpdate"|"updateRobot")){
-          // ZIP indexing, GitHub and Docker can take time. Keep window messages responsive.
+        if matches!(req["op"].as_str(),Some("chatCatalog"|"chatSync"|"refreshBotName"|"status"|"probe"|"start"|"stop"|"setup"|"checkUpdate"|"installUpdate"|"updateRobot"|"models"|"claudeStatus")){
+          // ZIP indexing, Docker, GitHub and the clients can take time. Keep window messages responsive.
           let dest=proxy.clone();
           std::thread::spawn(move||{let _=dest.send_event(Signal::Reply(reply(&req)));});
           continue
@@ -266,7 +279,7 @@ fn update_running_instance(id:&str)->Result<Value,String>{
     if state["appReady"]!=true || state["userCount"].as_u64().unwrap_or(0)==0{
         return Err("请先在窗口中完成飞书绑定与名单设置。".into())
     }
-    let args=json!({"id":id,"version":state["knowledgeVersion"]});
+    let args=json!({"id":id,"version":state["knowledgeVersion"],"idle":true});
     let client=workspace::assistant(id)?.ok_or("此实例尚未选择模型。")?;
     model::ready(client["kind"].as_str().unwrap_or(""),client["custom"].as_str().unwrap_or(""))?;
     if !docker::image_ready()? {return Err("请先准备新版公共镜像。".into())}
@@ -309,6 +322,12 @@ fn update_draft(id:&str)->Result<Value,String>{
     Ok(json!({"changed":state["runtimeCurrent"]!=true,"id":id,"image":image::TAG,"version":state["knowledgeVersion"]}))
 }
 fn main(){
+    if env::args().nth(1).as_deref()==Some("--receive-selected-chats"){
+        match conversations::desktop::resume_selection(){
+            Ok(n)=>{println!("已接收 {n} 条已勾选对话");return},
+            Err(e)=>{eprintln!("{e}");std::process::exit(1)}
+        }
+    }
     if matches!(env::args().nth(1).as_deref(),Some("--update-running"|"--update-draft")){
         let args:Vec<_>=env::args().collect();
         if args.len()!=4||args[3]!="--confirmed"{eprintln!("LabTwin.exe --update-running <id> --confirmed");std::process::exit(2)}

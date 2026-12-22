@@ -19,6 +19,13 @@ def caller(ctx):
     return key,ctx.get("chat_type") in ("dm","p2p")
 
 
+def clip(text,limit):
+    """Shorten from the middle. The error is usually at the end."""
+    if len(text)<=limit:return text
+    head,tail=limit//3,limit-limit//3-40
+    return text[:head]+"\n…（中间省略 "+str(len(text)-head-tail)+" 字，可将完整结果写入工作文件）…\n"+text[-tail:]
+
+
 def run(args, **kwargs):
     from . import delivery, feishu_actions, research
     try:
@@ -49,6 +56,8 @@ def run(args, **kwargs):
             live.command_start(ctx,args["command"])
         result=research.post("job",{"command":args["command"],"scope":scope,"actor":actor,
             "private":private,"uid":uid,"timeout":seconds},seconds+330)
+        if result.get("truncated"):  # The runner keeps the first 64 KB, so this end is not the real one.
+            result["output"]=str(result.get("output") or "")+"\n（输出超过 64 KB，后面的部分没有保留。可将完整结果写入工作文件。）"
         if staging:live.command_end(ctx,result)
         if staging and (turn.cancelled or turn.revision!=revision):
             result["artifacts"]=[]
@@ -126,7 +135,9 @@ def on_admitted(platform="", text="", source=None, **kwargs):
         return {"action":"handled","reply":msg}
     if re.fullmatch(r"(确认|取消)\s+[a-f0-9]{8}",text.strip()):
         from .feishu_actions import confirm
-        return {"action":"handled","reply":confirm(text,source)}
+        reply=confirm(text,source)
+        # No reply means consent to PowerShell. The model gets the message and calls the tool again.
+        return {"action":"handled","reply":reply} if reply else None
     if re.match(r"^!(?:bg|jobs|job|get|share)(?:\s|$)",text):
         from .feishu_actions import workspace_command
         return {"action":"handled","reply":workspace_command(text,source)}
@@ -147,8 +158,7 @@ def on_admitted(platform="", text="", source=None, **kwargs):
         output = result.get("error") or result.get("output") or "（无输出）"
         if result.get("timed_out"):
             output = "执行超时\n" + output
-        if len(output)>10000 or result.get("truncated"):
-            output = output[:10000]+"\n（输出过长，已截断。可将完整结果写入工作文件。）"
+        output = clip(output,10000)
         # Display stdout as text, never as a request to send a gateway file.
         output = output.replace("MEDIA:", "MEDIA：").replace("\x00", "")
         reply = "退出码 "+str(result.get("status","未知"))+"\n"+output

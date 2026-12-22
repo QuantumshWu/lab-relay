@@ -244,8 +244,12 @@ fn copy_draft(source:&str,target:&str)->Res<()>{
             let lower=name.to_lowercase();
             if lower=="twin.md"||lower.starts_with("twin-")&&lower.ends_with(".md"){
                 let file=workspace::child(&from,&name)?;
-                if file.is_file()&&file.metadata().map_err(|_|IO)?.len()<=12_000_000{
-                    workspace::replace(&dir,&workspace::child(&dir,&name)?,&fs::read(file).map_err(|_|IO)?)?;
+                let info=file.metadata().map_err(|_|IO)?;
+                if info.is_file()&&info.len()<=12_000_000{
+                    let copy=workspace::child(&dir,&name)?;
+                    workspace::replace(&dir,&copy,&fs::read(file).map_err(|_|IO)?)?;
+                    // The order of the files decides which text of a chapter is current.
+                    info.modified().and_then(|time|fs::File::options().write(true).open(&copy)?.set_modified(time)).map_err(|_|IO)?;
                 }
             }
         }
@@ -256,6 +260,19 @@ fn copy_draft(source:&str,target:&str)->Res<()>{
         workspace::replace(&cache,&workspace::child(&cache,"sources.json")?,&fs::read(from).map_err(|_|IO)?)?;
     }
     checkpoint(&dir,&state)
+}
+
+// Publishing a later text of a chapter the owner had edited is his decision for that text.
+fn settle(dir:&Path,published:&Value)->Res<bool>{
+    let mut data=load(dir)?;
+    let topics=data["topics"].clone();
+    let hash=|rows:&Value,key:&str|rows.as_array().into_iter().flatten().find(|r|r["key"]==key).map(|r|r["hash"].clone());
+    let Some(open)=data.get_mut("revised").and_then(Value::as_object_mut)else{return Ok(false)};
+    let n=open.len();
+    open.retain(|key,_|hash(published,key).is_none_or(|h|hash(&topics,key)!=Some(h)));
+    let settled=open.len()<n;
+    if settled{checkpoint(dir,&data)?}
+    Ok(settled)
 }
 
 fn local_root()->Res<PathBuf>{
@@ -304,7 +321,7 @@ fn read_transfer(path:&Path)->Res<Value>{
 
 /// One ready-to-copy file per notebook, independent of an instance's publication.
 pub fn export_local(data:&Value)->Res<()>{
-    let text=crate::jobs::study::portable(&data["topics"])?;
+    let text=crate::jobs::study::portable(data)?;
     let dest=folder(&json!({"id":LOCAL}))?;
     create(&dest)?;
     workspace::replace(&dest,&workspace::child(&dest,"Twin.md")?,text.as_bytes())
@@ -343,7 +360,9 @@ fn available(data:&mut Value)->Res<()>{
                 if slots[&key]["hash"]!=row["hash"]{conflicts.insert(key);}
                 continue
             }
-            slots.insert(key,row.clone());
+            let mut row=row.clone();
+            row["transfer"]=json!(true);
+            slots.insert(key,row);
         }
     }
     data["transfer"]=json!({"imported":slots.len()-own.len(),"skipped":skipped,"conflicts":conflicts.len()});
@@ -358,8 +377,19 @@ pub fn handle(op:&str,a:&Value)->Res<Value>{
             available(&mut data)?;
             return Ok(data)
         }
-        if op=="knowledgeClear"||op=="knowledgePin"{prepare_local()?}
+        if op=="knowledgeClear"||op=="knowledgePin"||op=="knowledgeEdit"{prepare_local()?}
         let base=folder(&json!({"id":LOCAL}))?;
+        if op=="knowledgeEdit"{
+            let dir=workspace::child(&base,"Drafts")?;
+            let export={
+                let _guard=lock(&base)?;
+                crate::jobs::study::edit(&dir,a)?;
+                load(&dir).and_then(|data|export_local(&data))
+            };
+            let mut data=handle("knowledgeOpen",&json!({"library":true}))?;
+            if let Err(issue)=export{data["exportIssue"]=json!(issue)}
+            return Ok(data)
+        }
         if op=="knowledgePin"{
             let _guard=lock(&base)?;
             return crate::evidence::pin(a,&load(&workspace::child(&base,"Drafts")?)?)
@@ -398,6 +428,9 @@ pub fn handle(op:&str,a:&Value)->Res<Value>{
             let files=workspace::child(&published,"references")?;
             create(&files)?;
             crate::evidence::copy_assets(&files,a["id"].as_str().unwrap(),&ai)?;
+            let own=folder(&json!({"id":LOCAL}))?;
+            let drafts=workspace::child(&own,"Drafts")?;
+            if drafts.is_dir()&&let Ok(_guard)=lock(&own)&&settle(&drafts,&ai)?{export_local(&load(&drafts)?)?}
         }
         return Ok(json!({}))
     }
@@ -481,6 +514,19 @@ mod tests{
         assert_eq!(visible[1]["body"],"summary");
         assert!(!visible.to_string().contains("NOT_AUTHORIZED"));
         assert_eq!(state["topics"][0]["body"],"summary");
+    }
+    #[test]fn publishing_the_later_text_settles_an_edited_chapter(){
+        let dir=std::env::temp_dir().join(format!("twin-settle-{}",std::process::id()));
+        create(&dir).unwrap();
+        let (key,old,new)=("a".repeat(64),"b".repeat(64),"c".repeat(64));
+        let row=|hash:&str|json!([{"source":"AI 蒸馏","kind":"memory","title":"成像","body":"正文","key":key,"hash":hash}]);
+        checkpoint(&dir,&json!({"revision":4,"done":{},"framework":5,"topics":row(&new),"revised":{&key:{"hash":old,"body":"本人的文本"}}})).unwrap();
+        assert!(!settle(&dir,&row(&old)).unwrap()&&!settle(&dir,&json!([])).unwrap());
+        assert_eq!(load(&dir).unwrap()["revised"][&key]["body"],"本人的文本");
+        assert!(settle(&dir,&row(&new)).unwrap());
+        let data=load(&dir).unwrap();
+        assert_eq!((&data["revised"],&data["revision"]),(&json!({}),&json!(4)));
+        fs::remove_dir_all(dir).unwrap();
     }
     #[test]fn committed_batch_survives_reopen_without_source_text(){
         let dir=std::env::temp_dir().join(format!("twin-data-{}",std::process::id()));

@@ -224,3 +224,35 @@ h1.step-title{margin:0;font-size:inherit}
 .audience-editor .member-role select{min-width:9em}
 .audience-editor>.controls>.switch{flex-shrink:0}
 .audience-editor>.controls>.metric:empty{display:none}
+
+/* Project headings share the Fluent tree's disclosure glyph and check box. */
+.chat-picker .chat-project{flex:none;min-width:0}
+.chat-picker .project-heading,.chat-picker .chat-child{display:flex;align-items:center;gap:var(--row-gap);min-width:0}
+.chat-picker .project-heading>.check{flex:none}
+.chat-picker .project-heading>.check .words{display:none}
+.chat-picker .project-toggle{min-width:0;flex:1;justify-content:flex-start;text-align:left;padding-inline:var(--row-gap);font-weight:600}
+.chat-picker .project-toggle::before{content:"";flex:none;width:var(--info-chevron-box,1em);height:var(--info-chevron-box,1em);background:var(--grey);mask:var(--info-chevron-mask) center / contain no-repeat;rotate:-90deg}
+.chat-picker .project-toggle[aria-expanded="true"]::before{rotate:0deg}
+.chat-picker .project-toggle .words{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chat-picker .project-count,.chat-picker .conversation-time{color:var(--muted-ink);font-size:.88em;white-space:nowrap;flex:none}
+.chat-picker .chat-children:not([hidden]){display:flex;flex-direction:column;gap:var(--row-gap);margin-block-start:var(--row-gap);margin-inline-start:calc(var(--check-size) + var(--row-gap));padding-inline-start:var(--row-gap);border-inline-start:var(--edge) solid var(--divider)}
+.chat-picker .chat-child .check{min-width:0;flex:1}
+.chat-picker .chat-child .conversation-time{max-width:42%;overflow:hidden;text-overflow:ellipsis}
+.chat-picker .chat-more{align-self:flex-start}
+.chat-picker .check[aria-checked="mixed"] .box{background:var(--accent)}
+.chat-picker .check[aria-checked="mixed"] .box::after{content:"";position:absolute;inset:44% 21%;background:var(--surface);border-radius:var(--radius)}
+
+.dialog-actions .about{margin-inline-end:auto}
+.local-manager .robot-state .spacer{flex:1}
+.local-manager .robot-state .status-text{height:auto;min-height:var(--control);white-space:normal}
+.local-manager .robot-state+.controls{flex-wrap:wrap}
+@media(max-width:600px){
+  .local-manager .controls:has(+.robot-state){flex-wrap:wrap}
+  .local-manager .controls:has(+.robot-state) .row-txt{flex-basis:100%}
+  .local-manager .controls:has(+.robot-state) .spacer{display:none}
+}
+/* A very low window scrolls the dialog as a whole, its answer stays in view. */
+@media(max-height:425px){
+  .local-manager .local-resources{flex:none;max-height:none;overflow:visible}
+  .local-manager .local-resources+.note-long{position:sticky;bottom:0;background:var(--surface)}
+}

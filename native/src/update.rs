@@ -141,12 +141,14 @@ impl Release {
 }
 
 fn proxy_url(server:&str)->Option<String>{
+    // Either one server, or one for each scheme: "http=host:port;https=host:port".
+    let server=if server.contains('='){server.split(';').find_map(|s|s.trim().strip_prefix("https="))?}else{server};
     let (host,port)=server.split_once(':')?;
     let port=port.parse::<u16>().ok().filter(|n|*n>0)?;
     (!host.is_empty() && host.bytes().all(|b|b.is_ascii_alphanumeric() || b"-.".contains(&b)))
         .then(||format!("http://{host}:{port}"))
 }
-fn system_proxy()->Option<String>{
+pub(crate) fn system_proxy()->Option<String>{
     let read=|name,kind,out:&mut [u16]|{
         let mut size=std::mem::size_of_val(out) as u32;
         let key=windows_sys::w!("Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings");
@@ -190,22 +192,33 @@ fn moved(from:&Path,to:&Path)->bool{
     (0..20).any(|n|{if n>0{std::thread::sleep(Duration::from_millis(150))} fs::rename(from,to).is_ok()})
 }
 fn retired(exe:&Path)->PathBuf{exe.with_extension("replaced")}
+/// A file name that carries the version, as LabTwin-1.7.0.exe does, follows the program in it.
+fn successor(exe:&Path,version:&str)->PathBuf{
+    let numbered=exe.file_name().is_some_and(|n|n.eq_ignore_ascii_case(format!("LabTwin-{VERSION}.exe")));
+    if numbered{exe.with_file_name(format!("LabTwin-{version}.exe"))}else{exe.to_path_buf()}
+}
 /// A running EXE cannot be overwritten, but it can be renamed. The next start removes the retired file.
-fn swap(exe:&Path,bytes:&[u8])->Res<()>{
+fn swap(exe:&Path,next:&Path,bytes:&[u8])->Res<()>{
     let (fresh,old)=(exe.with_extension(format!("{}.part",stamp())),retired(exe));
     if write_new(&fresh,bytes).is_ok() && moved(exe,&old){
-        if moved(&fresh,exe){return Ok(())}
+        if moved(&fresh,next){return Ok(())}
         moved(&old,exe);
     }
     let _=fs::remove_file(fresh);
     Err(DISK.into())
 }
+fn leftovers(exe:&Path)->Vec<PathBuf>{
+    let own=retired(exe);
+    let numbered=|n:&str|n.strip_prefix("LabTwin-").and_then(|n|n.strip_suffix(".replaced")).is_some_and(|v|parts(v).is_ok());
+    exe.parent().and_then(|dir|fs::read_dir(dir).ok()).into_iter().flatten().flatten().map(|e|e.path())
+        .filter(|p|*p==own || p.file_name().and_then(|n|n.to_str()).is_some_and(numbered)).collect()
+}
 /// Remove the retired file. Right after an update this also waits until the old window is closed.
 pub fn clean(updated:bool){
-    let Ok(old)=std::env::current_exe().map(|exe|retired(&exe)) else{return};
+    let Ok(exe)=std::env::current_exe() else{return};
     for n in 0..if updated{60}else{1}{
         if n>0{std::thread::sleep(Duration::from_millis(200))}
-        if !old.exists() || fs::remove_file(&old).is_ok(){break}
+        if leftovers(&exe).iter().filter(|old|fs::remove_file(old).is_err()).count()==0{break}
     }
 }
 fn restart(exe:&Path)->Res<()>{
@@ -225,7 +238,8 @@ fn check(channel:&Channel,save:bool,args:&Value,base:&Path)->Res<Value>{
     }
     if !save {
         return Ok(json!({"version":v,"available":true,"detail":format!("发现新版本 v{v}，已验证发布者签名。"),
-            "team":cfg!(labtwin_team)}));
+            "team":cfg!(labtwin_team),"file":std::env::current_exe().ok().map(|exe|(successor(&exe,v),exe)).filter(|(next,exe)|next!=exe)
+                .and_then(|(next,_)|Some(next.file_name()?.to_str()?.to_owned()))}));
     }
     let _lock=super::jobs::operation_lock()?;
     if let Some(expected) = args.get("version").and_then(Value::as_str)
@@ -233,8 +247,9 @@ fn check(channel:&Channel,save:bool,args:&Value,base:&Path)->Res<Value>{
     let bytes=fetch(&format!("https://github.com/{repo}/releases/download/v{v}/LabTwin.exe"),release.size)?;
     release.check_image(&bytes)?;
     let exe=std::env::current_exe().map_err(|_|DISK)?;
-    if swap(&exe,&bytes).is_ok(){
-        restart(&exe)?;
+    let next=successor(&exe,v);
+    if swap(&exe,&next,&bytes).is_ok(){
+        restart(&next)?;
         return Ok(json!({"version":v,"installed":true}))
     }
     let updates=base.join("updates");
@@ -242,7 +257,7 @@ fn check(channel:&Channel,save:bool,args:&Value,base:&Path)->Res<Value>{
     let dir=updates.join(format!("v{}-{}",v,stamp()));
     fs::create_dir(&dir).map_err(|_|DISK)?;
     let tmp=dir.join("LabTwin.part");
-    let path=dir.join("LabTwin.exe");
+    let path=dir.join(format!("LabTwin-{v}.exe"));
     write_new(&tmp,&bytes)?;
     fs::rename(tmp,&path).map_err(|_|DISK)?;
     let mut detail="没有权限替换当前程序。新版已核对签名，请用打开的文件夹里的程序替换它。";
@@ -378,33 +393,51 @@ mod tests {
     fn program_is_replaced_whole_or_not_at_all(){
         let dir=std::env::temp_dir().join(format!("lr-swap-{}-{}",std::process::id(),stamp()));
         fs::create_dir(&dir).unwrap();
-        let exe=dir.join("LabTwin-1.0.exe");
+        let exe=dir.join("LabTwin.exe");
         let files=||fs::read_dir(&dir).unwrap().map(|e|e.unwrap().file_name().into_string().unwrap()).collect::<Vec<_>>();
-        assert!(swap(&exe,b"new").is_err());
+        assert!(swap(&exe,&exe,b"new").is_err());
         assert!(files().is_empty());
         // Windows runs this copy while it is replaced, twice.
         fs::copy(PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/ping.exe"),&exe).unwrap();
         let mut running=Command::new(&exe).args(["-n","30","127.0.0.1"]).stdout(Stdio::null()).creation_flags(0x08000000).spawn().unwrap();
-        swap(&exe,b"second").unwrap();
+        swap(&exe,&exe,b"second").unwrap();
         assert_eq!(fs::read(&exe).unwrap(),b"second");
         assert!(running.try_wait().unwrap().is_none());
         // The retired file is still in use, so the next replacement must leave the program as it is.
-        assert!(swap(&exe,b"third").is_err());
+        assert!(swap(&exe,&exe,b"third").is_err());
         assert_eq!(fs::read(&exe).unwrap(),b"second");
         running.kill().unwrap();running.wait().unwrap();
         assert!(moved(&retired(&exe),&dir.join("gone")));
-        swap(&exe,b"third").unwrap();
+        swap(&exe,&exe,b"third").unwrap();
         assert_eq!(fs::read(&exe).unwrap(),b"third");
         assert_eq!(fs::read(retired(&exe)).unwrap(),b"second");
         assert_eq!(files().len(),3);
         fs::remove_dir_all(dir).unwrap();
     }
     #[test]
+    fn a_version_in_the_file_name_follows_the_program(){
+        let dir=std::env::temp_dir().join(format!("lr-name-{}-{}",std::process::id(),stamp()));
+        fs::create_dir(&dir).unwrap();
+        for name in ["LabTwin.exe","LabTwin-9.9.9.exe","My LabTwin.exe"]{assert_eq!(successor(&dir.join(name),"9.9.10"),dir.join(name));}
+        let exe=dir.join(format!("LabTwin-{VERSION}.exe"));
+        let next=successor(&exe,"9.9.10");
+        assert_eq!(next,dir.join("LabTwin-9.9.10.exe"));
+        fs::write(&exe,b"first").unwrap();
+        swap(&exe,&next,b"second").unwrap();
+        assert!(!exe.exists());
+        assert_eq!(fs::read(&next).unwrap(),b"second");
+        // The new program finds the file of the old one, and nothing else.
+        for name in ["LabTwin-notes.replaced","other.replaced","LabTwin-1.0.0.exe"]{fs::write(dir.join(name),b"keep").unwrap();}
+        assert_eq!(leftovers(&next),[retired(&exe)]);
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
     fn only_a_plain_proxy_is_used(){
         assert_eq!(proxy_url("127.0.0.1:7897").as_deref(),Some("http://127.0.0.1:7897"));
         assert_eq!(proxy_url("proxy.example.cn:8080").as_deref(),Some("http://proxy.example.cn:8080"));
+        assert_eq!(proxy_url("http=127.0.0.1:80;https=127.0.0.1:7897").as_deref(),Some("http://127.0.0.1:7897"));
         for server in ["","127.0.0.1","127.0.0.1:",":7897","127.0.0.1:0","127.0.0.1:99999","http://127.0.0.1:7897",
-            "http=127.0.0.1:7897;https=127.0.0.1:7897","name@127.0.0.1:7897","[::1]:7897","a b:80"] {
+            "http=127.0.0.1:7897","https=a b:80","socks=127.0.0.1:7897","name@127.0.0.1:7897","[::1]:7897","a b:80"] {
             assert_eq!(proxy_url(server),None,"{server}");
         }
     }

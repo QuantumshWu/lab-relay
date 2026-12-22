@@ -32,6 +32,44 @@ fn icon(n:i32)->Vec<u8>{
     }}
     b.resize(b.len()+((n+31)/32*4*n) as usize,0);b
 }
+// Standard Win32 VERSIONINFO, using the same version as the updater and UI.
+fn version_info()->Vec<u8>{
+    fn align(b:&mut Vec<u8>){while !b.len().is_multiple_of(4){b.push(0)}}
+    fn utf16(s:&str)->Vec<u8>{
+        s.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect()
+    }
+    fn block(name:&str,string:bool,value:&[u8],children:&[Vec<u8>])->Vec<u8>{
+        let mut bytes=Vec::new();
+        word(&mut bytes,0);
+        word(&mut bytes,if string{(value.len()/2) as u16}else{value.len() as u16});
+        word(&mut bytes,u16::from(string));
+        bytes.extend(utf16(name));
+        align(&mut bytes);
+        bytes.extend_from_slice(value);
+        for child in children{align(&mut bytes);bytes.extend_from_slice(child);}
+        let len=u16::try_from(bytes.len()).expect("version resource too large");
+        bytes[..2].copy_from_slice(&len.to_le_bytes());
+        bytes
+    }
+    let version=env!("CARGO_PKG_VERSION");
+    let major=env!("CARGO_PKG_VERSION_MAJOR").parse::<u16>().unwrap() as u32;
+    let minor=env!("CARGO_PKG_VERSION_MINOR").parse::<u16>().unwrap() as u32;
+    let patch=env!("CARGO_PKG_VERSION_PATCH").parse::<u16>().unwrap() as u32;
+    let high=(major<<16)|minor;
+    let low=patch<<16;
+    let mut fixed=Vec::new();
+    for n in [0xFEEF04BD,0x10000,high,low,high,low,0x3f,0,0x40004,1,0,0,0]{dword(&mut fixed,n)}
+    let filename=format!("LabTwin-{version}.exe");
+    let fields=[("ProductName","LabTwin"),("FileDescription","LabTwin"),
+        ("OriginalFilename",filename.as_str()),("InternalName","LabTwin"),
+        ("FileVersion",version),("ProductVersion",version)]
+        .map(|(name,value)|block(name,true,&utf16(value),&[]));
+    let table=block("040904B0",true,&[],&fields);
+    let strings=block("StringFileInfo",true,&[],&[table]);
+    let language=block("Translation",false,&[0x09,0x04,0xb0,0x04],&[]);
+    let vars=block("VarFileInfo",true,&[],&[language]);
+    block("VS_VERSION_INFO",false,&fixed,&[strings,vars])
+}
 pub fn emit(path:&std::path::Path){
     let mut r=Vec::new();res(&mut r,0,0,&[]);
     let mut g=vec![0,0,1,0,7,0];
@@ -42,6 +80,7 @@ pub fn emit(path:&std::path::Path){
         g.extend_from_slice(&[n as u8,n as u8,0,0,1,0,32,0]);dword(&mut g,b.len() as u32);word(&mut g,id);
     }
     res(&mut r,14,1,&g);
+    res(&mut r,16,1,&version_info());
     res(&mut r,24,1,include_bytes!("launch.manifest"));
     println!("cargo:rerun-if-changed=launch.manifest");
     std::fs::write(path,r).unwrap();

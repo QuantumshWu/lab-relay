@@ -1,4 +1,5 @@
 """Run with python -B tests/runtime_guard.py (PyYAML and python-dotenv). No Docker/network."""
+import ast
 import contextlib
 import importlib.util
 import io
@@ -136,7 +137,8 @@ class GuardTest(unittest.TestCase):
             self.assertFalse(volume["bind"]["create_host_path"])
             self.assertIn(volume["source"], ["./state", "./access", "./published/SOUL.md", "./policy/config.yaml",
                                              "./policy/managed.env", "./policy/guard.py", "./policy/permission_batch.py", "./policy/bind_feishu.py", "./policy/provider.py",
-                                             "./policy/lab_shell.py", "./policy/lab_shell.yaml", "./policy/feishu_link.py", "./policy/attachments.py", "./policy/delivery.py", "./policy/feishu_actions.py", "./policy/live.py", "./policy/research.py", "./policy/learning.py", "./policy/audience.py"])
+                                             "./policy/lab_shell.py", "./policy/lab_shell.yaml", "./policy/feishu_link.py", "./policy/attachments.py", "./policy/audience.py", "./policy/delivery.py",
+                                             "./policy/feishu_actions.py", "./policy/learning.py", "./policy/live.py", "./policy/research.py"])
         work=compose["services"]["work"]
         self.assertEqual(work["image"],service["image"])
         self.assertEqual({v["source"] for v in work["volumes"]},{"workspace","work-link","./policy/worker.py","./resources"})
@@ -145,6 +147,20 @@ class GuardTest(unittest.TestCase):
         for key in ("ports","network_mode","privileged","container_name","env_file","environment"):
             self.assertNotIn(key,work)
         self.assertNotIn("docker.sock",str(work))
+
+    def test_every_module_the_plugin_imports_is_mounted_over_the_image(self):
+        compose = yaml.safe_load((RUNTIME / "compose.yaml").read_text(encoding="utf-8"))
+        mounted = {v["target"]: v["source"] for v in compose["services"]["hermes"]["volumes"]}
+        used = set()
+        for path in POLICY.glob("*.py"):
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+                if isinstance(node, ast.ImportFrom) and node.level == 1:
+                    used |= {node.module} if node.module else {a.name for a in node.names}
+        # "from . import run" names a function of __init__.py, not a module.
+        used = {name for name in used if (POLICY / f"{name}.py").is_file()}
+        self.assertLessEqual({"audience", "delivery", "feishu_actions", "feishu_link", "learning", "live", "research"}, used)
+        for name in sorted(used):
+            self.assertEqual(mounted.get(f"/opt/hermes/plugins/lab_shell/{name}.py"), f"./policy/{name}.py")
 
     def test_command_hook_is_post_admission_and_uses_only_literal_text(self):
         spec = importlib.util.spec_from_file_location("worktool", POLICY / "lab_shell.py")

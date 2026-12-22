@@ -1,6 +1,6 @@
 {
   "name": "lab-relay",
-  "version": "1.6.12",
+  "version": "1.7.1",
   "private": true,
   "type": "module",
   "scripts": {

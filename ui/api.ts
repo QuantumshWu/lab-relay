@@ -2,7 +2,7 @@ export type Instance={id:string;feishuName?:string;name:string;avatar:string;dom
 export type Skill={title:string;body:string;enabled:boolean}
 export type Probe={installed:boolean;engine:boolean;compose:boolean;detail:string}
 export type Result={detail:string;running?:boolean;stopped?:boolean;modelOnline?:boolean;workRunning?:boolean;feishu?:"connected"|"connecting"|"disconnected"|"unknown"}
-export type Release={version:string;available:boolean;detail:string;team?:boolean;installed?:boolean;path?:string}
+export type Release={version:string;available:boolean;detail:string;team?:boolean;file?:string;installed?:boolean;path?:string}
 type Reply={seq:number;value?:unknown;error?:string}
 declare global{
   interface Window {ipc?:{postMessage:(s:string)=>void};deliver:(reply:Reply)=>void;tryClose:()=>void}

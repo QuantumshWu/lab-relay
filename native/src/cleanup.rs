@@ -97,14 +97,29 @@ fn local_robots()->Res<Value>{
     let root=workspace::root()?;
     let mut rows=vec![];
     if !root.try_exists().map_err(|_|IO)?{return Ok(json!(rows))}
+    let broken=workspace::handle("issues",&json!({}))?;
     for item in fs::read_dir(&root).map_err(|_|IO)?{
         let entry=item.map_err(|_|IO)?;
         let Some(id)=entry.file_name().to_str().map(str::to_owned)else{continue};
-        let Ok(dir)=workspace::path_for(&id)else{continue};
-        if let Ok((mut row,_))=identity(&dir,&id){
-            row["bound"]=json!(workspace::audience_portal(&id,"appOwner").is_ok());
-            rows.push(row)
+        let dir=workspace::path_for(&id);
+        let known=dir.clone().and_then(|dir|identity(&dir,&id));
+        let mut issue=broken.as_array().into_iter().flatten().find(|x|x["id"]==id).map(|x|x["message"].clone());
+        // `issues` checks the text only. A changed .env stops a robot as well.
+        if issue.is_none()&&known.is_err()&&dir.as_ref().is_ok_and(|dir|dir.is_dir()){
+            issue=workspace::verify_runtime(&id).err().map(Value::from)
         }
+        // A robot that fails verification stays visible, with the reason.
+        let mut row=match known{
+            Ok((row,_))=>row,
+            Err(_) if issue.is_some()=>json!({"id":id,"name":id,"feishuName":dir.ok().and_then(|dir|workspace::bot_name(&dir))}),
+            Err(_)=>continue
+        };
+        row["bound"]=json!(workspace::audience_portal(&id,"appOwner").is_ok());
+        match issue{
+            Some(message)=>row["issue"]=message,
+            None=>row["runtimeCurrent"]=json!(workspace::verify_runtime(&id).is_ok())
+        }
+        rows.push(row)
     }
     rows.sort_by_key(|r|r["name"].as_str().unwrap_or("").to_owned());
     Ok(Value::Array(rows))
@@ -190,6 +205,38 @@ mod tests{
         for op in ["removeLocalRobot","removeLocalImage"]{
             assert_eq!(handle(op,&json!({})).unwrap_err(),"请先在窗口确认删除。");
         }
+    }
+    #[test]
+    fn robots_that_fail_verification_stay_listed_with_the_reason(){
+        // The robots folder comes from the environment, so this runs in a process of its own.
+        if std::env::var_os("LABTWIN_LIST_TEST").is_none(){
+            let dir=std::env::temp_dir().join(format!("labtwin-list-test-{}",std::process::id()));
+            fs::create_dir(&dir).unwrap();
+            let run=std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact","cleanup::tests::robots_that_fail_verification_stay_listed_with_the_reason"])
+                .env("LABRELAY_HOME",&dir).env("LABTWIN_LIST_TEST","1").output().unwrap();
+            fs::remove_dir_all(dir).unwrap();
+            let report=String::from_utf8_lossy(&run.stdout);
+            assert!(run.status.success()&&report.contains("1 passed"),"{report}");
+            return
+        }
+        let root=workspace::root().unwrap();
+        assert!(root.starts_with(std::env::temp_dir()));
+        for id in ["fine","edited","headless","env"]{
+            workspace::handle("create",&json!({"id":id,"name":"测试","domain":"实验","scope":"测试","notes":"室温"})).unwrap();
+        }
+        let soul=root.join("edited/published/SOUL.md");
+        fs::write(&soul,fs::read_to_string(&soul).unwrap()+"改动").unwrap();
+        fs::write(root.join("headless/published/SOUL.md"),"改动").unwrap();
+        fs::write(root.join("env/.env"),"HTTPS_PROXY=127.0.0.1:1").unwrap();
+        fs::write(root.join("file"),"").unwrap();
+        std::process::Command::new("cmd").args(["/c","mklink","/J"]).arg(root.join("linked")).arg(root.join("fine")).output().unwrap();
+        let rows=local_robots().unwrap();
+        let row=|id:&str|rows.as_array().unwrap().iter().find(|r|r["id"]==id).unwrap_or_else(||panic!("{id}: {rows}"));
+        assert!(row("fine")["runtimeCurrent"]==true&&row("fine")["issue"].is_null());
+        assert!(row("edited")["version"]==1&&row("edited")["issue"].is_string());
+        assert_eq!(rows.as_array().unwrap().len(),5);
+        for id in ["headless","linked","env"]{assert!(row(id)["version"].is_null()&&row(id)["issue"].is_string());}
     }
     #[test]
     fn cleanup_snapshot_requires_matching_profile_and_rejects_unmanaged_files(){

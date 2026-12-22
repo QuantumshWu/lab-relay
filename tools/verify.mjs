@@ -13,11 +13,13 @@ for(const command of ['test','build'])run('pwsh',['-NoProfile','-File','tools/na
 if(JSON.parse(run(file,['--image-info'],{stdio:'pipe',encoding:'utf8'})).teamInvite!==false||
    readFileSync(file).includes('LT.TeamInvite.v1'))throw Error("Refusing to verify a private invitation for publication")
 run('python',['-B','tests/runtime_guard.py'])
+run('python',['-B','tests/test_image.py'])
 run('python',['-B','tests/binding.py'])
 run('python',['-B','tests/feishu_link.py'])
 run('python',['-B','tests/test_delivery.py'])
 run('python',['-B','tests/feishu_office.py'])
 run('python',['-B','tests/test_model_parallel.py'])
+run('python',['-B','tests/test_live.py'])
 run('python',['-B','tests/test_roster.py'])
 run('python',['-B','tests/bridge_e2e.py','--exe',file])
 if(process.argv.includes('--claude-local')){

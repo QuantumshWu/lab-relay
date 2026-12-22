@@ -13,7 +13,7 @@ from unittest import mock
 from PIL import Image
 
 package=ModuleType("policy_under_test");package.__path__=[str(Path(__file__).resolve().parents[1]/"assets/runtime/policy")]
-sys.modules[package.__name__]=package;package.run=package.caller=None
+sys.modules[package.__name__]=package;package.run=package.caller=package.clip=None
 files=importlib.import_module(package.__name__+".attachments")
 
 

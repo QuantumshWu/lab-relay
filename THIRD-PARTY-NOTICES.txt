@@ -68,6 +68,6 @@ Repacked for XeLaTeX, retaining encoded outlines, metrics and name records.
 
 The unified Linux image also includes Debian TeX Live, XeTeX, CJK fonts and
 their dependencies. Package names, Debian pool paths, versions and checksums
-are listed in assets/image/tex-packages.json. See the installed packages'
+are listed in assets/image/debian-packages.json. See the installed packages'
 copyright and licensing files under /usr/share/doc/<package>/copyright.
 The LabTwin style and editable sample reports are included in assets/tex.

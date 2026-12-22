@@ -279,6 +279,63 @@ fn approved_hermes_files_follow_revision_and_rollback() {
 }
 
 #[test]
+fn a_robot_knows_which_texts_the_owner_has_edited(){
+    let t=TestHome::new();
+    let hash=|s:&str|crate::evidence::digest(s.as_bytes());
+    let row=|c:&str,body:&str,hash:String|json!({"source":"AI 蒸馏","title":"成像","domain":"冷原子","section":"MEMORY","kind":"memory","key":c.repeat(64),"hash":hash,"body":body});
+    // As distilled, edited in the window of an older version, and edited in the notebook.
+    let mut mine=row("c","本人的文本",hash("本人的文本"));mine["own"]=json!(true);
+    t.run("create",json!({"id":"demo","name":"demo","materials":[row("a","原文",hash("原文")),row("b","已删去姓名",hash("含同学姓名")),mine]}));
+    let own=||t.run("materials",json!({"id":"demo"})).as_array().unwrap().iter().map(|x|x["own"]==true).collect::<Vec<_>>();
+    assert_eq!(own(),[false,true,true]);
+    t.run("saveMaterials",json!({"id":"demo","version":1,"materials":t.run("materials",json!({"id":"demo"}))}));
+    assert_eq!(own(),[false,true,true]);
+}
+
+#[test]
+fn every_catalogue_number_opens_without_a_restart(){
+    let t=TestHome::new();
+    let dir=t.0.join("demo");
+    let library=dir.join("state/labrelay");
+    let row=|c:&str,section:&str,body:&str|json!({"source":"AI 蒸馏","title":"成像","domain":"冷原子","hash":"b".repeat(64),
+        "section":section,"key":c.repeat(64),"kind":if section=="SKILL"{"skill"}else{"memory"},"body":body,"queries":["怎样标定？"]});
+    // What the robot's lab_reference does with a number from its catalogue.
+    let open=|soul:&str|soul.lines().filter_map(|l|l.strip_prefix("- v")).map(|l|{
+        let number=format!("v{}",l.split(' ').next().unwrap());
+        let index:Value=serde_json::from_str(&read(&library.join("index.json")).unwrap()).unwrap();
+        read(&library.join(index[&number].as_str().unwrap_or_else(||panic!("{number} is not listed")))).unwrap()
+    }).collect::<Vec<_>>();
+    let soul=||read(&dir.join(SOUL)).unwrap();
+    t.run("create",json!({"id":"demo","name":"demo","materials":[row("a","MEMORY","含同学姓名"),row("c","SKILL","先测背景")]}));
+    assert!(!library.exists());
+    let mut last=soul();
+    for (op,args,text) in [
+        ("saveMaterials",json!({"materials":[row("a","MEMORY","已删去姓名"),row("d","CASES","一次实测")]}),"一次实测"),
+        ("publish",json!({"name":"新名字"}),"一次实测"),
+        ("rollback",json!({}),"一次实测"),
+        ("rollback",json!({}),"先测背景"),
+        ("skill",json!({"title":"方法","body":"先核对","enabled":true}),"先测背景")]{
+        // The robot is started for the first time after the first change.
+        if op=="publish"{stage_at(&dir,"demo").unwrap()}
+        let version=t.run("list",json!({}))[0]["version"].clone();
+        let mut args=args;args["id"]=json!("demo");args["version"]=version;
+        t.run(op,args);
+        assert_ne!(soul(),last,"{op}");
+        assert!(open(&soul()).iter().any(|body|body.contains(text)),"{op}");
+        assert!(!open(&last).is_empty(),"{op}");
+        last=soul();
+    }
+    // Only what is published now survives the next start.
+    t.run("saveMaterials",json!({"id":"demo","version":6,"materials":[row("a","MEMORY","已删去姓名")]}));
+    stage_at(&dir,"demo").unwrap();
+    assert_eq!(open(&soul()),["已删去姓名"]);
+    let index:Value=serde_json::from_str(&read(&library.join("index.json")).unwrap()).unwrap();
+    assert_eq!(index.as_object().unwrap().len(),1);
+    let files=["memories","skills"].iter().flat_map(|d|fs::read_dir(library.join(d)).unwrap()).filter(|d|fs::read_dir(d.as_ref().unwrap().path()).unwrap().count()>0).count();
+    assert_eq!(files,1);
+}
+
+#[test]
 fn checked_topics_join_selected_chapters_and_forget_revoked_text(){
     let t=TestHome::new();
     let dir=t.0.join("demo");
@@ -289,10 +346,14 @@ fn checked_topics_join_selected_chapters_and_forget_revoked_text(){
     t.run("create",json!({"id":"demo","name":"demo","domain":"lab","scope":"demo","materials":[method,case]}));
     stage_at(&dir,"demo").unwrap();
     let manifest=dir.join("state/labrelay/index.json");
-    let v:Value=serde_json::from_str(&read(&manifest).unwrap()).unwrap();
-    let joined=dir.join("state/labrelay").join(v["v1-3"].as_str().unwrap());
-    let body=read(&joined).unwrap();
+    let mut v:Value=serde_json::from_str(&read(&manifest).unwrap()).unwrap();
+    let written=dir.join("state/labrelay").join(v["v1-3"].as_str().unwrap());
+    let body=read(&written).unwrap();
     assert!(body.contains("PUBLIC_APPROACH")&&body.contains("ONLY_APPROVED_EXAMPLE"));
+    // Left by an older version, which had the number of the version in the name of this file.
+    v["v1-3"]=json!(format!("memories/{}/MEMORY.md",crate::evidence::digest(format!("joined:1:{body}").as_bytes())));
+    let joined=dir.join("state/labrelay").join(v["v1-3"].as_str().unwrap());
+    fs::create_dir_all(joined.parent().unwrap()).unwrap();fs::rename(&written,&joined).unwrap();fs::write(&manifest,v.to_string()).unwrap();
     let soul=read(&dir.join(SOUL)).unwrap();
     assert!(soul.contains("v1-3")&&soul.contains("How can I calibrate?"));
     assert!(!soul.contains("ONLY_APPROVED_EXAMPLE"));

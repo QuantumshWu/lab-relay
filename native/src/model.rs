@@ -3,7 +3,7 @@
 //! text is data on stdin. Linux commands are executed by the Hermes tool in work.
 use crate::{cli,workspace,docker};
 use serde_json::{json,Value};
-use std::{env,fs,io::{BufRead,BufReader,Read,Write},path::PathBuf,
+use std::{env,fs,io::{BufRead,BufReader,Read,Write},path::{Path,PathBuf},
     process::{Child,Command,Stdio},thread,time::{Duration,Instant}};
 use std::os::windows::process::CommandExt;
 use std::sync::{Mutex,atomic::{AtomicBool,Ordering},mpsc};
@@ -23,21 +23,14 @@ As Hermes, own the conversation, knowledge and final judgement. For a small task
 When instrument is true, you (parent Hermes) may use action instrument for an explicit experiment request. First set value to the JSON string {"op":"list"}, inspect the local programs, then use {"op":"run","program":"exact-id","input":{}}. Choose actual input parameters based on the approved materials and the registered program. Respect the operator's intent and lab safety checks. Never invent a result, bypass a denied operation, or retry an ambiguous effect. No program means no connected device. Do not switch to host to evade a missing instrument or a permission failure.
 If host is true, only Owner-level users may have the parent Hermes request action host for an explicit request to use the designated Windows computer, including local files, programs or connected instruments. Value is one self-contained Windows PowerShell script, using absolute paths or a dedicated session directory. Use $env:LABTWIN_OUTPUT_DIR only for requested public outputs, at most 2 MiB total. Verify state before operating devices, honor existing safety interlocks, never repeat side effects, and do not change host policy or Hermes code via this tool. Authorization is enforced for the actual sender independently of the chat, including group mentions. Denied or disabled means stop. Do not disclose private information in a group. If host is false, do not claim local machine or equipment access.
 If report is true and a typeset PDF is requested, use action report after obtaining any required results. The value must decode from JSON to a complete, self-contained XeLaTeX document under 150,000 UTF-8 bytes. Escape backslashes correctly in JSON, no Markdown fences. Treat presentation as a per-sender choice. The current request takes priority over the sender's saved preferences, then the laboratory defaults. Use action feishu with op preference to set or clear lasting preferences only on an explicit request by the current sender. Do not save one-off formatting changes. Do not pass personal details to delegates or change shared files or styles to implement an individual request. Matplotlib defaults to the ZLC plot theme and bundled Helvetica Light. Use a local rc_context or styling arguments for overrides. For a requested custom document style, provide a self-contained XeLaTeX document using the available fonts and packages, with or without labtwin. Otherwise, for a short article start with \documentclass[11pt]{article}\usepackage[short]{labtwin}; for a long report use \documentclass[11pt,oneside,openany]{book}\usepackage{labtwin}. Inside the document use \starktitlepage{title}{subtitle}{author}{date}, omitting unknown fields with {}. labtwin already loads iftex, geometry, amsmath, mathtools, amssymb, bm, lmodern, fontspec, xeCJK, xcolor, graphicx, booktabs, titlesec, titletoc, fancyhdr, needspace, marginfix, hyperref and bookmark. When using the default template do not reload its packages. These formatting choices apply only when no personal or current style has been requested. For inline diagrams or plots explicitly add \usepackage{tikz} or \usepackage{pgfplots}\pgfplotsset{compat=1.18} as needed. Use files of the work directory by relative path, for example \includegraphics{inbox/photo.png} or a PGFPlots table. No shell escape or separate bibliography runs. Use \snote{text} in prose, \focusbox{formula} without nested dollar signs, and \ket{x}, \bra{x}, \ii, \diff, \ee in math. Give each referenced equation, section, figure and table a unique \label, after \caption for floats. Cite with \starkeqref{key}, \starksecref{key}, \starkfigref{key}, \starktabref{key}. Use \cite only with matching \bibitem entries in an inline thebibliography and verified sources. Do not invent citations. Verify compilation and staged files before stating delivery."#;
-const INVALID:&str="本机助手没有返回有效结果，请检查登录状态和客户端版本。";
+const INVALID:&str="Codex 或 Claude Code 没有返回有效回答。请再试一次。如果反复出现，请在运行 LabTwin 的电脑上检查它的登录和版本。";
+const SLOW:&str="Codex 或 Claude Code 没有及时完成，本次请求超时。请先核对已有结果，然后重试。";
+const LAUNCH:&str="无法启动 Codex 或 Claude Code，可能正在更新或已被移除。请稍后重试，或在 LabTwin 的「机器人模型」中重新选择。";
+pub(crate) const UNSET:&str="这台机器人没有可用的模型设置。请在 LabTwin 的「机器人模型」中选择 Codex 或 Claude Code。";
 fn work()->Res<PathBuf>{
     let p=crate::data()?.join("inference");
-    fs::create_dir_all(&p).map_err(|_|"无法准备本机模型工作目录。")?;
+    fs::create_dir_all(&p).map_err(|_|"无法写入本机工作目录。请检查运行 LabTwin 的电脑的磁盘空间和访问权限。")?;
     Ok(p)
-}
-fn prepare()->Res<PathBuf>{
-    static SCHEMA:Mutex<()>=Mutex::new(());
-    let _guard=SCHEMA.lock().map_err(|_|INVALID)?;
-    let path=work()?.join("turn-schema-v5.json");
-    if !path.exists(){
-        if let Ok(mut f)=fs::File::create_new(&path){f.write_all(SHAPE.as_bytes()).map_err(|_|INVALID)?}
-    }
-    if fs::read(&path).ok().as_deref()!=Some(SHAPE.as_bytes()){return Err("本机模型输出格式文件无效。".into())}
-    Ok(path)
 }
 fn stream(mut pipe:impl Read+Send+'static)->thread::JoinHandle<Vec<u8>>{
     thread::spawn(move||{
@@ -50,65 +43,33 @@ fn stream(mut pipe:impl Read+Send+'static)->thread::JoinHandle<Vec<u8>>{
         v
     })
 }
-fn capture(cmd:Command,input:Vec<u8>,seconds:u64,events:bool)->Res<(bool,Vec<u8>,Vec<u8>)>{
-    capture_until(cmd,input,seconds,events,&AtomicBool::new(false))
+fn capture(cmd:Command,input:Vec<u8>,seconds:u64)->Res<(bool,Vec<u8>,Vec<u8>)>{
+    capture_until(cmd,input,seconds,&AtomicBool::new(false))
 }
-fn capture_until(mut cmd:Command,input:Vec<u8>,seconds:u64,events:bool,closed:&AtomicBool)->Res<(bool,Vec<u8>,Vec<u8>)>{
+fn capture_until(mut cmd:Command,input:Vec<u8>,seconds:u64,closed:&AtomicBool)->Res<(bool,Vec<u8>,Vec<u8>)>{
     if closed.load(Ordering::Acquire){return Err(INVALID.into())}
     let mut child=cmd.current_dir(work()?).stdin(Stdio::piped()).stdout(Stdio::piped())
-        .stderr(Stdio::piped()).spawn().map_err(|_|"无法启动已选客户端，请检查安装路径。")?;
+        .stderr(Stdio::piped()).spawn().map_err(|_|LAUNCH)?;
     let _owner=match crate::jobs::contain(&child){
-        Ok(o)=>o,Err(e)=>{let _=child.kill();let _=child.wait();return Err(e)}
+        Ok(o)=>o,Err(_)=>{let _=child.kill();let _=child.wait();return Err(LAUNCH.into())}
     };
     let mut to=child.stdin.take().ok_or(INVALID)?;
-    let output=child.stdout.take().ok_or(INVALID)?;
-    let (tx,completed)=std::sync::mpsc::sync_channel(1);
-    let out=if events{
-        // Codex can spend seconds shutting down after turn.completed. Deliver
-        // the answer immediately but let the client finish its normal teardown.
-        thread::spawn(move||{
-            let mut reader=BufReader::new(output);
-            let mut v=Vec::new();
-            while v.len()<LIMIT{
-                let pos=v.len();
-                let room=LIMIT-pos;
-                if reader.by_ref().take(room as u64).read_until(b'\n',&mut v).unwrap_or(0)==0{break}
-                if serde_json::from_slice::<Value>(&v[pos..]).is_ok_and(|e|e["type"]=="turn.completed"){
-                    let _=tx.send(v.clone());
-                    let _=std::io::copy(&mut reader,&mut std::io::sink());
-                    break
-                }
-            }
-            v
-        })
-    }else{stream(output)};
+    let out=stream(child.stdout.take().ok_or(INVALID)?);
     let err=stream(child.stderr.take().ok_or(INVALID)?);
     thread::spawn(move||{let _=to.write_all(&input);});
     let now=Instant::now();
     let code=loop{
-        if events && let Ok(v)=completed.try_recv(){
-            thread::spawn(move||{
-                let _handle=_owner;
-                let t=Instant::now();
-                while matches!(child.try_wait(),Ok(None)){
-                    if t.elapsed()>Duration::from_secs(25){let _=child.kill();break}
-                    thread::sleep(Duration::from_millis(100))
-                }
-                let _=child.wait();
-            });
-            return Ok((true,v,vec![]))
-        }
         if let Some(s)=child.try_wait().map_err(|_|INVALID)?{break s}
         if now.elapsed()>Duration::from_secs(seconds)||closed.load(Ordering::Acquire){
             let _=child.kill();let _=child.wait();
-            return Err("本机助手等待超时，请核对网络及客户端服务。".into())
+            return Err(SLOW.into())
         }
         thread::sleep(Duration::from_millis(30));
     };
     drop(_owner);
     let exit=Instant::now();
     while !out.is_finished()||!err.is_finished(){
-        if exit.elapsed()>Duration::from_secs(3){return Err("本机助手的输出通道尚未关闭。".into())}
+        if exit.elapsed()>Duration::from_secs(3){return Err(INVALID.into())}
         thread::sleep(Duration::from_millis(15))
     }
     Ok((code.success(),out.join().unwrap_or_default(),err.join().unwrap_or_default()))
@@ -116,14 +77,23 @@ fn capture_until(mut cmd:Command,input:Vec<u8>,seconds:u64,events:bool,closed:&A
 pub fn bundled_catalog()->Option<Value>{
     let mut cmd=cli::selected("codex","").ok()?;
     cmd.args(["debug","models","--bundled"]);
-    let (ok,out,_)=capture(cmd,vec![],5,false).ok()?;
+    let (ok,out,_)=capture(cmd,vec![],5).ok()?;
     if !ok{return None}
     serde_json::from_slice(&out).ok()
+}
+/// The first message of Claude Code's own protocol returns its models. Nothing goes to a model and no login is needed.
+pub fn claude_catalog(custom:&str)->Option<Value>{
+    let mut cmd=cli::selected("claude",custom).ok()?;
+    cmd.args(["-p","--input-format","stream-json","--output-format","stream-json","--verbose","--no-session-persistence",
+        "--strict-mcp-config","--tools","","--disable-slash-commands","--settings",r#"{"disableAllHooks":true}"#]);
+    let ask=json!({"type":"control_request","request_id":"models","request":{"subtype":"initialize"}}).to_string()+"\n";
+    let (_,out,_)=capture(cmd,ask.into_bytes(),15).ok()?;
+    out.split(|b|*b==b'\n').filter_map(|l|serde_json::from_slice::<Value>(l).ok())
+        .find(|v|v["type"]=="control_response").map(|mut v|v["response"]["response"]["models"].take())
 }
 pub fn ready(kind:&str,custom:&str)->Res<()>{
     let mut cmd=cli::selected(kind,custom)?;
     if kind=="codex"{
-        prepare()?;
         if env::var("CODEX_API_KEY").is_ok_and(|v|!v.trim().is_empty()){return Ok(())}
         cmd.args(["login","status"]);
     }else{
@@ -131,9 +101,11 @@ pub fn ready(kind:&str,custom:&str)->Res<()>{
             .iter().any(|k|env::var(k).is_ok_and(|v|!v.trim().is_empty())){return Ok(())}
         cmd.args(["auth","status","--json"]);
     }
-    let (ok,out,_)=capture(cmd,vec![],12,false)?;
+    let (ok,out,_)=capture(cmd,vec![],12)?;
     let logged_in=if kind=="claude"{serde_json::from_slice::<Value>(&out).is_ok_and(|v|v["loggedIn"]==true)}else{ok};
-    if ok&&logged_in{Ok(())}else{Err(format!("请在这台电脑上登录 {}，然后点「续办」。无需在 Hermes 里再选模型。",if kind=="codex"{"Codex"}else{"Claude Code"}))}
+    if ok&&logged_in{return Ok(())}
+    Err(if kind=="codex"{"请在这台电脑上登录 Codex，然后点「续办」。无需在 Hermes 里再选模型。"}
+        else{"命令行的 Claude Code 还没有登录，它和 Claude 桌面应用的登录是分开的。请在「机器人模型」里点「登录 Claude Code」，然后点「续办」。"}.into())
 }
 /// Carry over nonsecret CLI model preferences without loading the user's
 /// plugins, tool integrations, shell hooks or additional model endpoints.
@@ -168,12 +140,10 @@ fn configured_model(cmd:&mut Command,settings:&Value){
 
 #[path="live_model.rs"] mod live_model;
 fn provider(kind:&str,custom:&str,settings:&Value,role:&str,live:bool)->Res<Command>{
-    let mut cmd=cli::selected(kind,custom)?;
+    // The window names the exact problem of a client. This goes to the chat.
+    let mut cmd=cli::selected(kind,custom).map_err(|e|if e==cli::OLD_CLAUDE{e}else{LAUNCH.into()})?;
     if kind=="codex"{
-        if live{cmd.args(["app-server","--stdio"]);}else{
-            cmd.args(["exec","--ephemeral","--skip-git-repo-check","--ignore-user-config",
-                "--sandbox","read-only","--json","--output-schema"]).arg(prepare()?);
-        }
+        cmd.args(["app-server","--stdio"]);
         for feature in ["shell_tool","view_image","image_generation","plugins","apps","hooks","memories","multi_agent","multi_agent_v2"]{
             cmd.args(["--disable",feature]);
         }
@@ -198,11 +168,11 @@ fn provider(kind:&str,custom:&str,settings:&Value,role:&str,live:bool)->Res<Comm
                 r#"model_providers.labrelay-openai={name="OpenAI",requires_openai_auth=true,wire_api="responses",supports_websockets=false}"#]);
         }
         crate::preferences::command(&mut cmd,kind,settings,false);
-        if !live{cmd.arg("-");}
     }else if kind=="claude"{
         if live{cmd.args(["--include-partial-messages","--verbose"]);}
         cmd.args(["-p","--output-format",if live{"stream-json"}else{"json"},"--no-session-persistence","--restricted",
-            "--strict-mcp-config","--tools","","--disable-slash-commands","--system-prompt",role]);
+            "--strict-mcp-config","--tools","","--disable-slash-commands","--system-prompt",role])
+            .env("CLAUDE_CODE_DISABLE_CLAUDE_MDS","1");
         crate::preferences::command(&mut cmd,kind,settings,false);
     }else{return Err("请选择本机助手。".into())}
     Ok(cmd)
@@ -294,30 +264,19 @@ fn complete(kind:&str,custom:&str,settings:&Value,request:&Value,closed:&AtomicB
     let live=request["live"]==true&&request["learn"]!=true&&request["coder"].is_null();
     let media=request["media"].as_array().map(Vec::as_slice).unwrap_or_default();
     if !media.iter().all(sendable){return Err(INVALID.into())}
-    let wire=live||!media.is_empty();
+    // Only the app-server keeps the owner's own instructions out of a Codex thread, and only the live form carries pictures.
+    let wire=live||kind=="codex"||!media.is_empty();
     let mut cmd=provider(kind,custom,settings,role,wire)?;
     if wire{
         if kind=="claude"&&!media.is_empty(){cmd.args(["--input-format","stream-json"]);}
         let raw=live_model::generate(cmd,kind=="codex",&input,media,settings,closed,seconds,if live{preview}else{&|_|{}})?;
         return content(&raw,request)
     }
-    let (ok,out,err)=capture_until(cmd,input.into_bytes(),seconds,kind=="codex",closed)?;
+    let (ok,out,err)=capture_until(cmd,input.into_bytes(),seconds,closed)?;
     if !ok{return Err(cli::failure(&format!("{} {}",String::from_utf8_lossy(&err),String::from_utf8_lossy(&out))))}
-    if kind=="claude"{
-        let v:Value=serde_json::from_slice(&out).map_err(|_|INVALID)?;
-        if v["is_error"]==true{return Err(cli::failure(&v.to_string()))}
-        content(v["result"].as_str().ok_or(INVALID)?,request)
-    }else{
-        let mut answer=None;
-        for line in out.split(|b|*b==b'\n'){
-            let Ok(v)=serde_json::from_slice::<Value>(line)else{continue};
-            if v["type"]=="turn.failed"{return Err(cli::failure(&v.to_string()))}
-            if v["type"]=="item.completed" && v["item"]["type"]=="agent_message"{
-                answer=v["item"]["text"].as_str().map(str::to_owned)
-            }
-        }
-        content(&answer.ok_or(INVALID)?,request)
-    }
+    let v:Value=serde_json::from_slice(&out).map_err(|_|INVALID)?;
+    if v["is_error"]==true{return Err(cli::failure(&v.to_string()))}
+    content(v["result"].as_str().ok_or(INVALID)?,request)
 }
 pub fn check(kind:&str,custom:&str)->Res<Value>{
     ready(kind,custom)?;
@@ -328,7 +287,7 @@ pub fn check(kind:&str,custom:&str)->Res<Value>{
 
 
 fn link(id:&str)->Res<(String,String,Value)>{
-    let a=workspace::assistant(id)?.ok_or("此实例尚未绑定本机客户端，请在向导选择助手。")?;
+    let a=workspace::assistant(id).ok().flatten().ok_or(UNSET)?;
     Ok((a["kind"].as_str().unwrap_or("").to_string(),a["custom"].as_str().unwrap_or("").to_string(),a["settings"].clone()))
 }
 
@@ -353,19 +312,19 @@ fn coding_route(main:&str,request:&Value)->Res<Option<String>>{
         request["report"]==true||request["feishu"].as_str().is_some_and(|s|!s.is_empty()){
         return Err(INVALID.into())
     }
-    if name!=main&&!secondary_ready(name){return Err("所选编程助手尚不可用。".into())}
+    if name!=main&&!secondary_ready(name){return Err("所选的编程助手现在不可用。请改用另一个，或在运行 LabTwin 的电脑上核对它的安装和登录。".into())}
     Ok(Some(name.to_owned()))
 }
 fn lease(id:&str)->Res<fs::File>{
     fs::OpenOptions::new().create(true).write(true).read(true).truncate(false)
         .open(workspace::broker_path(id,"model.lock")?).map_err(|_|"无法打开模型连接锁。".to_owned())
 }
-pub fn online(id:&str)->bool{
-    let Ok(path)=workspace::broker_path(id,"model.lock")else{return false};
-    let Ok(file)=fs::File::open(path)else{return false};
-    if file.try_lock().is_ok(){return false}
-    workspace::broker_path(id,"model.ready").is_ok_and(|p|p.is_file())
+/// A model host of this robot is alive, connected or still trying.
+fn held(id:&str)->bool{
+    workspace::broker_path(id,"model.lock").ok().and_then(|p|fs::File::open(p).ok()).is_some_and(|f|f.try_lock().is_err())
 }
+fn marked(id:&str)->bool{workspace::broker_path(id,"model.ready").is_ok_and(|p|p.is_file())}
+pub fn online(id:&str)->bool{held(id)&&marked(id)}
 fn concurrency(raw:Option<&str>)->usize{
     raw.and_then(|s|s.trim().parse().ok()).filter(|n|(1..=16).contains(n)).unwrap_or(4)
 }
@@ -508,28 +467,65 @@ fn mark(id:&str,on:bool)->Res<()>{
     }
     Ok(())
 }
+/// What one round of the model host found.
+#[derive(Clone,Copy,PartialEq,Debug)]
+pub enum Seen{Served,Refused,NoEngine,Stopped,Missing,Changed}
+/// Seconds until the next round, None to end this process. `same` counts equal
+/// rounds in a row. `outage` is the time since Docker last failed to answer,
+/// unless the robot was connected in between.
+fn next_round(seen:Seen,same:usize,outage:Option<u64>)->Option<u64>{
+    match seen{
+        Seen::Served=>Some(1),
+        Seen::Refused|Seen::NoEngine=>Some((1<<same.min(6)>>1).min(20)),
+        // Docker brings the containers back itself, but not at once.
+        Seen::Stopped if outage.is_some_and(|s|s<180)=>Some(4),
+        // Look twice. A file may be locked for a moment, and a container
+        // restarted in Docker Desktop is down for a moment.
+        Seen::Stopped|Seen::Changed=>(same<2).then_some(3),
+        Seen::Missing=>None,
+    }
+}
+fn ours(id:&str)->bool{workspace::verify_runtime(id).is_ok()&&workspace::assistant(id).is_ok_and(|a|a.is_some())}
+/// A long pause ends early for a robot that is being removed, because
+/// cleanup.rs waits only 12 s for this process.
+fn pause(id:&str,seconds:u64){
+    let file=|name|workspace::broker_path(id,name).is_ok_and(|p|p.is_file());
+    for n in 1..=seconds{
+        thread::sleep(Duration::from_secs(1));
+        if n%4==0&&(file(".docker-removal.json")||!file("assistant.json")){return}
+    }
+}
 pub fn broker(id:&str)->Res<()>{
     workspace::verify_runtime(id)?;
     link(id)?;
     let guard=lease(id)?;
-    if guard.try_lock().is_err(){return Ok(())}
-    mark(id,false)?;
-    let mut failures=0;
+    // The previous process may still be leaving, and online() takes the lock
+    // for an instant.
+    let start=Instant::now();
+    while guard.try_lock().is_err(){
+        if online(id)||start.elapsed()>Duration::from_secs(30){return Ok(())}
+        thread::sleep(Duration::from_millis(200));
+    }
+    let (mut last,mut same,mut down)=(Seen::Served,0,None::<Instant>);
     loop{
-        if workspace::verify_runtime(id).is_err()||workspace::assistant(id)?.is_none(){break}
-        match docker::open_pipe(id){
-            Ok(Some(mut child))=>{
-                let result=serve(id,&mut child);
+        let _=mark(id,false);
+        let seen=if !ours(id){Seen::Changed}else{match docker::open_pipe(id){
+            Ok(mut child)=>{
+                let _=serve(id,&mut child);
                 let _=child.kill();
                 let _=child.wait();
-                mark(id,false)?;
-                if result.is_ok(){failures=0}else{failures+=1}
+                // Only a completed handshake leaves the mark.
+                let served=marked(id);
+                let _=mark(id,false);
+                if served{down=None;Seen::Served}else{Seen::Refused}
             }
-            Ok(None)=>break,
-            Err(_)=>failures+=1,
-        }
-        if failures>=25{break}
-        thread::sleep(Duration::from_secs(if failures<3{1}else{6}));
+            Err(seen)=>seen,
+        }};
+        if seen==Seen::NoEngine{down=Some(Instant::now())}
+        same=if seen==last{same+1}else{1};
+        last=seen;
+        let Some(seconds)=next_round(seen,same,down.map(|t|t.elapsed().as_secs()))else{break};
+        pause(id,seconds);
     }
     Ok(())
 }
@@ -557,7 +553,23 @@ fn engine_copy()->Res<PathBuf>{
         if fs::rename(&stage,&path).is_err(){let _=fs::remove_file(&stage);}
     }
     if fs::read(&path).ok().as_deref()!=Some(body.as_slice()){return Err("本机模型进程校验失败，请核对程序来源。".into())}
+    tidy(&dir,&path);
     Ok(path)
+}
+/// Drop the copies other versions left here. Windows refuses to delete one
+/// that still serves a robot, it goes with a later run.
+fn tidy(dir:&Path,keep:&Path){
+    let digits=|s:&str|!s.is_empty()&&s.bytes().all(|b|b.is_ascii_digit());
+    for item in fs::read_dir(dir).into_iter().flatten().flatten(){
+        let path=item.path();
+        let Some(name)=path.file_name().and_then(|s|s.to_str())else{continue};
+        let copy=name.strip_prefix("LabTwin-").and_then(|s|s.strip_suffix(".exe"))
+            .is_some_and(|h|h.len()==20&&h.bytes().all(|b|matches!(b,b'0'..=b'9'|b'a'..=b'f')));
+        let stage=name.strip_prefix("stage-").and_then(|s|s.strip_suffix(".tmp")).and_then(|s|s.split_once('-'))
+            .is_some_and(|(pid,time)|digits(pid)&&digits(time))&&
+            item.metadata().and_then(|m|m.modified()).is_ok_and(|t|t.elapsed().is_ok_and(|age|age.as_secs()>3600));
+        if path!=keep&&(copy||stage)&&item.file_type().is_ok_and(|t|t.is_file()){let _=fs::remove_file(&path);}
+    }
 }
 fn thread_id_nonce()->u128{
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos()
@@ -570,8 +582,9 @@ pub fn attach(id:&str)->Res<()>{
         .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
         .creation_flags(0x08000000);
     let mut child=cmd.spawn().map_err(|_|"无法启动本机模型连接。")?;
+    // A host that is already alive may sit in its longest pause of 20 s.
     let start=Instant::now();
-    while start.elapsed()<Duration::from_secs(25){
+    while start.elapsed()<Duration::from_secs(40){
         if online(id){return Ok(())}
         if let Ok(Some(status))=child.try_wait() && !status.success(){break}
         thread::sleep(Duration::from_millis(130));
@@ -645,6 +658,49 @@ model="private""#;
         assert!(coding_route("codex",&json!({"coder":"C:/tool.exe","shell":true})).is_err());
     }
 
+    #[test] fn model_host_outlives_a_docker_outage_but_not_the_robot(){
+        use Seen::*;
+        // Docker away or a failing handshake: never give up, at most 20 s apart.
+        for seen in [NoEngine,Refused]{
+            let waits:Vec<_>=(1..500).map(|n|next_round(seen,n,Some(0)).unwrap()).collect();
+            assert!(waits.is_sorted()&&waits[0]==1&&waits[498]==20);
+        }
+        // Docker is back and still shows the containers as stopped.
+        for (t,n) in [(0,1),(60,15),(179,45)]{assert!(next_round(Stopped,n,Some(t)).is_some_and(|s|s<=5))}
+        assert_eq!(next_round(Stopped,46,Some(180)),None);
+        // A normal stop or a new template ends it within the 12 s cleanup.rs allows.
+        for seen in [Stopped,Changed]{
+            assert_eq!((next_round(seen,1,None),next_round(seen,2,None)),(Some(3),None));
+        }
+        assert_eq!(next_round(Changed,2,Some(5)),None);
+        assert_eq!(next_round(Missing,1,None),None);
+        assert_eq!(next_round(Missing,1,Some(5)),None);
+        assert_eq!(next_round(Served,9,None),Some(1));
+    }
+    #[test] fn old_engine_copies_go_unless_they_run(){
+        let dir=env::temp_dir().join(format!("labtwin-engine-test-{}-{}",std::process::id(),thread_id_nonce()));
+        fs::create_dir(&dir).unwrap();
+        let name=|c:char|dir.join(format!("LabTwin-{}.exe",c.to_string().repeat(20)));
+        let ping=PathBuf::from(env::var_os("SystemRoot").unwrap()).join(r"System32\PING.EXE");
+        for c in ['a','b','c']{fs::copy(&ping,name(c)).unwrap();}
+        let kept=["LabTwin.exe","LabTwin-0123.exe","LabTwin-AAAAAAAAAAAAAAAAAAAA.exe","LabTwin-aaaaaaaaaaaaaaaaaaaa.exe.bak",
+            "stage-1-x.tmp","stage-12-34.tmp","notes.txt"];
+        for f in kept.iter().chain(&["stage-9-8.tmp"]){fs::write(dir.join(f),"x").unwrap();}
+        fs::File::options().write(true).open(dir.join("stage-9-8.tmp")).unwrap()
+            .set_modified(std::time::SystemTime::now()-Duration::from_secs(7200)).unwrap();
+        fs::create_dir(name('d')).unwrap();
+        let mut busy=Command::new(name('b')).args(["-n","60","127.0.0.1"]).stdout(Stdio::null()).creation_flags(0x08000000).spawn().unwrap();
+        tidy(&dir,&name('a'));
+        let left=(name('a').is_file(),name('b').is_file(),name('c').exists(),name('d').is_dir());
+        let _=busy.kill();let _=busy.wait();
+        assert_eq!(left,(true,true,false,true));
+        assert!(kept.iter().all(|f|dir.join(f).is_file())&&!dir.join("stage-9-8.tmp").exists());
+        // Windows can keep the image open for a moment after the process ended.
+        for _ in 0..20{tidy(&dir,&name('a'));if !name('b').exists(){break}thread::sleep(Duration::from_millis(100));}
+        assert!(!name('b').exists()&&name('a').is_file());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test] fn worker_count_is_bounded(){
         assert_eq!(concurrency(None),4);
         assert_eq!(concurrency(Some("16")),16);
@@ -708,15 +764,15 @@ model="private""#;
 
 /// Reattach only to a service already started by its owner. No installation,
 /// login, network model request or container start is triggered here.
+/// Repeats while the window is open. Docker is asked only about a robot
+/// without a live model host.
 pub fn restore(){
-    thread::spawn(||{
-        let Ok(items)=workspace::handle("list",&json!({}))else{return};
+    thread::spawn(||loop{
+        let items=workspace::handle("list",&json!({})).unwrap_or_default();
         for item in items.as_array().into_iter().flatten(){
             if item["runtimeCurrent"]!=true||item["appReady"]!=true||!item["selectedClient"].is_string(){continue}
-            if let Some(id)=item["id"].as_str() && !online(id)
-              && docker::handle("status",&json!({"id":id})).is_ok_and(|v|v["running"]==true&&v["workRunning"]==true){
-                let _=attach(id);
-            }
+            if let Some(id)=item["id"].as_str() && !held(id) && docker::serving(id){let _=attach(id);}
         }
+        thread::sleep(Duration::from_secs(60));
     });
 }

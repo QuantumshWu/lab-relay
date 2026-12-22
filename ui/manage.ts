@@ -1,16 +1,53 @@
-import {api,type Release} from "./api.js"
+import {api,type Probe,type Release,type Result} from "./api.js"
 import {checkUpdate} from "./updates.js"
-import {action,ask,note,row,space,words,wrap} from "./view.js"
-import {Dialog,Segmented,ruledList} from "./zlc/fluent/index.js"
+import {action,ask,note,row,space,status,words,wrap} from "./view.js"
+import {Dialog,Segmented,ruledList,type StatusWord} from "./zlc/fluent/index.js"
 import {manageAudience} from "./audience.js"
+import {restore} from "./operations.js"
 
-type Robot={id:string;name:string;feishuName?:string;version:number;hasBackups:boolean;bound?:boolean}
+type Robot={id:string;name:string;feishuName?:string;version?:number;hasBackups?:boolean;bound?:boolean;runtimeCurrent?:boolean;issue?:string}
 type Preview=Robot&{ticket:string;containers:number;running:boolean;volumes:number;networks:number;offline:boolean}
 type LocalImage={tag:string;id:string;bytes:number;usedBy:string[]}
+type Op="start"|"stop"|"setup"
+type State={text:string;word:StatusWord;op?:Op;hint?:string;fault?:string;stopped?:boolean;busy?:boolean;offline?:boolean}
+const ops:Record<Op,[string,string]>={start:["启动","正在启动…"],stop:["停止","正在停止…"],setup:["重新连接","正在连接…"]}
 
 function bytes(value:number){
   return value>0?(value>=1e9?(value/1e9).toFixed(2)+" GB":Math.ceil(value/1e6)+" MB"):""
 }
+
+// What a robot is doing, in words, with the one command that fits.
+// `fault` is the short form for the main window.
+export async function robotState({id,runtimeCurrent,issue}:{id:string;runtimeCurrent?:boolean;issue?:string}):Promise<State>{
+  let s:Result&{busy?:boolean}
+  try{s=await api("status",{id})}
+  catch(e){
+    const host=await api<Probe&{permissionDenied?:boolean}>("probe").catch(()=>undefined)
+    if(host?.engine!==false)return {text:e instanceof Error?e.message:String(e),word:"warning",fault:"状态未知"}
+    const text=!host.installed?"未安装 Docker":host.permissionDenied?"无法访问 Docker":"Docker 未启动"
+    return {text,word:"warning",hint:host.detail,fault:text,offline:true}
+  }
+  const {running,stopped,busy}=s
+  if(stopped===undefined)return {text:"状态未知",word:"idle"}
+  let state:State
+  if(stopped)state={text:"已停止",word:"idle",op:"start",fault:"已停止",stopped}
+  else if(!running)state={text:s.detail.split("。")[0]!,word:"warning",op:"stop",hint:issue?"":"可以先停止，再重新启动。",fault:"未正常运行"}
+  else{
+    const link=s.feishu==="connected"?"":s.feishu==="disconnected"?"飞书已断开":s.feishu==="connecting"?"飞书连接中":"飞书待确认"
+    const faults=[...(s.modelOnline?[]:["模型未连接"]),...(s.feishu==="disconnected"?[link]:[]),...(s.workRunning?[]:["工作容器未启动"])]
+    const parts=link&&!faults.includes(link)?[...faults,link]:faults
+    state={text:["运行中",...(parts.length?parts:["飞书已连接","模型已连接"])].join(" · "),
+      word:faults.length?"warning":link?"task":"running",fault:faults[0],busy,
+      op:!s.modelOnline?"setup":!s.workRunning?"start":"stop",
+      hint:!link?"":s.feishu==="disconnected"?"请检查网络，恢复后会自动重连。":"稍后点「刷新」再看。"}
+  }
+  // A changed template or text makes start and setup fail on purpose.
+  if(runtimeCurrent===false||issue)state.op=stopped?undefined:"stop"
+  if(runtimeCurrent===false)state={...state,text:state.text+" · 需要应用新版",word:"warning",hint:"在主窗口选中它，点「应用新版」。"}
+  return state
+}
+
+// Asked once per program run, silent when GitHub cannot be reached.
 
 // Administrative operations stay in this dialog. The model never receives
 // a deletion tool, an authority to confirm, or a Docker command string.
@@ -30,7 +67,8 @@ export async function manageLocal(selected:string,onRemoved:(id:string)=>Promise
   const refresh=action("刷新",()=>load("",true),"quiet","重新读取飞书名称和本机状态")
   const portals=row(
     action("机构全部应用 ↗",()=>api("link",{target:"adminApps"}),"quiet","在飞书管理后台选择任意应用"),
-    action("我的飞书应用 ↗",()=>api("link",{target:"feishu"}),"quiet","打开飞书开发者后台")
+    action("我的飞书应用 ↗",()=>api("link",{target:"feishu"}),"quiet","打开飞书开发者后台"),
+    action("导入知识备份",()=>restore(change),"quiet","由配置助手生成的备份文件建立一台新机器人")
   )
   d.content.append(row(tabs.root,space(),refresh),portals,hint,list,feedback)
   const close=d.addAction("关闭","done")
@@ -48,21 +86,64 @@ export async function manageLocal(selected:string,onRemoved:(id:string)=>Promise
   about.classList.add("about")
   d.actions.prepend(about)
   d.root.addEventListener("cancel",e=>{if(changing){e.preventDefault();e.stopImmediatePropagation()}},true)
+  // Chromium closes on a second Escape whatever `cancel` says, and `opened` would never resolve.
+  d.root.addEventListener("close",()=>{if(d.root.isConnected)d.root.showModal()})
   const names=new Map<string,string>()
+  const slots=new Map<string,HTMLElement>()
+  // The list itself stays scrollable while a robot starts.
   function busy(on:boolean){
     changing=on
     close.disabled=refresh.disabled=on
-    list.inert=tabs.root.inert=about.inert=on
+    tabs.root.inert=portals.inert=about.inert=on
+    for(const button of list.querySelectorAll("button"))button.inert=on
   }
-  async function change(fn:()=>Promise<string>){
+  async function change(fn:()=>Promise<string>,reload=true){
     if(changing)return
     busy(true)
     try{
       const text=await fn()
-      if(text)await load(text)
-      else feedback.textContent=""
+      if(text&&reload)await load(text)
+      else feedback.textContent=text
     }catch(e){feedback.textContent=e instanceof Error?e.message:String(e)}
     finally{busy(false)}
+  }
+  function paint(item:Robot,s:State){
+    const op=s.op,line=row(status(s.text,s.word),space())
+    if(op){
+      const button=action(ops[op][0],()=>control(item,op),op==="stop"?"quiet":"standard")
+      button.setAttribute("aria-label",ops[op][0]+" "+(item.feishuName||item.name))
+      button.inert=changing
+      line.append(button)
+    }
+    slots.get(item.id)?.replaceChildren(line,note(s.offline?"":s.hint??""))
+  }
+  function control(item:Robot,op:Op){
+    return change(async()=>{
+      if(op==="stop"){
+        const now=await robotState(item)
+        paint(item,now)
+        if(now.offline||now.stopped)return now.hint??""
+        if(!await ask("停止 · "+(item.feishuName||item.name),"停止后，飞书里的消息不会得到回复。"+(now.busy?"\n正在执行的计算会被中止。":""),"停止",true))return ""
+      }
+      paint(item,{text:ops[op][1],word:"task"})
+      feedback.textContent="可能需要几分钟，完成前请不要关闭程序。"
+      try{
+        const {detail}=await api(op,{id:item.id})
+        return op==="setup"?"":detail
+      }finally{paint(item,await robotState(item))}
+    },false)
+  }
+  // One robot after the other. Without Docker one answer is enough for all.
+  async function survey(bots:Robot[],rev:number){
+    let down:State|undefined
+    for(const bot of bots){
+      if(!bot.bound)continue
+      const state=down??await robotState(bot)
+      if(rev!==generation)return
+      paint(bot,state)
+      if(state.offline)down=state
+    }
+    if(down?.hint&&!changing)feedback.textContent+=down.hint
   }
   function robotRow(item:Robot){
     const name=item.feishuName||item.name
@@ -96,7 +177,16 @@ export async function manageLocal(selected:string,onRemoved:(id:string)=>Promise
     title.title=item.id
     const legacy=item.feishuName&&item.name!==name&&!item.name.startsWith("待绑定飞书 · ")?item.name:""
     const identity=wrap("row-txt",title,note(legacy?"本地原名 "+legacy+" · "+item.id:item.id))
-    const entry=wrap("list-row",row(identity,space(),members,remove))
+    const folder=action("打开目录",()=>change(async()=>{await api("folder",{id:item.id});return ""}))
+    folder.setAttribute("aria-label","打开目录 "+name)
+    const entry=wrap("list-row",row(identity,space(),item.issue?folder:members,...(item.version?[remove]:[])))
+    if(item.issue)entry.append(wrap("robot-state",row(status(item.issue,"warning")),
+      note("请保留这个目录。有知识备份时，可用「导入知识备份」建立新机器人。")))
+    if(item.bound||!item.issue){
+      const slot=wrap("robot-state")
+      slots.set(item.id,slot);entry.append(slot)
+      paint(item,item.bound?{text:"正在读取状态…",word:"idle"}:{text:"尚未绑定飞书",word:"idle",hint:"在主窗口选中它后继续部署。"})
+    }
     if(item.bound){
       const link=(label:string,target:string,hint:string)=>{
         const button=action(label+" ↗",async()=>{
@@ -155,6 +245,7 @@ export async function manageLocal(selected:string,onRemoved:(id:string)=>Promise
         for(const bot of bots)names.set(bot.id,bot.feishuName||bot.name)
         bots.sort((a,b)=>Number(b.id===selected)-Number(a.id===selected))
         list.replaceChildren(...bots.map(robotRow))
+        void survey(bots,rev)
       }else{
         const images=await api<LocalImage[]>("localImages")
         if(rev!==generation)return

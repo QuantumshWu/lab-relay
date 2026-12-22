@@ -25,7 +25,10 @@ ROOMS = OrderedDict()
 JOBS = OrderedDict()
 BACKGROUND_SLOTS = threading.BoundedSemaphore(3)
 PENDING = {}
+WINDOW = OrderedDict()
+MEMBER = OrderedDict()
 MAX_FILE = 16 * 1024 * 1024
+FOREIGN = "只能查看本会话，或你所在群里的内容。"
 # Only shortcuts with structured scalar or JSON input. File operations use
 # the dedicated file bridge below. No arbitrary CLI flags or generic shell.
 SHORTCUTS = {
@@ -39,12 +42,15 @@ SHORTCUTS = {
     "im": "chat-list chat-members-list chat-messages-list messages-mget threads-messages-list",
     "vc": "search meeting-list-active",
 }
+# An im flag that is not listed could name a conversation im() does not check.
+IM_FLAGS = set("chat-id message-ids thread member-types member-id-type user-id-type types sort start end order page-size page-token page-all page-limit page-delay no-reactions json".split())
 SKILLS = {"lark-"+k for k in SHORTCUTS if k not in ("minutes","vc")} | {
     "lark-meeting","lark-doc","lark-contact","lark-whiteboard","lark-slides","lark-markdown","lark-note"}
 SPEC = """飞书工具。action=feishu，value 写一个 JSON 字符串，每次一项。示例 {"op":"identity"}。
 preference(action,kind,value) 只管理当前发言人的格式偏好。action=get 查询，明确要求长期使用时用 set，要求取消时用 clear。kind=plot 绘图、report 排版或 reply 答复，清空可用 all。value 仅为简短格式描述，不含身份、命令或权限。临时要求直接遵从，不保存。保存后仍要完成本轮任务。
 工作文件按成员、聊天和话题隔离。同一会话里的命令、编程助手、后台任务和报告共用一个工作目录，文件直接按相对路径使用。background(command) 在后台执行脚本，图表写入 $LABTWIN_OUTPUT_DIR，其他输出用不会重名的文件名。jobs 列任务，job(task) 查状态。workspace_share(file) 经本人确认后生成 24 小时取件码，workspace_get(token,file) 复制到当前目录。仅在用户明确要求共享时使用。
 identity 当前发言人的飞书姓名与本应用 open_id；context 本群最近的发言（含无人@的消息）；people 可选 name、chat_id、open_id。按姓名在本群或机器人所在群查，重名先请对方指明，不凭名字授权。
+会话范围：im 命令、attachment、reply、pin、announcement、people 的 chat_id，以及发到群的 send、card、file_send，只能用于本会话或发言人此刻所在的群。任何人的私聊都不能从别处读取。im +chat-messages-list 用 chat-id 指定会话，im +messages-mget 的 message-ids 每次最多 20 条，im +chat-list 只列发言人所在的群。被拒绝时直接说明，不要换编号或命令再试。
 read(doc) 读取云文档或知识库链接，按需传 keyword/start_block_id；create(title,content) 以 Markdown 创建并设置机构内凭链接可读；update(doc,content,mode=append/overwrite/str_replace,pattern) 编辑并回读；access(doc) 查询分享；share(doc,to,perm=view/edit) 添加指定人或群；unshare(doc,to) 移除协作者；delete(doc) 删除文档。
 发言人发来的附件，原件都在工作区 inbox/。图片和录音直接随消息给你，其他文件你自己用 shell 打开处理。open(files,pages,region) 让你看到工作区里的图片和 PDF 页面、听到录音，pages 如 2-4，region=[左,上,右,下] 按像素放大图片局部；看自己画的图、视频里截出的画面也用它。对方说「上面那张图」而消息里没有时，先用 context 找到 message_id，再用 attachment(message_id) 取出那条消息的全部附件，不用 file_key。
 attach(files) 把当前工作容器中的图片、文件附在本条回答上，files 为 /workspace/ 下的路径数组。结果未暂存要检查文件，不能只给路径、MEDIA 字符串或宣称已发送。当前会话交付不需要 to 或额外确认。send(to,text) 主动发给人或群。to 用 ou_ 或 oc_ 标识。不能用姓名代替；不要猜 ID。file_send(to,file,type=file/image/audio/video)、insert(doc,file,type=image/file)、upload(file,folder_token)、download(token,file)、media(token,file)、attachment(message_id,file_key,file,type=image/file)；file 均为 /workspace/ 文件。list(folder_token) 查看云空间目录。
@@ -175,9 +181,55 @@ def person(uid):
     return {"open_id":uid,"name":v.get("name") or v.get("en_name"),"department_ids":v.get("department_ids",[])}
 
 
-def members(chat):
-    for x in pages("im/v1/chats/"+ident(chat,"oc_")+"/members",{"member_id_type":"open_id"}):
+def members(chat,limit=12):
+    for x in pages("im/v1/chats/"+ident(chat,"oc_")+"/members",{"member_id_type":"open_id"},limit):
         yield {"name":x.get("name"),"open_id":x.get("member_id")}
+
+
+def room(ctx,chat,mode=None):
+    """The chat a request came from, or a group its author is in right now. Any doubt is a refusal."""
+    if ident(chat,"oc_")==ctx["chat_id"]:return
+    key=(ctx["user_id"],chat)
+    with LOCK:
+        if MEMBER.get(key,0)>time.monotonic():return
+    try:
+        mode=mode or api("GET","im/v1/chats/"+chat)["chat_mode"]
+        known=mode in ("group","topic") and any(x["open_id"]==ctx["user_id"] for x in members(chat,60))
+    except Exception:known=False
+    if not known:raise Problem(FOREIGN)
+    with LOCK:
+        MEMBER[key]=time.monotonic()+60
+        while len(MEMBER)>256:MEMBER.popitem(last=False)
+
+
+def origin(ctx,mid):
+    """A message or thread is judged by the chat it is in. Nothing the CLI lists names that chat."""
+    if mid and mid in (ctx.get("message_id"),ctx.get("thread_id")):return mid
+    if str(mid).startswith("omt_"):
+        where="im/v1/messages",{"container_id_type":"thread","container_id":ident(mid),"page_size":1}
+    else:where="im/v1/messages/"+ident(mid,"om_"),None
+    try:room(ctx,api("GET",*where)["items"][0]["chat_id"])
+    except Exception:raise Problem(FOREIGN)
+    return mid
+
+
+def strings(value):
+    if isinstance(value,str):yield value
+    elif isinstance(value,dict):
+        for v in value.values():yield from strings(v)
+    elif isinstance(value,list):
+        for v in value:yield from strings(v)
+
+
+def reach(a,ctx):
+    """Check every chat and message a request names, before it runs and before a code is issued for it."""
+    op=a["op"]
+    if op in ("reply","pin","attachment"):origin(ctx,a.get("message_id"))
+    elif op in ("people","announcement") and a.get("chat_id"):room(ctx,a["chat_id"])
+    elif op in ("send","card","file_send") and str(a.get("to")).startswith("oc_"):room(ctx,a["to"])
+    elif op=="call":  # Not only im: drive +search takes --chat-ids, a calendar event a group as attendee.
+        for text in strings(a.get("flags")):
+            for chat in re.findall(r"\boc_[A-Za-z0-9_-]+",text):room(ctx,chat)
 
 
 def people(a,ctx):
@@ -239,14 +291,7 @@ def write_doc(token,a):
     args=["docs","+update","--doc",token,"--command",mode,"--doc-format","markdown","--content","-","--as","bot"]
     if mode=="str_replace":args+=["--pattern",arg(a.get("pattern"))]
     cli(args,content)
-    check=read_doc(token)
-    def strings(value):
-        if isinstance(value,str):yield value
-        elif isinstance(value,dict):
-            for v in value.values():yield from strings(v)
-        elif isinstance(value,list):
-            for v in value:yield from strings(v)
-    text="".join(strings(check))
+    text="".join(strings(read_doc(token)))
     normalize=lambda s:re.sub(r'[\s#>*_\\\x60~-]|\\[rnt]',"",s)
     sample=normalize(content)
     if not sample or (sample[:42] not in normalize(text) or sample[-42:] not in normalize(text)):
@@ -297,6 +342,7 @@ def work_file(name,data=None,*,ctx=None,share=False,token=None,more=False):
         conn.sendall((encode(payload)+"\n").encode())
         with conn.makefile("rb") as stream:
             result=json.loads(stream.readline(24*1024*1024))
+    if result.get("error")=="size":raise Problem("文件超过 16 MB。")
     if "error" in result:raise Problem("工作文件不可用。请检查路径、大小或同名文件。")
     return base64.b64decode(result["data"],validate=True) if data is None and not share and token is None else result
 
@@ -334,7 +380,31 @@ def file_action(op,a,ctx):
         return cli([*args,"--as","bot"],cwd=temp)
 
 
-def shortcut(a,help_only=False):
+def im(verb,flags,ctx):
+    if set(flags)-IM_FLAGS:
+        raise Problem("消息命令不支持该选项。请用 chat-id、thread 或 message-ids 指定范围，附件用 attachment 下载。")
+    if verb in ("chat-messages-list","chat-members-list"):room(ctx,flags.get("chat-id"))
+    elif verb=="threads-messages-list":origin(ctx,flags.get("thread"))
+    elif verb=="messages-mget":
+        ids=flags.get("message-ids")
+        ids=[str(i).strip() for i in (ids if isinstance(ids,list) else str(ids or "").split(","))]
+        if len(ids)>20:raise Problem("每次最多读取 20 条消息，请分批。")
+        return {**flags,"message-ids":",".join(origin(ctx,i) for i in ids)}
+    return flags
+
+
+def own_chats(result,ctx):
+    rows=result.get("chats") or []
+    kept=[]
+    for row in rows[:30]:
+        try:room(ctx,row.get("chat_id"),row.get("chat_mode"))
+        except Problem:continue
+        kept.append(row)
+    return {"chats":kept,"range":"发言人所在的群"+("。本页只核对了前 30 个，请把 page-size 设为 30 以内再分页查看" if len(rows)>30 else ""),
+            "has_more":bool(result.get("has_more")),"page_token":result.get("page_token") or ""}
+
+
+def shortcut(a,help_only=False,ctx=None):
     domain,sep,verb=a.get("command","").partition(" +")
     if not sep or verb not in SHORTCUTS.get(domain,"").split():
         raise Problem("请先调用 help 查看可用飞书命令。")
@@ -342,6 +412,7 @@ def shortcut(a,help_only=False):
     if help_only:return cli([*args,"--help"],text=True)
     flags=a.get("flags",{})
     if not isinstance(flags,dict):raise Problem("flags 应为键值对。")
+    if domain=="im":flags=im(verb,flags,ctx)
     for k,v in flags.items():
         if not re.fullmatch(r"[a-z][a-z0-9-]{0,48}",k) or k in {
             "as","yes","help","profile","token-file","config","debug","verbose","url-base",
@@ -357,7 +428,8 @@ def shortcut(a,help_only=False):
             parsed=urlparse(value)
             if parsed.scheme!="https" or not (parsed.hostname or "").endswith((".feishu.cn",".larksuite.com")):raise Problem("请使用飞书链接。")
         args.append("--"+k+"="+arg(value))
-    return cli([*args,"--as","bot"])
+    result=cli([*args,"--as","bot"])
+    return own_chats(result,ctx) if verb=="chat-list" else result
 
 
 def recipient(a):
@@ -388,7 +460,7 @@ def _job_status(ctx,task=None):
 
 
 def _background(a,ctx):
-    from . import run,delivery
+    from . import run,delivery,clip
     script=a.get("command")
     if not isinstance(script,str) or not script.strip() or len(script)>32000:raise Problem("需要工作容器脚本。")
     ctx=dict(ctx)
@@ -415,9 +487,10 @@ def _background(a,ctx):
         except Problem as e:result={"error":str(e)}
         except Exception:result={"error":"后台任务执行失败，请核对文件。"}
         state="超时" if result.get("timed_out") else ("已完成" if result.get("status")==0 else "失败")
-        output=redact(str(result.get("output") or result.get("error") or ""))[:6000].replace("MEDIA:","MEDIA：")
+        output=clip(redact(str(result.get("output") or result.get("error") or "")),6000).replace("MEDIA:","MEDIA：")
         artifacts=result.get("artifacts") or []
         text="任务 "+job+" · "+state+" · 退出码 "+str(result.get("status","未知"))+"\n"+output
+        if result.get("artifact_warning"):text+="\n"+str(result["artifact_warning"])  # More than eight files.
         with LOCK:
             entry.update(state=state,output=output,status=result.get("status"),artifacts=artifacts,delivered=False)
         if not authorized(ctx):return
@@ -466,6 +539,7 @@ def workspace_command(text,ctx):
 
 def execute(a,ctx):
     op=a["op"]
+    reach(a,ctx)
     if op=="preference":
         from . import caller,delivery,learning
         turn=delivery.find(ctx)
@@ -498,7 +572,7 @@ def execute(a,ctx):
         if name.partition("/")[0] not in SKILLS or not re.fullmatch(r"lark-[a-z]+(?:/references/[\w/-]+\.md)?",name):
             raise Problem("请选择 help 中的技能。")
         return cli(["skills","read",name],text=True)
-    if op=="call":return shortcut(a)
+    if op=="call":return shortcut(a,ctx=ctx)
     if op=="create":return create_doc(a)
     if op=="open":
         from . import attachments
@@ -550,6 +624,29 @@ def needs_confirmation(a):
             (a.get("op")=="call" and a.get("command") in ("calendar +create","calendar +update","task +create","task +update")))
 
 
+def issue(action,ctx):
+    """The tool cannot approve its own request. Only the original author in the same chat and thread can
+    consume the exact, one-use action. A string is PowerShell for the owner's computer."""
+    with LOCK:
+        for k,v in list(PENDING.items()):
+            if v[0]<time.monotonic():PENDING.pop(k)
+        if len(PENDING)>=128:raise Problem("待确认操作过多。")
+        code=secrets.token_hex(4)
+        PENDING[code]=(time.monotonic()+600,ctx["user_id"],ctx["chat_id"],action,ctx.get("thread_id") or "",ctx.get("message_id"))
+    return code
+
+
+def window(ctx,start=False):
+    """Whether this person agreed to PowerShell in this chat and thread within the last 30 minutes. Never saved."""
+    key=(ctx["user_id"],ctx["chat_id"],ctx.get("thread_id") or "")
+    with LOCK:
+        if start:
+            WINDOW[key]=time.monotonic()+1800
+            WINDOW.move_to_end(key)
+            while len(WINDOW)>128:WINDOW.popitem(last=False)
+        return WINDOW.get(key,0)>time.monotonic()
+
+
 def request(a,ctx):
     if not authorized(ctx):
         raise Problem("当前会话未授权。")
@@ -560,19 +657,17 @@ def request(a,ctx):
         return delivery.attach(ctx,a.get("files") or [a.get("file")],
                                lambda path:work_file(path,ctx=ctx))
     if needs_confirmation(a):
-        # The tool cannot approve its own request. Only the original author
-        # in the same chat can consume the exact, one-use action.
-        uid=ctx["user_id"]
-        with LOCK:
-            for k,v in list(PENDING.items()):
-                if v[0]<time.monotonic():PENDING.pop(k)
-            if len(PENDING)>=128:raise Problem("待确认操作过多。")
-            code=secrets.token_hex(4)
-            preview=redact(encode(a))
-            if len(preview)>4000:raise Problem("请分段提交，单次确认内容不能超过 4000 字符。")
-            PENDING[code]=(time.monotonic()+600,uid,ctx["chat_id"],json.loads(encode(a)),ctx.get("thread_id") or "")
+        reach(a,ctx)
+        preview=redact(encode(a))
+        if len(preview)>4000:raise Problem("请分段提交，单次确认内容不能超过 4000 字符。")
+        code=issue(json.loads(encode(a)),ctx)
         return {"waiting_for_user":True,"preview":preview,"instruction":"展示完整内容和目标，等待本人在原会话回复「确认 "+code+"」或「取消 "+code+"」。群里需 @ 机器人。有效期十分钟。"}
     return execute(a,ctx)
+
+
+def shown(value):
+    if isinstance(value,dict):return {k:shown(v) for k,v in value.items() if k!="chat_id"}
+    return [shown(v) for v in value] if isinstance(value,list) else value
 
 
 def confirm(text,ctx):
@@ -586,7 +681,15 @@ def confirm(text,ctx):
             return "该确认已过期或不属于当前用户和会话。"
         PENDING.pop(m[2])
     if m[1]=="取消":return "已取消。"
-    try:return "飞书已返回结果\n"+redact(encode(execute(item[3],ctx)))[:4000]
+    if isinstance(item[3],str):
+        window(ctx,True)
+        return None
+    try:
+        result=execute(item[3],ctx)
+        if item[3]["op"] not in ("send","card","reply","file_send"):return "飞书已返回结果\n"+redact(encode(shown(result)))[:4000]
+        # The receipt also names the chat. For a private message that is the recipient's own chat.
+        mid,url=result.get("message_id"),result.get("message_app_link") or ""
+        return "已发送"+("，消息编号 "+mid if mid else "")+"。"+("\n"+url if url and "oc_" not in url else "")
     except Problem as e:return str(e)
     except Exception:return "未能核实结果，请先核对操作目标，勿直接重复。"
 

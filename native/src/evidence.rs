@@ -85,6 +85,7 @@ pub struct Source{
     pub hash:String,pub characters:usize,pub note:String,
 }
 
+#[derive(Default)]
 pub struct Library{
     pub sources:BTreeMap<String,Source>,pub paths:Vec<PathBuf>,pub limited:usize,pub excluded:usize,chosen:crate::conversations::Selected,
 }
@@ -98,7 +99,11 @@ impl Library{
         self.sources.insert(id.clone(),Source{id,title:name,kind:kind.to_owned(),origin:origin.to_owned(),path:file,
             hash:stamp.to_string(),characters:0,note:String::new()});
     }
-    pub fn discover(cfg:&Value)->Res<Self>{
+    pub fn discover(cfg:&Value)->Res<Self>{Self::discover_with(cfg,||false)}
+    pub fn discover_with(cfg:&Value,cancelled:impl Fn()->bool)->Res<Self>{
+        Self::discover_for_job(cfg,cancelled,None)
+    }
+    pub fn discover_for_job(cfg:&Value,cancelled:impl Fn()->bool,progress:Option<&dyn Fn(&str)>)->Res<Self>{
         let terms=label(cfg,"query").to_lowercase().split(|c:char|c.is_whitespace()||",，、;；".contains(c))
             .filter(|x|!x.is_empty()).take(20).map(String::from).collect::<Vec<_>>();
         let (items,limited,excluded)=materials::for_study(&terms);
@@ -123,7 +128,7 @@ impl Library{
             out.sources.insert(id.clone(),Source{id,title,kind,origin,path:file,
                 hash:label(&item,"hash"),characters:raw.chars().count(),note});
         }
-        if let Some(ids)=cfg["conversationIds"].as_array(){out.chosen.include(ids,&mut out.sources)?}
+        if let Some(ids)=cfg["conversationIds"].as_array(){out.chosen.include_with(ids,&mut out.sources,cancelled,progress)?}
         for path in cfg["paths"].as_array().into_iter().flatten(){
             let p=PathBuf::from(path.as_str().ok_or("请选择项目原件。")?);
             if !allowed_path(&p){return Err("请重新选择可读取的项目资料。".into())}
@@ -136,6 +141,7 @@ impl Library{
         }
         Ok(out)
     }
+    pub fn chat_issues(&self)->&[String]{&self.chosen.1}
     pub fn manifest(&self)->String{
         self.manifest_for(None)
     }
@@ -227,6 +233,18 @@ pub fn copy_assets(root:&Path,id:&str,items:&Value)->Res<()>{
         workspace::replace(root,&dest,&data)?;
     }
     Ok(())
+}
+/// Add the new originals of a version that is about to be published. Changed and withdrawn ones wait for mount() at the
+/// next start, a running robot may still use them. The list goes first, because mount() refuses files it does not know.
+pub fn add(instance:&Path,id:&str,items:&Value)->Res<()>{
+    let root=workspace::child(instance,"resources")?;
+    let fresh=items.as_array().into_iter().flatten().filter(|x|x["kind"]=="asset"&&!root.join(label(x,"file")).exists()).cloned().collect::<Vec<_>>();
+    if fresh.is_empty(){return Ok(())}
+    let list=workspace::child(instance,".resources.json")?;
+    let mut known=fs::read(&list).ok().and_then(|b|serde_json::from_slice::<Value>(&b).ok()).filter(Value::is_object).unwrap_or(json!({}));
+    for x in &fresh{known[label(x,"file")]=x["hash"].clone()}
+    workspace::replace(instance,&list,known.to_string().as_bytes())?;
+    copy_assets(&root,id,&json!(fresh))
 }
 pub fn mount(instance:&Path,id:&str,items:&Value)->Res<()>{
     let root=workspace::child(instance,"resources")?;

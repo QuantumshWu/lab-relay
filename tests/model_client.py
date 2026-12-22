@@ -17,6 +17,7 @@ class Endpoint(http.server.BaseHTTPRequestHandler):
         self.end_headers(); self.wfile.write(payload)
     def do_POST(self):
         raw=self.rfile.read(int(self.headers.get('Content-Length','0')))
+        if b"OWNER_PRIVATE_NOTE" in raw:self.server.exposed=True
         if self.path.startswith("/v1/messages/count_tokens"):
             return self.send_payload(b'{"input_tokens":120}',"application/json")
         codex=self.path.startswith("/v1/responses")
@@ -110,7 +111,7 @@ class Endpoint(http.server.BaseHTTPRequestHandler):
 class Server(http.server.ThreadingHTTPServer):
     def __init__(self):
         super().__init__(("127.0.0.1",0),Endpoint)
-        self.office=0;self.identity=False;self.references=0;self.probes=0; self.other=0; self.command=0; self.returned=0;self.bad_tools=[]
+        self.office=0;self.identity=False;self.references=0;self.probes=0; self.other=0; self.command=0; self.returned=0;self.bad_tools=[];self.exposed=False
         self.base=f"http://127.0.0.1:{self.server_port}"
         threading.Thread(target=self.serve_forever,daemon=True).start()
     def env(self,folder):
@@ -132,10 +133,13 @@ if __name__=="__main__":
     with test_profile() as folder, Server() as server:
         for name,path in [("codex",""),("claude",os.getenv("LABRELAY_CLAUDE_TEST",""))]:
             if not path and name=="claude":continue
-            before=server.probes
-            r=subprocess.run([exe,"--check-model",name,path],cwd=folder,env=server.env(folder),
+            before=server.probes;env=server.env(folder)
+            # Claude Code also reads .claude/CLAUDE.md of every folder above its working directory, such as the real profile.
+            for note in [Path(env["CODEX_HOME"])/"AGENTS.md",Path(folder)/".claude/CLAUDE.md"]:
+                note.parent.mkdir(exist_ok=True);note.write_text("OWNER_PRIVATE_NOTE",encoding="utf8")
+            r=subprocess.run([exe,"--check-model",name,path],cwd=folder,env=env,
                 timeout=75,capture_output=True,creationflags=subprocess.CREATE_NO_WINDOW)
             out=json.loads(r.stdout)
             print(name,r.returncode,out,server.probes,server.bad_tools)
-            assert r.returncode==0 and out["ready"] and server.probes>before and not server.bad_tools
-            print("PASS: real",name,"model adapter with no native host execution tools")
+            assert r.returncode==0 and out["ready"] and server.probes>before and not server.bad_tools and not server.exposed
+            print("PASS: real",name,"model adapter with no native host execution tools or private instructions")

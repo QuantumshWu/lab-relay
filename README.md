@@ -1,4 +1,4 @@
-# LabTwin 1.6.12
+# LabTwin 1.7.1
 
 **[下载 LabTwin.exe · Windows x64](https://github.com/QuantumshWu/lab-relay/releases/latest/download/LabTwin.exe)**　[快速入门](docs/start.md) · [版本与校验值](VERIFICATION.md)
 
@@ -11,7 +11,7 @@ GitHub 公开版不含机构邀请。拿到实验室内部版的同学可以在�
 - **部署**　点「新建机器人」，点「部署」建档。名称在飞书创建时只填一次，绑定后自动同步。绑定应用后一次申请所缺的租户权限，复查全部 76 项。需本人扫码、机构审核或发布时会提示。见[快速入门](docs/start.md)。
 - **知识**　「选择记忆与技能 → 蒸馏全部」由配置助手用原生文件工具直接整理个人资料。按项目和子系统归并，默认排除官方插件与模板。可逐条选择本机 Codex、Claude Code 会话和 ChatGPT 官方导出包中的对话，草稿勾选后点「部署」或「应用更新」才会发布。见[研究资料整理](docs/knowledge.md)。
 - **问答**　「配置助手」管理本机任务。「机器人模型」负责飞书问答，分别使用各自的模型设置。问「画出两个周期的拉比振荡，附上 CSV」，可直接收到图和附件。慢任务更新原进度卡。见[两套模型](docs/agent.md)。
-- **更新**　有新版时，窗口上方会出现「更新到 v…」。点一次就会从 GitHub 下载、核对签名、替换程序，再把正在运行的机器人换成新版。没有运行的机器人，下次选中后点「应用新版」。其他电脑可用包含完整公共镜像的离线包。见[镜像发行](docs/image.md)。
+- **更新**　有新版时，窗口上方会出现「更新到 v…」。点一次就会从 GitHub 下载、核对签名、替换程序，再把正在运行的机器人换成新版。没有运行的机器人会在「管理」里标出「需要应用新版」，选中后点「应用新版」，否则它在电脑重启后不能回答。其他电脑可用包含完整公共镜像的离线包。见[镜像发行](docs/image.md)。
 
 新部署核实飞书机构后，默认本机构成员可私聊，在已加入的群内 @ 机器人。外部成员无默认授权。进入「管理 → 成员与沙盒」逐人选择不可用、普通、实验操作或与 Owner 相同。沙盒默认开启，容器可联网，禁止任务在 Windows 上执行。
 
@@ -33,7 +33,7 @@ Owner 级成员可以说「安装需要的系统包和 Python 包，再跑一次
 
 ## 使用条件
 
-- Windows 10 或 11 x64 和 Microsoft Edge WebView2。委托任务需要已登录的 Codex CLI 或 Claude Code。LabTwin 会检查 Claude Code 版本不低于 2.1.199，桌面版内置 CLI 也可用。订阅或 API 由客户端自行管理。
+- Windows 10 或 11 x64 和 Microsoft Edge WebView2。委托任务需要已登录的 Codex CLI 或 Claude Code。LabTwin 会检查 Claude Code 版本不低于 2.1.248，桌面版内置 CLI 也可用。订阅或 API 由客户端自行管理。
 - 正式运行需要 Docker Desktop 的 Linux 引擎和 Compose v2 或以上版本，以及可用于该场景的本机客户端账号。配置助手与机器人可使用不同的本机客户端。飞书里的名称与头像由应用后台管理。
 - 运行数据默认在 `%LOCALAPPDATA%\LabTwin\robots\<id>`。不要上传整个目录。只将允许交给所选客户端的材料用于整理。共享主机须信任宿主机和 Docker 管理者。
 
@@ -47,13 +47,13 @@ Owner 级成员可以说「安装需要的系统包和 Python 包，再跑一次
 | 发布统一运行镜像、分发单个 EXE 或离线包 | [镜像发行](docs/image.md) |
 | 更新程序、公共模板或六份任务说明 | [维护者发行](docs/releases.md) |
 
-同一机器人的已发布资料和获准原件由授权成员共享，个人计算文件按会话分开。群内的回复和附件对群成员可见。Windows 端模型通道使用已安装的 CLI，关闭窗口后仍在后台运行。重启 Windows 后需在 Docker Desktop 就绪时重新打开一次 EXE。长时间离线可能漏收消息。
+同一机器人的已发布资料和获准原件由授权成员共享，个人计算文件按会话分开。群内的回复和附件对群成员可见。Windows 端模型通道使用已安装的 CLI，关闭窗口后仍在后台运行。重启 Windows 后需启动 Docker Desktop，并重新打开一次 EXE，等「管理」中显示「模型已连接」再关闭。长时间离线可能漏收消息。
 
 ## 开发与验证
 
 界面使用 TypeScript，`ui/zlc/` 复用 Zou_lab_control_v3 的 `apps/desktop/ui/src/fluent`、`scale.ts`、`tokens.css` 和 `fluent.css`。参考检出版本为 `bd443faef5d3fee01078bf2bbe6f3a1313ee6136`。未引用实验控制、采集或仪器后端。对外分发源码前请核对组件授权。
 
-Rust 宿主使用 Tao、Wry 和 WebView2，程序内嵌界面、帮助、任务技能与运行模板。Codex 通过 app-server 接入，Claude Code 使用双向 stream-json 和本次进程专属的 MCP 工具。操作助手沿用本机客户端和登录，并使用本次选择的权限模式。普通部署直接调用 Windows 适配器。飞书问答使用独立的无宿主机执行工具的模型进程，工作命令通过 Hermes 插件送到 Linux 容器。直接点击「部署」会使用本机检查，不调用配置助手规划。输入文字后点击「发送」则由配置助手处理。
+Rust 宿主使用 Tao、Wry 和 WebView2，程序内嵌界面、任务技能与运行模板。Codex 通过 app-server 接入，Claude Code 使用双向 stream-json 和本次进程专属的 MCP 工具。操作助手沿用本机客户端和登录，并使用本次选择的权限模式。普通部署直接调用 Windows 适配器。飞书问答使用独立的无宿主机执行工具的模型进程，工作命令通过 Hermes 插件送到 Linux 容器。直接点击「部署」会使用本机检查，不调用配置助手规划。输入文字后点击「发送」则由配置助手处理。
 
 在 Windows x64 使用 Node.js 24、PowerShell 7、Rust MSVC、Visual Studio C++ Build Tools 和 Windows SDK。有相邻的 v3 开发环境时，构建脚本可复用对应工具。Cargo 构建缓存单独存放。
 
@@ -65,4 +65,4 @@ npm run verify
 
 自动检查需要 Python 3、PyYAML、python-dotenv、Pillow，包含 Rust 测试、Python 运行策略和桥接测试、打包后的 WebView2 自检。装好 Playwright 和 Chromium 后可用 `npm run verify -- --ui` 追加浏览器交互检查。使用已装的 Codex 和 Docker Desktop 的组合测试见 [分层验收](docs/verification.md)。每台机器人应在本机构完成私聊验收。[验证记录](VERIFICATION.md)以标明的构建版本为准。
 
-EXE 未做 Windows Authenticode 代码签名。实验室渠道的 RSA 签名用于校验后续软件和任务技能更新。首次分发仍需核对来源。
+EXE 未做 Windows Authenticode 代码签名。一键更新会核对发布者签名。自己从发布页下载时，请核对来源。

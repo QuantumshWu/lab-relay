@@ -82,4 +82,4 @@ if ($LASTEXITCODE -ne 0) { throw '启动失败，需核对本机诊断' }
 & $lab --instance-status $id | Out-String
 ~~~
 
-手动操作只用于排障。启动后须在窗口「飞书与权限」点「检查连接」，确认 modelOnline 和 workRunning 均为 true。命令在本实例独立 work 容器的 /workspace 执行。新发布的知识需要在获准重建时增加 --force-recreate 重新绑定只读文件，并用新会话复测。分别记录容器、自检、适配器、长连接、实际回复。断线或 No messaging platforms enabled 不可报上线。请本人用新标记进行私聊、群内 @ 和无 @ 对照，核对已审核知识是否生效。用 confirm_delivery 收到本人确认后再报部署成功。
+手动操作只用于排障。启动后窗口约一分钟内重新接上模型，用 inspect_instance 确认 modelOnline 和 workRunning 均为 true。仍未接上时，请本人在任务结束后点「管理」中的「重新连接」。命令在本实例独立 work 容器的 /workspace 执行。新发布的知识需要在获准重建时增加 --force-recreate 重新绑定只读文件，并用新会话复测。分别记录容器、自检、适配器、长连接、实际回复。断线或 No messaging platforms enabled 不可报上线。请本人用新标记进行私聊、群内 @ 和无 @ 对照，核对已审核知识是否生效。用 confirm_delivery 收到本人确认后再报部署成功。

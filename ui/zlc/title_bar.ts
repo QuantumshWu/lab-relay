@@ -30,7 +30,7 @@ export class TitleBar {
       this.buttons.set(name, button);
       this.root.append(button);
     }
-    this.title.textContent = "LabTwin";
+    this.title.textContent = "LabTwin v" + __VERSION__;
   }
 
   accept(caption: CaptionState): void {

@@ -11,7 +11,7 @@ import tempfile
 import time
 
 import requests
-from image import HERMES, COMMIT, WHEELS, SCIENCE, FONTS, hash_file
+from image import HERMES, COMMIT, LARK, WHEELS, SCIENCE, FONTS, hash_file
 
 REPO="nousresearch/hermes-agent"
 BASE="https://registry-1.docker.io/v2/"+REPO+"/"
@@ -84,8 +84,8 @@ def base_image(cache):
         list(pool.map(download,inputs.items()))
 
 def dependencies(cache):
-    obtain("https://github.com/larksuite/cli/releases/download/v1.0.101/lark-cli-1.0.101-linux-amd64.tar.gz",
-           cache/"lark.tar.gz","39bdfb5e290bd81061117b66d994f2cdf160a23139ee7bb2e01301c4e3253334")
+    obtain(f"https://github.com/larksuite/cli/releases/download/v{LARK[0]}/lark-cli-{LARK[0]}-linux-amd64.tar.gz",
+           cache/"lark.tar.gz",LARK[1])
     # The release tool verifies the embedded commit and the selected Feishu file
     # tree, independent of nondeterministic GitHub ZIP timestamps and comments.
     obtain("https://codeload.github.com/NousResearch/hermes-official-plugins/zip/"+COMMIT,cache/"plugin.zip",None)

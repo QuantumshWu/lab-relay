@@ -12,12 +12,15 @@ import time
 from . import attachments,delivery,feishu_actions as office,research
 
 log=logging.getLogger(__name__)
-CANCEL=re.compile(r"^(?:请|先|帮我|麻烦)?(?:停止|结束|终止|取消|暂停|停下|别算了|不用算了|stop|cancel)(?:一下|吧|当前|这次|这个|本次|上一个|刚才的|这个任务|吧|了|的|任务|计算|运行|生成|执行|操作|重算|回复|\s)*[。.!！]*$",re.I)
+CANCEL=re.compile(r"(?:请|先|快|马上|立即|立刻|帮我|麻烦|please\s+)*(?:(?:停止|结束|终止|中止|取消|暂停|停下|别算了|不用算了|stop|cancel)(?:一下|吧|当前|这次|这个|本次|上一个|刚才的|了|的|任务|计算|运行|生成|执行|操作|重算|回复|it|that|now|\s)*[，,。.!！~～…]*|(?:(?:停(?:一下|下来)?|(?:别|不用)[做跑]了|算了)(?:吧|了)*[，,。.!！~～…]*)+)",re.I)
+ACK=re.compile(r"(?:(?:好(?!了)|[嗯恩哦噢喔]|ok(?:ay)?|收到|明白|了解|知道了|懂了|(?:非常|十分|太|多)?感?谢|辛苦|thx|thanks?(?: you)?|got it|[👍👌🙏])(?:[你您了啦的吧啊呀哈呢滴嘞哒🏻-🏿]|大家|老师)*[\s，,。.!！~～…、]*)+",re.I)
 STATUS=re.compile(r"(?:进度|还要多久|还在(?:算|跑|做|吗)|现在(?:在|正|到|做|算)|干什么呢|到哪|还没好|卡(?:住|在|哪|了)|怎么样了|跑完了吗|算完了吗|(?:问题|原因|错误|故障|瓶颈|报错|难点)(?:出|是|到底|究竟|出现)?(?:在|是)?哪|为(?:啥|什么).{0,14}(?:慢|久|长时间|没回|不回|不动|没反应)|怎么.{0,8}(?:慢|久|不动|不回)|(?:你|请)?(?:说话|回话|吭声|回个话|回答我|理我)|status\b|how long|still running|what.s taking|where.{0,12}stuck)",re.I)
 INSTALL=re.compile(r"安装|装了|要装|在装|装好|在下[载]|install(?:ing|ed)?\b|pip\b",re.I)
 QUESTION=re.compile(r"[?？]|吗[！!。]?$|(?:是不是|是否|为什么|怎么回事|干嘛|什么情况|想问|我确认|能解释|啥意思|为啥|what |how |why |are you |did you )",re.I)
-EDIT=re.compile(r"^(?:补充|更正|纠正|改为|改成|追加|注意|还有|再加|这次|换成|别再|不要|不用|不需要|先别|别装|算错|请改|把.+改|改一下|instead\b|actually\b|use\b)|(?:参数|条件|单位|步长|初态|颜色|图例|时间).{0,12}(?:改成|改为|用|设为)|\d\s*(?:khz|mhz|hz|μs|us|ms|nm)\b",re.I)
-NEW=re.compile(r"^(?:另外(?:一个|帮|请)|另开|开个新|新任务|下一个任务|顺便帮|新问题|separate task|new task)",re.I)
+EDIT=re.compile(r"^(?:补充|更正|纠正|改为|改成|追加|注意|还有|再加|这次|换成|别再|不要|不用|不需要|先别|别装|算错|请改|把.+改|改一下|instead\b|actually\b|use\b)|(?:参数|条件|单位|步长|初态|颜色|图例|时间).{0,12}(?:改成|改为|用|设为)",re.I)
+VALUE=re.compile(r"\d\s*(?:khz|mhz|hz|μs|us|ms|nm)(?![a-z])",re.I)
+CHANGE=re.compile(r"[改换设调](?:置|整)?[成为到用]|(?:能|可以|能不能|可不可以|能否|可否)(?:用|按|取|把)|(?:好|行|可以)[吗么][?？。]*$|\b(?:can|could|would|please)\b.{0,16}\b(?:use|set|change|make)\b",re.I)
+NEW=re.compile(r"^(?:另外(?:一个|帮|请)|另开|开个新|新任务|下一个任务|另一个任务(?!.{0,6}(?:怎么样|进度|到哪|完了|好了|呢))|顺便帮|新问题|separate task|new task)",re.I)
 PRIVATE=re.compile(r"(?i)app[_ ]?secret|password\s*[:=]|authorization\s*:|bearer\s|(?:sk-|ghp_|github_pat_)\S{10,}|<(?:think|analysis|tool_call)>|(?:^|\s)MEDIA\s*[:：]|/workspace/|\\Users\\")
 PACKAGES=re.compile(r"(?i)(?:^|[\s/])(?:pip(?:3(?:\.\d+)?)?|uv\s+pip|conda|mamba|apt(?:-get)?)\s+(?:-[^\s]+\s+)*install(?:\s+([^\n;&|]+))?")
 BACKGROUND=set()
@@ -156,11 +159,15 @@ def active(adapter,event,session):
 
 def intent(text):
     if CANCEL.fullmatch(text):return "stop"
+    if ACK.fullmatch(text):return "ack"
     if NEW.search(text):return "queue"
-    if STATUS.search(text) and not EDIT.search(text):return "status"
+    value=VALUE.search(text)
+    if STATUS.search(text) and not EDIT.search(text) and not value:return "status"
     if QUESTION.search(text) and INSTALL.search(text) and not re.search(r"^(不要|别装|先别|不用装|禁止)",text):return "package"
-    if EDIT.search(text):return "amend"
-    if QUESTION.search(text) or re.search(r"哪里|哪儿|在哪|为何|什么|几点|多少|如何|怎么|是否|什么原因",text):return "ask"
+    asks=QUESTION.search(text) or re.search(r"哪里|哪儿|在哪|为何|什么|几点|多少|如何|怎么|是否|什么原因",text)
+    # A value alone corrects the task. In a question it needs a request to change something.
+    if EDIT.search(text) or value and (not asks or CHANGE.search(text)):return "amend"
+    if asks:return "ask"
     if re.match(r"^(?:请|麻烦|你|您|可以|能|帮忙|帮|给|我|一下|\s)*(?:计算|查一下|新建|创建|运行|帮我写|启动|发给|删除|做一个)",text):return "queue"
     return "amend"
 
@@ -213,7 +220,7 @@ async def ask_side(adapter,event,parent,text):
 async def follow(adapter,event,session):
     text=(getattr(event,"text","") or "").strip()
     said=attachments.words(text)
-    if not text or len(said)>5000 or len(text)>60000 or text.startswith(("!","/","！","确认 ","取消 ")):return False
+    if not text or len(said)>5000 or len(text)>60000 or re.match(r"[!/！]|确认\s|取消\s+[0-9a-f]{4}",text,re.I):return False
     turn=active(adapter,event,session)
     if not turn:return False
     mid=event.message_id
@@ -228,6 +235,7 @@ async def follow(adapter,event,session):
     if files and kind=="queue":turn.behind=True
     log.info("Feishu busy turn: route=%s elapsed=%ds",kind,time.monotonic()-turn.started)
     if kind=="queue":return False
+    if kind=="ack":return True
     if turn.cancelled and kind not in ("status","package"):return False
     turn.followups.add(mid)
     if kind=="ask":

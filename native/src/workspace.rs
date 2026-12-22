@@ -446,6 +446,7 @@ fn commit(dir:&Path,mut p:Value,number:u64,previous:u64) -> Res<Value> {
     p["createdAt"] = json!((stamp()/1_000_000) as u64);
     if markdown(&p).chars().count()>262144{return Err("资料目录和正文超过 Hermes 容量，请缩短笔记或减少条目。".into())}
     write_new(&child(dir,&history(n))?, p.to_string().as_bytes())?;
+    prepare_entries(dir,&revision(dir,p["id"].as_str().ok_or("缺少实例 ID。")?,number)?,&p)?;
     replace(dir,&child(dir,SOUL)?,markdown(&p).as_bytes())?;
     Ok(p)
 }
@@ -642,7 +643,8 @@ fn audience_inner(op:&str,args:&Value,setup:bool)->Res<Value>{
         return grants::editor(&data,&base,owner,revision,file.is_file())
     }
     if op!="audienceSave"||args["revision"]!=revision{return Err("名单已变化，请重新打开成员设置。".into())}
-    let _lease=crate::docker::job_lease(&dir,true)?;
+    // Shared, so that a running job never keeps the owner from blocking someone.
+    let _lease=crate::docker::job_lease(&dir,false)?;
     let mut output=json!({});
     for (key,prefix) in [("users","ou_"),("groups","oc_"),("admins","ou_"),("operators","ou_"),("blocked","ou_")]{
         let ids=args[key].as_array().ok_or("名单格式错误。")?;
@@ -838,6 +840,9 @@ fn backup(dir:&Path,id:&str,p:Value) -> Res<Value> {
     result
 }
 
+fn publish_lock(dir:&Path)->Res<File>{
+    OpenOptions::new().read(true).write(true).create(true).truncate(false).open(child(dir,".publish.lock")?).map_err(io_error)
+}
 fn run(base:&Path,op:&str,args:&Value) -> Res<Value> {
     if op=="list" || op=="issues" {
         let mut list = vec![];
@@ -859,10 +864,16 @@ fn run(base:&Path,op:&str,args:&Value) -> Res<Value> {
     check_id(id)?;
     let dir = child(base,id)?;
     if op=="create" || op=="restore" { return create(base,id,args,op=="restore").map(|p|summary(&dir,p)); }
-    if op=="materials"{return Ok(current(&dir,id)?["materials"].take())}
+    if op=="materials"{
+        let mut rows=current(&dir,id)?["materials"].take();
+        // An edit made for one robot alone keeps the hash of the text it started from.
+        for x in rows.as_array_mut().into_iter().flatten().filter(|x|x["kind"]!="asset"){
+            if x["hash"]!=crate::evidence::digest(x["body"].as_str().unwrap_or("").as_bytes()){x["own"]=json!(true)}
+        }
+        return Ok(rows)
+    }
     if op=="skills" { return Ok(current(&dir,id)?["skills"].take()); }
-    let lock = OpenOptions::new().read(true).write(true).create(true).truncate(false)
-        .open(child(&dir,".publish.lock")?).map_err(io_error)?;
+    let lock = publish_lock(&dir)?;
     lock.try_lock().map_err(|_| "另一个窗口正在修改此实例，请稍后再试。")?;
     let mut old = current(&dir,id)?;
     let version = old["version"].as_u64().ok_or("无效的实例版本。")?;
@@ -900,45 +911,85 @@ fn run(base:&Path,op:&str,args:&Value) -> Res<Value> {
 /// Materialize only the active revision, inside this Hermes profile. Each entry
 /// is inert Markdown. Only IDs in the atomically replaced manifest are searchable.
 pub fn stage_materials(id:&str)->Res<()>{
-    stage_at(&path_for(id)?,id)
+    let dir=path_for(id)?;
+    // Publishing in another window writes the same index.
+    let lock=publish_lock(&dir)?;
+    lock.lock().map_err(io_error)?;
+    stage_at(&dir,id)
+}
+// Catalogue number, file below state/labrelay, text.
+type Entry=(String,String,String);
+fn entries(p:&Value)->Res<Vec<Entry>>{
+    let items=p["materials"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let mut rows=vec![];
+    for (i,x) in items.iter().enumerate(){
+        let (folder,file)=if x["kind"]=="skill"{("skills","SKILL.md")}else{("memories","MEMORY.md")};
+        let key=x["key"].as_str().ok_or("资料编号丢失。")?;
+        rows.push((format!("v{}-{}",p["version"],i+1),format!("{folder}/{key}/{file}"),x["body"].as_str().unwrap_or("").to_owned()));
+    }
+    for topic in topic_views(items).into_iter().filter(|t|!t.body.is_empty()){
+        let key=crate::evidence::digest(format!("joined:{}",topic.body).as_bytes());
+        rows.push((format!("v{}-{}",p["version"],topic.entry),format!("memories/{key}/MEMORY.md"),topic.body));
+    }
+    Ok(rows)
+}
+fn write_entries(dir:&Path,root:&Path,rows:&[Entry])->Res<()>{
+    for (_,relative,body) in rows{
+        let path=child(root,relative)?;
+        if read(&path).is_ok_and(|old|old==*body){continue}
+        fs::create_dir_all(path.parent().unwrap()).map_err(io_error)?;
+        replace(dir,&path,body.as_bytes())?;
+    }
+    Ok(())
+}
+fn entry_index(manifest:&Path)->Value{
+    read(manifest).ok().and_then(|s|serde_json::from_str::<Value>(&s).ok()).filter(Value::is_object).unwrap_or_else(||json!({}))
+}
+// Entry files that no number leads to any more. Their text may have been withdrawn.
+fn forget(root:&Path,prior:&Value,index:&Value)->Res<()>{
+    for raw in prior.as_object().into_iter().flat_map(|m|m.values()){
+        let Some(rel)=raw.as_str() else{continue};
+        let parts=rel.split('/').collect::<Vec<_>>();
+        if matches!(&parts[..],["skills",_,"SKILL.md"]|["memories",_,"MEMORY.md"])&&parts[1].len()==64
+            &&parts[1].bytes().all(|c|c.is_ascii_hexdigit())&&!index.as_object().unwrap().values().any(|v|v==raw){
+            let path=child(root,rel)?;
+            if path.exists(){fs::remove_file(path).map_err(io_error)?;}
+        }
+    }
+    Ok(())
+}
+/// The catalogue in SOUL.md names entries by number, so they must open before it is switched. Those of the old version
+/// stay, because the robot may keep running or come back with Docker. The next start through LabTwin cleans up.
+/// The index goes first, so that this start knows every file.
+fn prepare_entries(dir:&Path,old:&Value,next:&Value)->Res<()>{
+    let rows=[entries(old)?,entries(next)?].concat();
+    if rows.is_empty(){return Ok(())}
+    let root=child(dir,"state/labrelay")?;
+    let manifest=child(&root,"index.json")?;
+    fs::create_dir_all(&root).map_err(io_error)?;
+    let prior=entry_index(&manifest);
+    let mut index=prior.clone();
+    for (number,relative,_) in &rows{index[number]=json!(relative)}
+    replace(dir,&manifest,index.to_string().as_bytes())?;
+    write_entries(dir,&root,&rows)?;
+    // Older versions named the joined files differently, and the next start would not know them.
+    forget(&root,&prior,&index)?;
+    // A missing original is reported by the next start. It does not hold up the text.
+    let _=crate::evidence::add(dir,next["id"].as_str().unwrap_or(""),&next["materials"]);
+    Ok(())
 }
 fn stage_at(dir:&Path,id:&str)->Res<()>{
     let p=current(dir,id)?;
     crate::evidence::mount(dir,id,&p["materials"])?;
     let root=child(dir,"state/labrelay")?;
     let manifest=child(&root,"index.json")?;
-    let mut index=json!({});
-    if let Some(items)=p["materials"].as_array(){
-        for (i,x) in items.iter().enumerate(){
-            let (folder,file)=if x["kind"]=="skill"{("skills","SKILL.md")}else{("memories","MEMORY.md")};
-            let key=x["key"].as_str().ok_or("资料编号丢失。")?;
-            let relative=format!("{folder}/{key}/{file}");
-            let path=child(&root,&relative)?;
-            fs::create_dir_all(path.parent().unwrap()).map_err(io_error)?;
-            replace(&dir,&path,x["body"].as_str().unwrap_or("").as_bytes())?;
-            index[format!("v{}-{}",p["version"],i+1)]=json!(relative);
-        }
-        for topic in topic_views(items).into_iter().filter(|t|!t.body.is_empty()){
-            let key=crate::evidence::digest(format!("joined:{}:{}",p["version"],topic.body).as_bytes());
-            let relative=format!("memories/{key}/MEMORY.md");
-            let path=child(&root,&relative)?;
-            fs::create_dir_all(path.parent().unwrap()).map_err(io_error)?;
-            replace(dir,&path,topic.body.as_bytes())?;
-            index[format!("v{}-{}",p["version"],topic.entry)]=json!(relative);
-        }
-    }
+    let rows=entries(&p)?;
+    write_entries(dir,&root,&rows)?;
+    let index=Value::Object(rows.into_iter().map(|(number,relative,_)|(number,json!(relative))).collect());
     if root.exists(){
-        let prior=read(&manifest).ok().and_then(|s|serde_json::from_str::<Value>(&s).ok()).unwrap_or(Value::Null);
+        let prior=entry_index(&manifest);
         replace(&dir,&manifest,index.to_string().as_bytes())?;
-        for raw in prior.as_object().into_iter().flat_map(|m|m.values()){
-            let Some(rel)=raw.as_str() else{continue};
-            let parts=rel.split('/').collect::<Vec<_>>();
-            if matches!(&parts[..],["skills",_,"SKILL.md"]|["memories",_,"MEMORY.md"])&&parts[1].len()==64
-                &&parts[1].bytes().all(|c|c.is_ascii_hexdigit())&&!index.as_object().unwrap().values().any(|v|v==raw){
-                let path=child(&root,rel)?;
-                if path.exists(){fs::remove_file(path).map_err(io_error)?;}
-            }
-        }
+        forget(&root,&prior,&index)?
     }
     Ok(())
 }

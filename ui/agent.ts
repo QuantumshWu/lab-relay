@@ -3,9 +3,9 @@ import {installInfo} from "./host.js"
 import {api,type Instance,type Release,type Result} from "./api.js"
 import {checkUpdate,installUpdate,updateRobots} from "./updates.js"
 import {Preferences,Review,type Saved} from "./personal.js"
-import {manageLocal} from "./manage.js"
+import {manageLocal,robotState} from "./manage.js"
 import {deploymentAudience,type Access} from "./audience.js"
-import {action,area,ask,clearNotice,diff,el,fail,info,input,link,note,row,show,space,status,studyLog,summaryLabel,words,wrap} from "./view.js"
+import {action,area,ask,clearNotice,diff,el,fail,info,input,link,note,row,say,show,space,status,studyLog,summaryLabel,words,wrap} from "./view.js"
 import {ComboBox,Dialog,Segmented,command,form,row as setting,titleRow} from "./zlc/fluent/index.js"
 import {privateTest,recordPrivateReceipt} from "./operations.js"
 import qr from "qrcode-generator"
@@ -15,7 +15,7 @@ type Agent={kind:string;available:boolean;version:string;path:string;detail:stri
 type Question={organization?:Invitation;organizationName?:string;access?:Access;interview?:boolean;number?:number;limit?:number;preview?:string;nonce:number;type:string;question:string;options?:string[];action?:string;notes?:string;old?:string;title?:string;body?:string;url?:string;users?:string[];feishuName?:string}
 type ScopeCheck={total:number;granted?:number;state:string;message:string;missing?:string[];pending?:string[]}
 type Preview={epoch:number;from:number;next:number;append:string;tail:string}
-type Snapshot={profileDraft?:Partial<Draft>;materialsApplied?:boolean;creating?:boolean;created?:boolean;study?:{cited:number;total:number;chapters:number;questions:number;chats?:number;uncited?:number};scopeCheck?:ScopeCheck;quick?:boolean;draft?:string;mode?:string;modeWarning?:string;preview?:Preview;environment?:HostState;lastText?:string;run:string;rev:number;kind:string;task:string;id:string;active:boolean;status:string;
+type Snapshot={readingChats?:boolean;retryStudy?:boolean;chatIssues?:string[];studyWork?:number;studyIncremental?:boolean;studyBase?:number;profileDraft?:Partial<Draft>;materialsApplied?:boolean;creating?:boolean;created?:boolean;study?:{cited:number;total:number;chapters:number;questions:number;chats?:number;uncited?:number};scopeCheck?:ScopeCheck;quick?:boolean;draft?:string;mode?:string;modeWarning?:string;preview?:Preview;environment?:HostState;lastText?:string;run:string;rev:number;kind:string;task:string;id:string;active:boolean;status:string;
  activity?:string;steps:{title:string;state:string;detail?:string}[];events:{seq?:number;time:number;text:string;kind:string}[];
  started:number;updated:number;notice:string;report:string;warning?:string;pending?:Question;percent?:number;currentAction?:string}
 
@@ -79,8 +79,13 @@ export class AgentPanel{
   private review?:Review
   private selections=new Map<string,Review>()
   private beforeStudy=""
+  private studyAttempt?:{task:NonNullable<Review["task"]>;request:string}
   private reviewing?:Promise<void>
   private busy=false
+  // What the window is doing right now. It stays open until then.
+  private progress?:string
+  // Saved, but the restart failed: these robots still work with the old version.
+  private unstarted=new Set<string>()
   private generation=0
   private turns:string[]=[]
   private bar=wrap("controls chat-bar")
@@ -112,21 +117,64 @@ export class AgentPanel{
   private footer=wrap("controls")
   private templates=new Segmented(v=>this.prefill(String(v)),"常用提示")
   private composer=wrap("vbox composer",this.templates.root,this.reply,this.footer)
+  private template=""
+  private preparingMemory=false
+  private memoryRequest?:{text:string;id:string;version?:number;selection?:Review;recent?:Awaited<ReturnType<Review["latest"]>>}
   private prefill(key:string){
-    if(this.active)return
-    if(key==="memory"){
-      this.templates.setCurrent(null)
-      void this.selectMemory().catch(fail);return
-    }
+    if(this.active||this.busy||this.preparingMemory)return
+    this.memoryRequest=undefined
+    this.template=key
+    this.templates.setCurrent(key)
+    if(key==="memory"){void this.fillMemory().catch(fail);return}
     const samples:Record<string,string>={
       deploy:"请部署飞书机器人。\n名称沿用飞书，扫码时填写一次。\n自动准备运行环境，沿用我选定的模型与资料。",
       check:"请检查这个机器人的飞书连接、权限、公共镜像和模型。说明缺什么，并帮我处理。"
     }
-    this.templates.setCurrent(key)
     this.reply.value=samples[key]!
     this.reply.rows=key==="deploy"?3:2
     this.reply.focus()
     this.enabled()
+  }
+  private async fillMemory(){
+    const p=this.current(),id=this.selected
+    this.preparingMemory=true;this.enabled()
+    const previous=this.reply.value
+    try{
+      if(!this.review)await this.reviewing
+      if(this.active||id!==this.selected||previous!==this.reply.value)return
+      if(!this.review)throw Error("本机资料还未就绪，请稍后再试。")
+      const chosen=p?.appReady&&this.review.dirty?this.review:undefined
+      const recent=chosen?undefined:await this.review.latest()
+      if(this.active||id!==this.selected||previous!==this.reply.value)return
+      const selection=chosen??(p?.appReady&&recent?.count?recent.next:undefined)
+      const text=chosen?"将我已勾选的资料应用到「"+p!.name+"」。\n更新后的内容为 "+chosen.counts+"。":
+        selection&&recent?"把本机成果中"+recent.scope+"共 "+recent.count+" 章更新到「"+p!.name+"」，保留其他已部署资料。\n发送后先列出这些章节，由你确认。":
+        "增量整理本机新增或变化的记忆与技能，保留已有专题。\n"+(recent?.query?"沿用上次的关键词「"+recent.query+"」。\n":"")+"先保存到本机，暂不发布。"
+      this.memoryRequest={text,id,version:p?.version,selection,recent}
+      this.reply.value=text;this.reply.rows=2;this.reply.focus()
+      this.reply.setSelectionRange(text.length,text.length)
+    }finally{this.preparingMemory=false;this.enabled()}
+  }
+  private async sendMemory(text:string){
+    const request=this.memoryRequest
+    if(!request||request.id!==this.selected||request.version!==this.current()?.version){
+      this.message("LabTwin","当前目标已变化，请重新点「更新记忆与技能」。");return
+    }
+    if(request.selection){
+      const latest=request.recent&&await this.review!.latest()
+      if(text!==request.text){await this.selectMemory(latest?.next??request.selection,"你写的要求不会替你勾选。请在这里核对要用的章节。");return}
+      if(latest&&(latest.revision!==request.recent!.revision||latest.count!==request.recent!.count)){
+        await this.fillMemory();this.message("LabTwin","本机成果有变化，已刷新待发送的内容。");return
+      }
+      await this.applySelection(request.selection,text);return
+    }
+    const recent=request.recent!
+    if(recent.revision&&recent.framework!==5){this.message("LabTwin","旧草稿需要先在「选择记忆与技能」中归档。");return}
+    if(!this.available(this.operator)){await this.settings("operator");return}
+    // The sentence that names the keyword can be removed, and the filter goes with it. Only added words are a request.
+    const query=text.includes("「"+recent.query+"」")?recent.query:"",given=request.text.split("\n")
+    const extra=text.split("\n").map(line=>line.slice(given.find(s=>line.startsWith(s))?.length??0)).join("\n").trim()
+    await this.beginStudy({scope:query?"custom":"all",query,instructions:recent.guide,extra,paths:[],revision:recent.revision},text)
   }
   private async copyScopes(){
     const {manifest}=await api<{manifest:string}>("feishuScopes")
@@ -159,6 +207,7 @@ export class AgentPanel{
     this.host.append(this.bar,this.thread,this.composer)
     this.content.append(note("正在连接本机助手…"))
     this.host.inert=true
+    window.addEventListener("focus",()=>{if(!this.busy)void this.look(30000)})
   }
   async init(){
     try{
@@ -202,7 +251,7 @@ export class AgentPanel{
     this.busy=true;this.host.inert=true
     try{
       clearNotice()
-      this.selected=id;this.reply.value="";this.turns=[];this.snap=undefined
+      this.selected=id;this.reply.value="";this.turns=[];this.snap=undefined;this.template="";this.memoryRequest=undefined
       this.history.replaceChildren();this.live.replaceChildren();this.content.replaceChildren();this.manuscript.hidden=true
       if(!id)await this.freshDraft()
       await this.refresh()
@@ -245,7 +294,44 @@ export class AgentPanel{
     if(!review)return
     const {memory,skill}=review.available
     this.counter.textContent=review.dirty?"已选 "+review.size+" 项 · "+(this.current()?.appReady?"待应用":"待部署"):
+      this.unstarted.has(this.selected)?"已保存，重启后生效":
       review.size?"已生效 "+review.size+" 项":"本机 "+memory+" 条记忆 · "+skill+" 项技能"
+  }
+  // 「管理」 names a problem of the selected robot. One look per occasion, no polling.
+  private manager=action("管理",()=>this.manage(),"quiet","查看运行状态，管理成员、本机机器人和镜像")
+  private fault=""
+  private seen=""
+  private looked=0
+  private flag(fault=""){
+    this.fault=fault
+    this.manager.textContent="管理"+(fault?" · "+fault:"")
+    this.manager.classList.toggle("warning-ink",!!fault)
+  }
+  private async look(pause=0){
+    const p=this.current(),valid=()=>!this.active&&p===this.current()
+    if(!valid()||Date.now()-this.looked<pause)return
+    this.looked=Date.now()
+    let state=p?.appReady?await robotState(p):undefined
+    // The model and Feishu come back by themselves a moment after a start.
+    if(state?.fault&&!state.stopped&&!state.offline&&state.fault!==this.fault&&valid()){
+      this.flag()
+      await new Promise(done=>window.setTimeout(done,20000))
+      if(!valid()||this.busy)return
+      state=await robotState(p!)
+    }
+    if(valid())this.flag(state?.fault)
+  }
+  private told=new Set<string>()
+  // A robot that fails verification is missing from the list. Say so once.
+  private async missing(){
+    const broken=(await api<{id:string;message:string}[]>("issues")).filter(x=>!this.told.has(x.id))
+    for(const {id} of broken)this.told.add(id)
+    if(!broken.length)return
+    const names=await api<{id:string;name:string;feishuName?:string}[]>("localRobots").catch(()=>[])
+    for(const {id,message} of broken){
+      const p=names.find(x=>x.id===id)
+      this.message("LabTwin","「"+(p?.feishuName||p?.name||id)+"」暂时打不开。"+message+"可以在「管理」中查看。")
+    }
   }
   private top(){
     const models=(role:Role)=>{
@@ -255,11 +341,13 @@ export class AgentPanel{
       b.title=agentName(c.kind)+" · "+(model||"客户端默认")
       return b
     }
-    const manage=action("管理",()=>this.manage(),"quiet","管理成员、本机机器人和镜像")
-    manage.classList.add("manage-local")
+    this.manager.classList.add("manage-local")
+    if(this.seen!==this.selected){this.seen=this.selected;this.flag()}
+    void this.look()
+    void this.missing().catch(()=>{})
     const release=this.release
     const update=release?[action("更新到 v"+release.version,()=>this.update(release))]:[]
-    this.bar.replaceChildren(wrap("field-control target-picker",this.picker.root),manage,...update,space(),models("operator"),models("robot"))
+    this.bar.replaceChildren(wrap("field-control target-picker",this.picker.root),this.manager,...update,space(),models("operator"),models("robot"))
     this.reply.placeholder="告诉 "+agentName(this.operator.kind)+" 要做什么…"
   }
   /** After an update first renew the robots in use. Then look for a new version now and again. */
@@ -282,10 +370,11 @@ export class AgentPanel{
     let release:Release|undefined
     try{
       release=await manageLocal(this.selected,async id=>{
-        this.selections.delete(id)
+        this.selections.delete(id);this.unstarted.delete(id)
         recordPrivateReceipt(id,false)
         if(this.last?.id===id)this.last=undefined
         try{
+          localStorage.removeItem("labtwin.left."+id)
           if(localStorage.getItem("labtwin.draft")===id)localStorage.removeItem("labtwin.draft")
         }catch{}
         if(this.selected===id){
@@ -300,18 +389,18 @@ export class AgentPanel{
     if(release)await this.update(release)
   }
   private enabled(){
-    this.submit.disabled=this.busy||!this.reply.value.trim()||this.reply.disabled
+    this.submit.disabled=this.busy||this.preparingMemory||!this.reply.value.trim()||this.reply.disabled
   }
   private idle(){
     this.bar.inert=false;this.templates.root.hidden=false
-    this.templates.setCurrent(null)
-    if(!this.reply.value)this.reply.rows=2
+    if(!this.reply.value){this.template="";this.memoryRequest=undefined;this.reply.rows=2}
+    this.templates.setCurrent(this.template||null)
     this.deploy.title="绑定后将一次申请标配飞书应用权限，包括群消息、文档管理与成员信息。"
     const needsUpdate=this.current()?.runtimeCurrent===false
     this.deploy.textContent=needsUpdate?"应用新版":this.resume?"续办":this.current()?.appReady?"重新部署":"部署"
     this.reply.hidden=false;this.reply.disabled=false
     this.reply.placeholder="告诉 "+agentName(this.operator.kind)+" 要做什么…"
-    const pendingUpdate=this.current()?.appReady&&this.review?.dirty
+    const pendingUpdate=this.current()?.appReady&&(this.review?.dirty||this.unstarted.has(this.selected))
     this.footer.replaceChildren(this.memory,this.counter,space(),...(this.snap?[this.logs]:[]),
       ...(pendingUpdate?[this.updateSelection]:needsUpdate||!this.current()?.appReady||this.resume?[this.deploy]:[]),this.submit)
     this.enabled()
@@ -319,6 +408,8 @@ export class AgentPanel{
   private async settings(role:Role){
     if(this.active||this.busy)return
     const c=this[role].fork()
+    const find=(fresh=false)=>c.prefs.find(c.kind==="claude"?c.custom:"",fresh)
+    void find()
     const isGui=role==="operator"
     const dlg=new Dialog(isGui?"配置助手":"机器人模型")
     dlg.content.classList.add("settings-dialog")
@@ -336,24 +427,32 @@ export class AgentPanel{
       const agent=this.agents.find(a=>a.kind===c.kind)
       const found=this.available(c)
       save.disabled=!found
-      const state=row()
-      detail.replaceChildren(c.prefs.controls(c.kind),state)
+      const state=row(),more=note("")
+      more.hidden=true
+      detail.replaceChildren(c.prefs.controls(c.kind),state,more)
       if(!found){
         const path=input("","本机 CLI 可执行文件路径",1024)
         state.append(note(agent?.detail||"未找到本机客户端。"),path,action("使用此路径",async()=>{
           const custom=path.value.trim().replace(/^"|"$/g,"")
-          await api("agentVerifyEntry",{kind:c.kind,path:custom});c.custom=custom;paint()
+          await api("agentVerifyEntry",{kind:c.kind,path:custom});c.custom=custom;void find();paint()
         }))
       }else if(c.kind==="claude"){
-        const check=async(deadline=0)=>{
-          const result=await api<{ready:boolean}>("claudeStatus",{custom:c.custom}).catch(()=>null)
+        const check=async(signing=false)=>{
+          const now=await api<{ready:boolean;open:boolean}>("claudeStatus",{custom:c.custom}).catch(()=>undefined)
           if(!state.isConnected)return
-          if(result?.ready){state.replaceChildren(status("Claude Code 已就绪","running"));return}
-          if(deadline>Date.now()){window.setTimeout(()=>void check(deadline),2500);return}
-          state.replaceChildren(status("未确认 CLI 登录","warning"),action("登录 Claude Code",async()=>{
+          if(now?.ready){
+            if(signing){await find(true);if(state.isConnected)paint()}
+            else state.replaceChildren(status("Claude Code 已就绪","running"))
+            return
+          }
+          if(signing&&now?.open){window.setTimeout(()=>void check(true),2500);return}
+          state.replaceChildren(status(signing?"登录没有完成":"还没有登录","warning"),action("登录 Claude Code",async()=>{
             await api("claudeLogin",{custom:c.custom})
-            state.replaceChildren(note("等待官方登录…"));void check(Date.now()+180000)
+            state.replaceChildren(note("请在浏览器里确认授权。完成后登录窗口会自动关闭，这里会显示已就绪。"));more.hidden=true
+            void check(true)
           }))
+          more.textContent=signing?"请检查网络和代理设置，再登录一次。":"这里用的是命令行的 Claude Code，和 Claude 桌面应用分开登录。登录一次就行。"
+          more.hidden=false
         }
         void check()
       }
@@ -367,7 +466,7 @@ export class AgentPanel{
     c.remember();this[role]=c;this.top()
     if(decision==="test")await this.start(false,true)
   }
-  private async selectMemory(){
+  private async selectMemory(offer?:Review,hint=""){
     if(this.active||this.busy)return
     if(!this.review){
       const epoch=this.generation
@@ -375,54 +474,85 @@ export class AgentPanel{
       if(this.busy||this.active||epoch!==this.generation)return
       if(!this.review){await this.refresh();return}
     }
-    const baseline=this.review,review=baseline.copy(),p=this.current()
+    const baseline=this.review,review=(offer??baseline).copy(),p=this.current()
     const d=new Dialog("选择记忆与技能")
     d.content.classList.add("import-dialog")
     d.addAction("取消","cancel")
     const apply=d.addAction("确认选择","select","primary")
     const validate=()=>{
-      apply.disabled=apply.hidden=!review.differsFrom(baseline)
+      apply.disabled=apply.hidden=!offer&&!review.differsFrom(baseline)
       apply.textContent="确认选择 · "+review.size
     }
+    if(hint)d.content.append(note(hint))
     d.content.append(review.view(validate,this.operator.value(),d,p?.name??""))
     validate()
     const choice=await d.open()
+    if(review.kept.size){
+      for(const waiting of [baseline,...this.selections.values()])waiting.renew(review.kept)
+      this.paintSelection();this.idle()
+    }
     if(choice==="study"&&review.task){
       if(!this.available(this.operator)){await this.settings("operator");return}
-      const study=review.task
-      await this.work(async()=>{
-        const job=await api<Snapshot>("agentStart",{...this.operator.value(),...study,library:true,task:"distill"})
-        this.message("你","蒸馏个人研究经验"+(study.query?" · "+study.query:"")+(study.conversationIds.length?" · 已选 "+study.conversationIds.length+" 条对话":"")+(study.instructions?"\n"+study.instructions:""))
-        this.beforeStudy=this.reply.value;this.reply.value="";this.reply.rows=2;this.lastEvent=0
-        this.apply(job)
-      })
-      this.poll();return
+      await this.beginStudy(review.task);return
     }
     if(choice!=="select")return
     const key=this.selected||this.draft.id
-    this.review=review
+    this.review=review;review.remember(key)
+    if(offer&&!review.dirty)this.message("LabTwin","没有改动。没有勾选的章节以后不再自动列出。")
+    if(this.template==="memory"&&(offer||this.memoryRequest?.text===this.reply.value)){
+      this.template="";this.memoryRequest=undefined;this.reply.value=""
+    }
     if(review.dirty)this.selections.set(key,review)
     else this.selections.delete(key)
     this.paintSelection()
     this.idle()
   }
-  private async applySelection(){
-    const p=this.current(),pending=this.review
-    if(!p?.appReady||!pending?.dirty||this.busy||this.active)return
-    const state=await api<Result>("status",{id:p.id}).catch(()=>undefined)
-    const restart=p.runtimeCurrent&&!!(state?.running||state?.workRunning)
-    if(restart&&!await ask("应用更新 · "+p.name,"保存所选知识并重启当前机器人，进行中的问答可能中断。","应用并重启"))return
+  private async beginStudy(study:NonNullable<Review["task"]>,request=""){
     await this.work(async()=>{
-      const id=p.id,selection=pending.copy()
-      await selection.includeApprovedCopies(id)
-      await api("saveMaterials",{id,version:p.version,materials:selection.items})
-      this.selections.delete(id)
-      try{
-        await api("knowledgePublished",{id}).catch(e=>this.message("LabTwin","已保存，导出 Markdown 失败。"+String(e)))
-        if(restart)await api("start",{id})
-        this.message("LabTwin","已保存 "+selection.counts+"。"+(restart?"已重启。":"下次启动时生效。"))
-      }finally{await this.refresh()}
+      const job=await api<Snapshot>("agentStart",{...this.operator.value(),...study,library:true,task:"distill"})
+      this.studyAttempt={task:study,request}
+      this.message("你",request||("蒸馏个人研究经验"+(study.query?" · "+study.query:"")+(study.conversationIds?.length?" · 已选 "+study.conversationIds.length+" 条对话":"")+(study.instructions?"\n"+study.instructions:"")))
+      this.beforeStudy=request?"":this.reply.value;this.reply.value="";this.reply.rows=2;this.lastEvent=0
+      this.apply(job)
     })
+    this.poll()
+  }
+  private async applySelection(pending=this.review,request=""){
+    const p=this.current(),again=!!p&&!request&&!pending?.dirty&&this.unstarted.has(p.id)
+    if(!p?.appReady||!pending?.dirty&&!again||this.busy||this.active||this.preparingMemory)return
+    // Docker may take seconds to answer. Another click in that time must not open the same question twice.
+    this.preparingMemory=true;this.enabled()
+    const state=await api<Result>("status",{id:p.id}).catch(()=>undefined)
+    this.preparingMemory=false;this.enabled()
+    if(this.current()!==p||this.busy||this.active)return
+    const restart=again||p.runtimeCurrent&&!!(state?.running||state?.workRunning||this.unstarted.has(p.id))
+    if(request){
+      const answer=await pending!.question(p.name,restart)
+      if(answer==="review"){await this.selectMemory(pending);return}
+      if(answer!=="yes")return
+    }else if(restart&&!await ask("应用更新 · "+p.name,(again?"所选知识已经保存。现在重启当前机器人":"保存所选知识并重启当前机器人")+"，进行中的问答可能中断。",again?"重启":"应用并重启"))return
+    await this.work(async()=>{
+      const id=p.id
+      let done="已重启，更新已生效。"
+      if(!again){
+        const selection=pending!.copy()
+        if(request)this.message("你",request)
+        await selection.includeApprovedCopies(id)
+        await api("saveMaterials",{id,version:p.version,materials:selection.items})
+        this.selections.delete(id)
+        if(request){this.reply.value="";this.template="";this.memoryRequest=undefined}
+        await api("knowledgePublished",{id}).catch(e=>this.message("LabTwin","已保存，导出 Markdown 失败。"+e.message))
+        done="已保存 "+selection.counts+"。"+(restart?"已重启。":"下次启动时生效。")
+      }
+      try{
+        if(restart){await api("start",{id});this.unstarted.delete(id)}
+        this.message("LabTwin",done)
+      }catch(e){
+        this.unstarted.add(id)
+        this.message("LabTwin","已保存，重启没有成功："+(e as Error).message+"\n点「应用更新」可以再试一次。")
+      }
+      await this.refresh()
+    },(again?"正在重启":restart?"正在保存并重启":"正在保存到")+"「"+p.name+"」…")
   }
   private message(by:string,text:string,follow=true){
     if(!text.trim())return
@@ -430,10 +560,14 @@ export class AgentPanel{
     this.history.append(wrap("vbox",note(by),words(text)))
     if(follow)this.thread.scrollTop=this.thread.scrollHeight
   }
-  private async work(fn:()=>Promise<void>){
+  private async work(fn:()=>Promise<void>,progress=""){
     if(this.busy)return
-    this.busy=this.host.inert=true;clearNotice()
-    try{await fn()}finally{this.busy=this.host.inert=false;this.enabled()}
+    this.busy=this.host.inert=true;this.progress=progress;clearNotice()
+    if(progress)say(progress,"task")
+    try{await fn()}finally{
+      if(this.progress)clearNotice()
+      this.busy=this.host.inert=false;this.progress=undefined;this.enabled()
+    }
   }
   private async submitText(){
     const text=this.reply.value.trim()
@@ -446,6 +580,7 @@ export class AgentPanel{
         this.message("你",text);this.reply.value="";if(this.snap?.task!=="distill")this.turns.push("你："+text)
       });return
     }
+    if(this.template==="memory"&&this.memoryRequest){await this.sendMemory(text);return}
     if(/^(?:请|帮我|一键|请帮我|直接)*(?:蒸馏(?:全部|所有|全量)|(?:全部|所有|全量)蒸馏)(?:本机|本地|的|记忆|技能|和|与|及|、|[。！!\s])*$/i.test(text)){
       this.reply.value="";this.enabled()
       await this.selectMemory();return
@@ -482,7 +617,7 @@ export class AgentPanel{
     this.poll()
   }
   private poll(){
-    if(!this.active)return
+    if(!this.active){if(this.snap?.task==="distill")void this.look();return}
     window.setTimeout(async()=>{
       const j=this.snap!
       try{
@@ -533,7 +668,10 @@ export class AgentPanel{
     if(this.active)this.apply(await api<Snapshot>("agentCancel",{run:this.snap!.run}))
   }
   async close(){
-    if(this.busy)return false
+    if(this.busy){
+      if(this.progress!==undefined)say((this.progress||="正在处理…")+"完成后才能关闭窗口。","task")
+      return false
+    }
     if(this.active){await this.stop();return false}
     if((this.reply.value.trim()||this.selections.size)&&!await ask("关闭窗口",this.selections.size?"未应用的勾选会随窗口关闭而丢失，蒸馏草稿仍保留。":"这条消息还没发送。","关闭"))return false
     return true
@@ -683,19 +821,41 @@ export class AgentPanel{
         this.manuscript.hidden=true
         this.message("LabTwin",j.notice||"本轮蒸馏已结束。")
         if(j.report&&j.report!==j.notice&&j.report!==j.lastText)this.message(assistant,j.report)
-        this.reply.value=this.beforeStudy;this.beforeStudy=""
-        this.content.append(row(action(j.status==="completed"?"查看并选择成果":"继续整理",()=>this.selectMemory()),
+        if(j.chatIssues?.length){
+          const issues=disclosure("未纳入的对话 · "+j.chatIssues.length,words(j.chatIssues.join("\n")))
+          if(j.chatIssues.length===1)issues.open=true
+          this.content.append(issues)
+        }
+        if(!this.reply.value.trim())this.reply.value=this.beforeStudy
+        this.beforeStudy=""
+        const retry=j.retryStudy?this.studyAttempt:undefined
+        if(retry){
+          this.content.append(row(action("改选资料",()=>this.selectMemory()),space(),
+            action("重试本轮",()=>this.beginStudy(retry.task,retry.request),"primary")))
+        }else this.content.append(row(action(j.status==="completed"?"查看并选择成果":"继续整理",()=>this.selectMemory()),
           ...(j.status==="completed"?[action("打开成果",()=>api("knowledgeFolder",{library:true}))]:[])))
         this.idle()
         this.content.scrollIntoView({block:"nearest"})
         return
       }
+      if(j.readingChats){
+        this.live.append(words(j.notice))
+        this.reply.hidden=this.reply.disabled=true
+        this.stopButton.textContent="停止读取"
+        this.footer.replaceChildren(this.logs,space(),this.stopButton)
+        if(nearEnd)this.thread.scrollTop=this.thread.scrollHeight
+        return
+      }
+      if(j.chatIssues?.length)this.live.append(note("已跳过 "+j.chatIssues.length+" 条无法读取的对话，其余资料继续整理。"))
       if(j.draft)this.live.append(note(assistant),words(j.draft))
       if(j.modeWarning)this.live.append(note(j.modeWarning))
       if(j.study){
         const s=j.study
         const n=this.received+(j.preview?.tail.length??0)
-        this.live.append(note("本轮 "+s.total+" 份 · 已保存 "+s.chapters+" 章"+(s.cited?" · 引用 "+s.cited+" 份":"")+(n?" · 已接收 "+n.toLocaleString("zh-CN")+" 字符":"")+(s.questions?" · 访谈 "+s.questions+"/10":"")))
+        const count=j.studyWork??s.total
+        const scope=j.studyIncremental?"增量蒸馏 · "+count+" 份变化资料":"本轮 "+count+" 份"
+        const saved=j.studyIncremental?" · 已新增 "+Math.max(0,s.chapters-(j.studyBase??0))+" 章":" · 已保存 "+s.chapters+" 章"
+        this.live.append(note(scope+saved+(n?" · 已接收 "+n.toLocaleString("zh-CN")+" 字符":"")+(s.questions?" · 访谈 "+s.questions+"/10":"")))
       }
     }
     if(!active){

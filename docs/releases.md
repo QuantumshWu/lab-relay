@@ -16,9 +16,11 @@ npm run build:team -- "D:\Private\invitation.jpg" --expires YYYY-MM-DD --phone +
 
 **应用内一键更新**　程序内置了发布仓库和签名公钥。它在打开时和之后每六小时查看一次最新的正式 Release，有新版才在窗口上方显示「更新到 v…」。只有本人点击并确认后才会下载和替换，不会自行更新。首次部署只需 LabTwin.exe，统一镜像的校验信息已经内置。若程序包含实验室私有代码，请沿用组织内部的软件分发方式。1.6.11 及更早的版本没有这个按钮，需要最后手动替换一次。
 
-公共运行镜像与 Windows EXE 分开发布。镜像变更时先发布 [GHCR 镜像](image.md)，再用得到的仓库及固定摘要构建 EXE。仅更新任务说明时不用重建镜像。旧渠道中依赖 run_action 的 0.4 任务说明不兼容，请发布新版任务说明或取消旧订阅使用内置版本。签名任务说明会直接影响本机助手执行的内容，发布前需审阅其权限要求和操作范围。
+公共运行镜像与 Windows EXE 分开发布。镜像变更时先发布 [GHCR 镜像](image.md)，再用得到的仓库及固定摘要构建 EXE。仅更新任务说明时不用重建镜像。旧渠道中依赖 run_action 的 0.4 任务说明不兼容，请发布新版任务说明，或删除 `%LOCALAPPDATA%\LabTwin\update-channel.json` 使用内置版本。签名任务说明会直接影响本机助手执行的内容，发布前需审阅其权限要求和操作范围。
 
 ## 第一次建立发布渠道
+
+签名渠道的工具和校验代码仍然保留，当前窗口没有订阅入口。只发布公开 Release 时，可跳过本节、下一节的签名命令和「只更新任务技能」，直接上传 `dist/public/LabTwin.exe`。
 
 由发布者在安装了 Node.js 的 Windows 主机上操作。在项目根目录运行以下示例前，先把 `your-lab/lab-relay` 换成实验室真实仓库。密钥目录必须在代码仓库之外，并限制仅发布者可读。
 
@@ -48,7 +50,7 @@ $keyDir = Join-Path $env:LOCALAPPDATA 'LabTwinReleaseKeys'
 node tools/release.mjs sign $keyDir dist/public/LabTwin.exe dist/release
 ```
 
-输出目录必须为空。脚本只在本地生成 `LabTwin.exe` 和 `labrelay.json`。发布者将这两个文件上传至指定仓库的正式 Release，标签严格采用 `v主版本.次版本.修订号`，并标为最新正式版。不要覆盖已发布过的版本，修订应递增版本号。GitHub 的[最新发行附件链接](https://docs.github.com/en/repositories/releasing-projects-on-github/linking-to-releases)负责指向当前清单。
+输出目录必须为空。脚本只在本地生成 `LabTwin.exe` 和 `labrelay.json`。发布者将这两个文件上传至指定仓库的正式 Release，标签严格采用 `v主版本.次版本.修订号`，并标为最新正式版。「管理」中的新版提示只认这种标签。不要覆盖已发布过的版本，修订应递增版本号。GitHub 的[最新发行附件链接](https://docs.github.com/en/repositories/releasing-projects-on-github/linking-to-releases)负责指向当前清单。
 
 ## 只更新任务技能
 
@@ -69,9 +71,9 @@ node tools/release.mjs skills $keyDir 7
 
 检查更新时，程序通过系统 curl 从 GitHub 拉取公开清单，校验仓库和公钥签名。网络走 Windows 的代理设置。检查过程不上传本机实例信息，连不上 GitHub 时不打扰，在「管理」里手动点「检查更新」才会提示原因。
 
-成员点「更新到 v…」并确认后，程序按签名版本拼出固定的发行附件路径，校验文件长度和 SHA-256。核对无误才替换：旧程序先改名为 `LabTwin.replaced`，新程序放到原来的位置并打开，旧文件随后删除。文件名和快捷方式都不变。任何一步失败都保留原程序。程序所在文件夹不可写时，新版会放到 `%LOCALAPPDATA%\LabTwin\updates` 下独立目录，并打开文件夹供成员手动替换。
+成员点「更新到 v…」并确认后，程序按签名版本拼出固定的发行附件路径，校验文件长度和 SHA-256。核对无误才替换：旧程序先改名为 `LabTwin.replaced`，新程序放到原来的位置并打开，旧文件随后删除。文件名带版本号时（如 `LabTwin-1.7.0.exe`），会跟着改成新的版本号，指向它的快捷方式要重新建。不带版本号时，文件名和快捷方式都不变。任何一步失败都保留原程序。程序所在文件夹不可写时，新版会放到 `%LOCALAPPDATA%\LabTwin\updates` 下独立目录，并打开文件夹供成员手动替换。
 
-重新打开后，正在运行的机器人会依次换成新版：先准备镜像，再停机、备份并替换公共模板，然后启动。没有运行的机器人保持原样，之后选中它点「应用新版」。每个实例的个人知识分别管理。
+重新打开后，正在运行的机器人会依次换成新版：先准备镜像，再停机、备份并替换公共模板，然后启动。没有运行的机器人保持原样，「管理」会标出「需要应用新版」，之后选中它点「应用新版」。未更新的机器人在电脑重启后不能回答。每个实例的个人知识分别管理。
 
 使用新版本的独立目录创建机器人。只在当前版本创建的机器人上验证部署和续办。
 
@@ -83,7 +85,7 @@ node tools/release.mjs skills $keyDir 7
 
 ### 发行完整性与测试范围
 
-更新程序使用 [Windows BCrypt](https://learn.microsoft.com/en-us/windows/win32/api/bcrypt/nf-bcrypt-bcryptverifysignature) 校验 RSA-PSS、SHA-256 和 32 字节盐。签名数据按 UTF-8 编码，依次写入 `LabTwin-release-v1`、仓库名称、三段式版本号、`LabTwin.exe`、文件字节数、SHA-256 小写十六进制。每项末尾均为单个 LF。签名使用无填充 Base64URL。清单不能指定任意下载地址、程序参数或目标目录。
+签名渠道使用 [Windows BCrypt](https://learn.microsoft.com/en-us/windows/win32/api/bcrypt/nf-bcrypt-bcryptverifysignature) 校验 RSA-PSS、SHA-256 和 32 字节盐。签名数据按 UTF-8 编码，依次写入 `LabTwin-release-v1`、仓库名称、三段式版本号、`LabTwin.exe`、文件字节数、SHA-256 小写十六进制。每项末尾均为单个 LF。签名使用无填充 Base64URL。清单不能指定任意下载地址、程序参数或目标目录。
 
 这是 LabTwin 自有发行核验机制。Windows Authenticode 证书签名、首次安装包来源验证和组织软件审批仍需分别处理。该机制也无法替你审核发布者所签代码。
 

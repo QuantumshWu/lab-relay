@@ -158,6 +158,23 @@ class HTTPBridge(unittest.TestCase):
                 self.assertEqual(status, 200)
                 self.assertEqual(response["choices"][0]["message"]["content"], f"答{n}")
 
+    def test_only_a_broken_or_lost_reply_is_an_http_error(self):
+        said = "CLI 登录不可用或已过期。请在本机独立打开对应 CLI，完成登录后重试。"
+        with ThreadPoolExecutor(1) as pool:
+            def ask(reply, **more):
+                job = pool.submit(self.post, {**message("你好", ["lab_shell"]), **more})
+                key = self.inbox.get(timeout=3)["request_id"]
+                if reply is None:self.proc.stdin.close()
+                else:self.send({"request_id": key, **reply})
+                return job.result(timeout=4)
+            status, body = ask({"action": "error", "message": said})
+            self.assertEqual((status, body["choices"][0]["finish_reason"]), (200, "stop"))
+            self.assertTrue(body["choices"][0]["message"]["content"].startswith(said + "\n"))
+            status, body = ask({"action": "error", "message": said}, labtwin_coder="codex", labtwin_research=True)
+            self.assertEqual((status, body), (200, {"labtwin_error": said + "不要重复有副作用的任务。"}))
+            self.assertEqual(ask({"action": "answer"})[0], 502)
+            self.assertEqual(ask(None)[0], 502)
+
     def test_compile_validates_source_before_forwarding(self):
         for bad in (None, "", "文" * 50001):
             status, result = self.post({"source": bad}, "/v1/compile")

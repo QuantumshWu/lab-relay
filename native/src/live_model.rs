@@ -1,6 +1,16 @@
-//! Model transport used only for visible Hermes responses. A tool request,
-//! delegation, private working note or JSON envelope is never a display delta.
+//! Model transport for visible Hermes responses and for every Codex turn. A tool
+//! request, delegation, private working note or JSON envelope is never a display delta.
 use super::*;
+
+const OLD_CODEX:&str="Codex 版本过旧。请在运行 LabTwin 的电脑上更新到 0.179.0 或更新版本。";
+/// Codex before 0.179.0 ignores the isolation and gives every thread the owner's own
+/// global instructions and private tool servers. Only their presence matters here.
+fn exposed(reply:&Value,home:Option<PathBuf>)->bool{
+    reply["isolatedDynamicTools"]!=true&&home.is_none_or(|p|["AGENTS.md","AGENTS.override.md"].iter().any(|f|
+        match fs::metadata(p.join(f)){Ok(m)=>m.len()>0,Err(e)=>e.kind()!=std::io::ErrorKind::NotFound})||
+        fs::read(p.join("config.toml")).is_ok_and(|v|String::from_utf8_lossy(&v).lines()
+            .any(|l|!l.trim_start().starts_with('#')&&l.contains("mcp_servers"))))
+}
 
 fn answer_prefix(raw:&str)->Option<String>{
     let raw=raw.trim_start();
@@ -39,9 +49,9 @@ pub(super) fn generate(mut cmd:Command,codex:bool,input:&str,media:&[Value],sett
         closed:&AtomicBool,seconds:u64,preview:&dyn Fn(&str))->Res<String>{
     let cwd=work()?;
     let mut child=cmd.current_dir(&cwd).stdin(Stdio::piped()).stdout(Stdio::piped())
-        .stderr(Stdio::piped()).spawn().map_err(|_|"无法启动本机模型客户端。")?;
+        .stderr(Stdio::piped()).spawn().map_err(|_|LAUNCH)?;
     let owner=match crate::jobs::contain(&child){
-        Ok(h)=>h,Err(e)=>{let _=child.kill();let _=child.wait();return Err(e)}
+        Ok(h)=>h,Err(_)=>{let _=child.kill();let _=child.wait();return Err(LAUNCH.into())}
     };
     let err=stream(child.stderr.take().ok_or(INVALID)?);
     let mut writer=child.stdin.take().ok_or(INVALID)?;
@@ -97,6 +107,7 @@ pub(super) fn generate(mut cmd:Command,codex:bool,input:&str,media:&[Value],sett
                         continue
                     }
                     Some(2)=>{
+                        if exposed(&msg["result"],crate::materials::home("codex")){return Err(OLD_CODEX.into())}
                         primary=msg["result"]["thread"]["id"].as_str().ok_or(INVALID)?.to_owned();
                         let schema:Value=serde_json::from_str(SHAPE).map_err(|_|INVALID)?;
                         send(w,json!({"id":3,"method":"turn/start","params":{"threadId":primary,
@@ -141,13 +152,13 @@ pub(super) fn generate(mut cmd:Command,codex:bool,input:&str,media:&[Value],sett
                 }
             }
         }
-        Err(if closed.load(Ordering::Acquire){"本轮生成已停止。"}else if start.elapsed().as_secs()>=seconds{
-            "本机模型等待超时。"
-        }else{INVALID}.into())
+        Err(if closed.load(Ordering::Acquire){"本轮生成已停止。"}else if start.elapsed().as_secs()>=seconds{SLOW}else{INVALID}.into())
     })();
     let _=child.kill();let _=child.wait();drop(owner);
-    if result.as_ref().err().is_some_and(|s|s==INVALID)&&err.is_finished(){
-        let diagnostic=err.join().unwrap_or_default();
+    if result.as_ref().err().is_some_and(|s|s==INVALID){
+        // The pipe ends shortly after the process tree.
+        for _ in 0..50{if err.is_finished(){break}thread::sleep(Duration::from_millis(20));}
+        let diagnostic=if err.is_finished(){err.join().unwrap_or_default()}else{vec![]};
         if !diagnostic.is_empty(){return Err(cli::failure(&String::from_utf8_lossy(&diagnostic)))}
     }
     result
@@ -156,6 +167,27 @@ pub(super) fn generate(mut cmd:Command,codex:bool,input:&str,media:&[Value],sett
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn the_owners_instructions_need_an_isolated_thread(){
+        let home=env::temp_dir().join(format!("labtwin-codex-home-{}",std::process::id()));
+        fs::create_dir(&home).unwrap();
+        let old=json!({"thread":{"id":"1"}});
+        assert!(!exposed(&old,Some(home.clone())));
+        fs::write(home.join("AGENTS.md"),"").unwrap();
+        assert!(!exposed(&old,Some(home.clone())));
+        for name in ["AGENTS.md","AGENTS.override.md"]{
+            fs::write(home.join(name),"x").unwrap();
+            assert!(exposed(&old,Some(home.clone()))&&exposed(&json!({"isolatedDynamicTools":false}),Some(home.clone())));
+            assert!(!exposed(&json!({"isolatedDynamicTools":true}),Some(home.clone())));
+            fs::remove_file(home.join(name)).unwrap();
+        }
+        assert!(exposed(&old,None));
+        for (text,private) in [("model=\"gpt-5.4\"\n# [mcp_servers.notes]\n",false),("model=\"gpt-5.4\"\n[mcp_servers.notes]\n",true)]{
+            fs::write(home.join("config.toml"),text).unwrap();
+            assert_eq!(exposed(&old,Some(home.clone())),private);
+        }
+        assert!(!exposed(&json!({"isolatedDynamicTools":true}),Some(home.clone())));
+        fs::remove_dir_all(home).unwrap();
+    }
     #[test]fn pictures_follow_the_prompt_in_the_form_of_each_client(){
         let media=[json!({"name":"图片 1","mime":"image/png","data":"QUJD"}),json!({"name":"语音 1","mime":"audio/wav","data":"QUJD"})];
         let codex=parts(true,"问题",&media);

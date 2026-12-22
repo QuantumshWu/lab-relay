@@ -7,6 +7,7 @@ use std::io::Read;
 use std::os::windows::process::CommandExt;
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -16,7 +17,7 @@ const NO_WINDOW: u32 = 0x08000000;
 
 const BAD_PATH: &str = "请选择本机对应的 CLI 可执行文件或官方 npm 包中的入口脚本。不能使用命令、参数、网络路径或 .cmd 文件。";
 const BAD_VERSION: &str = "找到文件，但无法确认 CLI 版本。请在本机检查安装，或重新选择可运行的 CLI。";
-const OLD_CLAUDE: &str = "请使用支持本机双向对话的 Claude Code 2.1.199 或更新版本。";
+pub(crate) const OLD_CLAUDE: &str = "Claude Code 版本过旧。请在运行 LabTwin 的电脑上更新到 2.1.248 或更新版本。";
 
 #[derive(Clone, Copy, Eq, PartialEq, Debug)]
 enum Kind { Codex, Claude }
@@ -268,7 +269,7 @@ fn semver(s: &str) -> Option<(u32, u32, u32)> {
 }
 
 fn compatible(kind: Kind, version: &str) -> bool {
-    kind != Kind::Claude || semver(version).is_some_and(|v| v >= (2,1,199))
+    kind != Kind::Claude || semver(version).is_some_and(|v| v >= (2,1,248))
 }
 
 fn parse_version(kind: Kind, text: &str) -> Option<String> {
@@ -292,7 +293,7 @@ fn resolve(kind: Kind, custom: &str) -> Res<(Entry, String)> {
         return Ok((entry, version));
     }
     let mut old = None;
-    let mut detail = "未找到本机 CLI。请安装后重新检测，或指定 CLI 的完整路径。".to_string();
+    let mut detail = "未找到本机 CLI。请安装后重新打开 LabTwin，也可以在「机器人模型」或「配置助手」中指定 CLI 的完整路径。".to_string();
     for path in candidates(kind).into_iter().filter(|p| local(p) && p.is_file()).take(8) {
         let entry = match Entry::validate(kind, path) {
             Ok(entry) => entry,
@@ -328,21 +329,53 @@ pub fn discover() -> Value {
 
 /// Return a command for the already selected, validated local client. Callers
 /// provide fixed argv. Bot questions are sent through stdin only.
+// History is a foreground operation. Keep only the desktop context inherited
+// normally by this process; never borrow a token or another process's handles.
+pub(crate) fn history_client()->Res<Command>{
+    let (entry,version)=resolve(Kind::Codex,"")?;
+    if !compatible(Kind::Codex,&version){return Err("请更新本机 Codex。".into())}
+    Ok(entry.command())
+}
 pub(crate) fn selected(kind:&str,custom:&str)->Res<Command>{
     let k=Kind::parse(kind)?;
     let (entry,version)=resolve(k,custom)?;
     if !compatible(k,&version){return Err(OLD_CLAUDE.into())}
     let mut cmd=entry.command();
-    if k==Kind::Codex{detach_desktop(&mut cmd)}
+    if k==Kind::Codex{detach_desktop(&mut cmd)}else{follow_windows_proxy(&mut cmd)}
     Ok(cmd)
 }
-// A foreground console is needed for the owner's interactive vendor login.
-// LabTwin never reads the browser code or the account credentials.
+/// Claude Code takes a proxy from these variables only. Codex also reads the one set in Windows by itself.
+fn follow_windows_proxy(cmd:&mut Command){
+    let set=|k:&str|env::var_os(k).is_some_and(|v|!v.is_empty());
+    if ["HTTPS_PROXY","HTTP_PROXY","ALL_PROXY"].into_iter().any(set){return}
+    if let Some(proxy)=crate::update::system_proxy(){cmd.envs(proxy_env(&proxy,set("NO_PROXY")));}
+}
+fn proxy_env(proxy:&str,exceptions:bool)->Vec<(&'static str,String)>{
+    let mut vars=vec![("HTTPS_PROXY",proxy.to_owned()),("HTTP_PROXY",proxy.to_owned())];
+    if !exceptions{vars.push(("NO_PROXY","localhost,127.0.0.1,::1".into()));}
+    vars
+}
+static LOGIN:Mutex<Option<Child>>=Mutex::new(None);
+pub fn login_open()->bool{
+    LOGIN.lock().unwrap_or_else(|e|e.into_inner()).as_mut().is_some_and(|c|matches!(c.try_wait(),Ok(None)))
+}
+// A foreground console is needed for the owner's interactive vendor login. It stays open after a failure, so that
+// the reason can be read. LabTwin never reads the browser code or the account credentials.
 pub fn login_claude(custom:&str)->Res<Value>{
-    let mut cmd=selected("claude",custom)?;
-    cmd.current_dir(crate::data()?).creation_flags(0x00000010)
-        .args(["auth","login"]).spawn().map_err(|_|"无法打开 Claude Code 登录窗口。")?;
+    if login_open(){return Ok(json!({}))}
+    let child=login_command(&selected("claude",custom)?).current_dir(crate::data()?).creation_flags(0x00000010)
+        .spawn().map_err(|_|"无法打开 Claude Code 登录窗口。")?;
+    *LOGIN.lock().unwrap_or_else(|e|e.into_inner())=Some(child);
     Ok(json!({}))
+}
+fn login_command(client:&Command)->Command{
+    let program=std::iter::once(client.get_program()).chain(client.get_args())
+        .map(|s|format!("\"{}\"",s.to_string_lossy())).collect::<Vec<_>>().join(" ");
+    // cmd.exe reads switches from its own path too: "System32/cmd.exe" would mean /c md.exe.
+    let mut cmd=crate::system(r"System32\cmd.exe");
+    for (k,v) in client.get_envs(){if let Some(v)=v{cmd.env(k,v);}else{cmd.env_remove(k);}}
+    cmd.raw_arg(format!("/d /s /c \"{program} auth login || pause\""));
+    cmd
 }
 fn detach_desktop(cmd:&mut Command){
     if env::var_os("CODEX_APP_TOOLS_PIPE_PATH").is_some(){
@@ -451,48 +484,67 @@ pub fn spawn(kind:&str,custom:&str,work:&Path,bridge:Option<&str>,settings:&serd
     }else{
         configure(&mut cmd,kind,exe.to_str().ok_or("无法取得本机程序路径。")?,bridge,work);
     }
-    if kind==Kind::Claude {crate::preferences::command(&mut cmd,"claude",settings,true);}
+    if kind==Kind::Claude {follow_windows_proxy(&mut cmd);crate::preferences::command(&mut cmd,"claude",settings,true);}
     cmd.spawn().map_err(|_|"本机助手未能启动，请核对客户端版本、位置和程序权限。".into())
 }
 
-/// Convert CLI failure output to a small, non-reflective category for the GUI.
-/// Neither raw JSON nor command lines, tokens, user names or paths are emitted.
+/// Convert CLI failure output to one fixed sentence. Members read it in the
+/// chat, the owner in the window. Neither raw JSON nor command lines, tokens,
+/// user names or paths are emitted.
 pub fn failure(output: &str) -> String {
-    let text = output.to_ascii_lowercase();
+    // Claude Code describes an overload as "not your usage limit".
+    let text = output.to_ascii_lowercase().replace('\\',"").replace("not your usage limit","");
     let has = |terms:&[&str]| terms.iter().any(|s| text.contains(s));
+    // A bare number may just as well be a duration or part of an id.
+    let http = |codes:&[u16]| codes.iter().any(|n| ["error: ","code: ","status: ","status ","http ","(","status\":","statuscode\":"]
+        .iter().any(|s| text.contains(&format!("{s}{n}"))));
     if has(&["unknown option","unknown argument","unrecognized option","unexpected argument",
-        "not a recognized subcommand","invalid value for","unrecognized subcommand"]) {
-        "CLI 版本不支持所需交互协议。请更新所选 CLI 后重新检测。"
-    } else if has(&["not logged in","not authenticated","login required","please log in","please run /login",
-        "codex login","authentication failed","authentication_error","invalid api key","incorrect api key",
-        "invalid_api_key","unauthorized","401 unauthorized","token has expired","expired token","refresh_token_reused"]) {
-        "CLI 登录不可用或已过期。请在本机独立打开对应 CLI，完成登录后重试。"
-    } else if has(&["rate_limit","rate limit","usage limit","too many requests","quota","credit balance",
-        "insufficient credits","overloaded_error","429"]) {
-        "服务限流或当前额度不足。请在对应 CLI 中确认可用额度或稍后重试。"
-    } else if has(&["400 bad request","error code: 400","http 400","status 400"]) {
-        "模型服务拒绝了本次请求（400）。请核对客户端的模型设置及服务地址。"
+        "not a recognized subcommand","invalid value for","unrecognized subcommand","needs an update","requires a newer version"]) {
+        "Codex 或 Claude Code 的版本不支持所需功能。请在运行 LabTwin 的电脑上更新，然后重试。"
+    } else if http(&[402]) || has(&["usage limit","usage_limit","usagelimit","hit your ","hour limit","weekly limit","session limit",
+        "spend limit","spendlimit","spend cap","extra usage","usage credits","quota","credit balance",
+        "insufficient credits","out of credits","billing"]) {
+        "模型账号的可用额度已用完。请等额度恢复后再试，或在 LabTwin 中改选模型。"
+    } else if http(&[401]) || has(&["not logged in","not authenticated","login required","login is required","please log in","log in again",
+        "sign in again","run /login","codex login","failed to authenticate","authentication failed","authentication_error","invalid api key",
+        "incorrect api key","invalid_api_key","unauthorized","token has expired","expired token","refresh_token","could not be refreshed"]) {
+        "Codex 或 Claude Code 的登录不可用或已过期。请在运行 LabTwin 的电脑上重新登录，然后重试。"
+    } else if http(&[413]) || has(&["contextwindowexceeded","context_length","context window","prompt is too long","prompt too long",
+        "input too long","request_too_large"]) {
+        "内容超出模型可处理的长度。请缩短问题或资料后重新开始。"
+    } else if has(&["flagged for possible","safeguards flagged","usage policy","cyberpolicy","biopolicy","policyviolation","content_filter"]) {
+        "模型服务按自己的安全规则拒绝了本次内容。请换一种说法后再试。"
+    } else if has(&["model_not_found","modelnotfound","model not found","model is not supported","model is not available",
+        "issue with the selected model","have access to","unknown model","unsupported model","invalid model","is not available with the claude",
+        "not_found_error","permission_error","use your claude subscription","upgrade to plus","organization has been disabled"]) {
+        "所选模型不可用，或当前账号没有使用权限。请核对订阅，或在 LabTwin 中改选模型。"
+    } else if http(&[429,500,502,503,504,529]) || has(&["rate limit","rate_limit","ratelimit","too many requests","limiting requests",
+        "overloaded","at capacity","capacity unavailable","capacity is unavailable","capacityunavailable","flexunavailable","high demand",
+        "high load","temporarily unavailable","service unavailable","internal server error","internalservererror"]) {
+        "模型服务繁忙或请求过于频繁。请过几分钟再试。"
+    } else if http(&[400]) || has(&["400 bad request","badrequest","invalid_request_error"]) {
+        "模型服务拒绝了本次请求（400）。请在运行 LabTwin 的电脑上核对模型设置和服务地址。"
     } else if has(&["<html","<!doctype html"]) {
-        "模型服务返回了网页。请核对 CLI 连接的服务地址和代理。"
+        "模型服务返回了网页，没有回答。请在运行 LabTwin 的电脑上核对服务地址和代理。"
     } else if has(&["untrusted","not a trusted","directory is not trusted","not in a trusted",
         "trust this","project trust","--trust","trusted workspace"]) {
-        "本机 CLI 未信任该任务目录。请在 CLI 中核对项目与信任策略，向导不会自动更改信任。"
+        "Codex 或 Claude Code 没有信任该任务目录。请在运行 LabTwin 的电脑上核对它的信任设置，LabTwin 不会自动更改。"
+    } else if http(&[403,407]) || has(&["error sending request","network error","connection refused","connection reset","connection error",
+        "connection timed out","connection closed before","mid-response","unable to connect","failed to fetch","fetch failed","getaddrinfo",
+        "enotfound","etimedout","econnreset","econnrefused","dns error","certificate","tls handshake","proxy","disconnected",
+        "connectionfailed","unsupported_country","country, region","request not allowed"]) {
+        "无法连接模型服务。请检查运行 LabTwin 的电脑的网络和代理，恢复后重试。"
     } else if has(&["permission denied","access denied","access is denied","not permitted",
         "approval required","permission_denied","permission was denied","not allowed by","forbidden",
         "blocked by policy","enterprise policy","managed policy","os error 5"]) {
-        "操作被本机权限或组织策略拒绝。请查看本机客户端的审批与工作区设置。"
-    } else if has(&["context_length","context window","prompt is too long","prompt too long","input too long"]) {
-        "任务超出模型可处理的长度。请缩短资料后重新开始。"
+        "操作被本机权限或组织策略拒绝。请在运行 LabTwin 的电脑上查看 Codex 或 Claude Code 的权限设置。"
     } else if has(&["timed out","timeout","deadline exceeded"]) {
-        "请求超时。请检查网络和待确认的操作，先核实已完成的动作再重试。"
+        "请求超时。请检查网络和待确认的操作，先核实已完成的部分再重试。"
     } else if has(&["mcp startup","mcp client","mcp server","mcp error","mcp transport",
         "failed to initialize","failed to connect to labrelay","handshake","transport closed"]) {
-        "本机 MCP 连接未建立或已关闭。请保持向导运行并核对 CLI 的本机 MCP 策略。"
-    } else if has(&["error sending request","network error","connection refused","connection reset",
-        "failed to fetch","getaddrinfo","dns error","certificate","proxy error","econnrefused","disconnected"]) {
-        "无法连接模型服务。请在同一电脑检查 CLI 的网络、代理和证书配置。"
+        "Codex 或 Claude Code 与 LabTwin 窗口的连接没有建立或已关闭。请保持 LabTwin 打开，然后重试。"
     } else {
-        "CLI 未完成本次任务。请在本机检查 CLI 版本、登录和 MCP 支持，再核实已完成的动作。"
+        "Codex 或 Claude Code 没有完成本次请求。请稍后重试。如果反复出现，请在运行 LabTwin 的电脑上检查它的登录和版本。"
     }.to_string()
 }
 
@@ -500,6 +552,20 @@ pub fn failure(output: &str) -> String {
 mod tests {
     use super::*;
 
+    #[test]fn sign_in_line_and_proxy_for_claude(){
+        // A client that cannot sign in: its own message, then the window waits for a key.
+        let dir=env::temp_dir().join(format!("labtwin login & {}",std::process::id()));fs::create_dir_all(&dir).unwrap();
+        let program=dir.join("no client.exe");fs::copy(crate::system(r"System32\where.exe").get_program(),&program).unwrap();
+        let mut client=Command::new(&program);client.args(["/q"]).env("LABTWIN_SEEN","1");
+        let cmd=login_command(&client);assert!(cmd.get_envs().any(|(k,_)|k=="LABTWIN_SEEN"));
+        let shown=|mut cmd:Command|cmd.stdin(Stdio::null()).stderr(Stdio::null()).output().unwrap().stdout.len();
+        let waited=shown(cmd);fs::remove_dir_all(&dir).unwrap();
+        assert!(waited>10,"{waited}");
+        assert_eq!(proxy_env("http://127.0.0.1:7897",true).len(),2);
+        assert!(failure("API Error: Request blocked before it reached Anthropic's API (HTTP 403) · the network this request came from isn't allowed · signing in again won't change this").contains("网络和代理"));
+        let vars=proxy_env("http://127.0.0.1:7897",false);
+        assert!(vars[0]==("HTTPS_PROXY","http://127.0.0.1:7897".into())&&vars[2].1.contains("127.0.0.1"));
+    }
     #[test]fn preserve_explicit_study_endpoints(){
         assert!(default_transport_config("service_tier = 'default'\n[windows]\nsandbox='unelevated'"));
         for text in ["model_provider = 'myservice'","[model_providers.fixture]","profile='pilot'","[profiles.research]","openai_base_url='example'","base_url='here'"]{
@@ -545,7 +611,7 @@ mod tests {
         assert_eq!(parse_version(Kind::Claude,"2.1.232 (Claude Code)").as_deref(),Some("2.1.232"));
         assert!(parse_version(Kind::Claude,"codex-cli 0.178.0").is_none());
         assert!(parse_version(Kind::Codex,"codex-cli 1.2.3 token=other").is_none());
-        assert!(!compatible(Kind::Claude,"2.1.198"));
+        assert!(!compatible(Kind::Claude,"2.1.247"));
         assert!(compatible(Kind::Claude,"2.1.248"));
         assert!(compatible(Kind::Claude,"2.2.0"));
     }
@@ -574,11 +640,43 @@ mod tests {
     }
 
     #[test]
-    fn failures_are_sanitized() {
-        for sample in ["401 Unauthorized","MCP client failed","project trust","unknown option",
-            "access denied","quota","timed out","network error",""] {
-            let shown = failure(&format!("{sample} C:\\private\\name test-token"));
-            assert!(!shown.contains("private") && !shown.contains("test-token"));
+    fn failures_name_the_reason_in_a_sentence_fit_for_the_chat() {
+        // Mostly sentences found in Codex 0.179.0 and Claude Code 2.1.354.
+        for (reason, samples) in [
+            ("额度已用完", &["You've hit your usage limit. Upgrade to Plus to continue using Codex (https://example.org/plus), or try again at 3:05 PM.",
+                r#"{"message":"x","codexErrorInfo":"usageLimitExceeded"}"#,"exceeded retry limit, last status: 429 Too Many Requests: usage_limit_reached",
+                "Your workspace is out of credits. Add credits to continue.","You hit your spend cap set in your workspace.",
+                "Quota exceeded. Check your plan and billing details.","You've hit your session limit \u{b7} resets 3am",
+                "You're out of usage credits","API Error: 400 Credit balance is too low"][..]),
+            ("登录不可用", &["Not logged in \u{b7} Please run /login","Failed to authenticate: OAuth token revoked.",
+                "Your access token could not be refreshed. Please log out and sign in again.","unexpected status 401 Unauthorized",
+                r#"{"api_error_status":401,"result":"x"}"#]),
+            ("所选模型不可用", &["The 'gpt-x' model is not supported when using Codex with a ChatGPT account.",r#"{"codexErrorInfo":"modelNotFound"}"#,
+                "There's an issue with the selected model (x). It may not exist or you may not have access to it.",
+                "Claude Opus is not available with the Claude Pro plan.","This organization has been disabled.",
+                "Claude Code can't use your Claude subscription, usually because your plan has ended or a payment is past due"]),
+            ("繁忙", &["Selected model is at capacity. Please try a different model.","Flex capacity unavailable.",r#"{"codexErrorInfo":"rateLimitExceeded"}"#,
+                "Server is temporarily limiting requests (not your usage limit)","Repeated 529 Overloaded errors","Request rejected (429)",
+                "Opus is experiencing high load, please use /model to switch to Sonnet","last status: 503 Service Unavailable"]),
+            ("无法连接", &["stream disconnected before completion: error sending request for url (https://example.org/x): operation timed out",
+                "Unable to connect to API: SSL certificate has expired","Connection lost mid-response. The response above may be incomplete.",
+                r#"{"codexErrorInfo":{"httpConnectionFailed":{"httpStatusCode":403}}}"#,"API Error: 403 Request not allowed",
+                "proxy authentication required (HTTP 407)"]),
+            ("长度", &["Prompt is too long","Codex ran out of room in the model's context window."]),
+            ("安全规则", &["This content was flagged for possible biological risk.",r#"{"codexErrorInfo":"cyberPolicy"}"#]),
+            ("400", &["API Error: 400 due to tool use concurrency issues.","<html>Error code: 400</html>",r#"{"codexErrorInfo":"badRequest"}"#,
+                r#"{"message":"{\"type\":\"error\",\"status\":400}","codexErrorInfo":"other"}"#]),
+            ("返回了网页", &["<!DOCTYPE html><title>Just a moment...</title>"]),
+            ("超时", &["Request timed out."]),
+            ("没有完成本次请求", &["",r#"{"is_error":true,"duration_ms":429,"session_id":"a401-4503"}"#]),
+            ("版本不支持", &["error: unknown option '--restricted'","It looks like your version of Claude Code (2.1.1) needs an update."]),
+            ("信任", &["project trust"]), ("权限", &["access denied"]), ("窗口的连接", &["MCP client failed"]),
+        ] {
+            for sample in samples {
+                let shown = failure(&format!("{sample} C:\\private\\name test-token"));
+                assert!(shown.contains(reason), "{sample}: {shown}");
+                assert!(shown.chars().count() < 120 && !shown.contains(['\\','/','\n','"']) && !shown.contains("test-token"));
+            }
         }
     }
 

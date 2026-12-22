@@ -95,10 +95,100 @@ class TestOffice(unittest.TestCase):
         # ownership and duplicate writes run in the Linux workspace suite.
         with patch.object(f.socket,"AF_UNIX",1,create=True),patch.object(f.socket,"socket") as create:
             conn=create.return_value.__enter__.return_value
-            conn.makefile.side_effect=[io.BytesIO(b'{"bytes":2}\n'),io.BytesIO(b'{"data":"b2s="}\n')]
+            conn.makefile.side_effect=[io.BytesIO(b'{"bytes":2}\n'),io.BytesIO(b'{"data":"b2s="}\n'),io.BytesIO(b'{"error":"size"}\n')]
             self.assertEqual(f.work_file("demo.txt",b"ok",ctx=self.ctx)["bytes"],2)
             self.assertEqual(json.loads(conn.sendall.call_args.args[0]),
                 {"file":"demo.txt","scope":f.workspace_id(self.ctx),"put":"b2s="})
             self.assertEqual(f.work_file("demo.txt",ctx=self.ctx),b"ok")
+            with self.assertRaisesRegex(f.Problem,"文件超过 16 MB"):f.work_file("scan.h5",ctx=self.ctx)
         with self.assertRaises(ValueError):worker.transfer({"file":"../other"},Path("."),20000)
+def im(verb,**flags):return {"op":"call","command":"im +"+verb,"flags":{k.replace("_","-"):v for k,v in flags.items()}}
+class TestRooms(unittest.TestCase):
+    """A and B share one group. The fake CLI separates looking up a chat from reading or writing in it."""
+    def setUp(self):
+        env=patch.dict(os.environ,FEISHU_ALLOWED_USERS="ou_a,ou_b")
+        env.start();self.addCleanup(env.stop)
+        f.PENDING.clear();getattr(f,"MEMBER",{}).clear()
+        self.chats={"oc_a":("p2p",["ou_a"]),"oc_b":("p2p",["ou_b"]),"oc_common":("group",["ou_a","ou_b"]),"oc_topic":("topic",["ou_b"]),
+                    "oc_closed":("group",["ou_a"]),"oc_odd":(None,["ou_b"]),"oc_large":("group",["ou_%d"%i for i in range(13)]+["ou_b"])}
+        self.at={"om_a":"oc_a","omt_a":"oc_a","om_b":"oc_b","om_common":"oc_common","omt_common":"oc_common","om_closed":"oc_closed"}
+        self.b={"user_id":"ou_b","chat_id":"oc_b","chat_type":"dm","message_id":"om_b","thread_id":""}
+        self.looked,self.done=[],[]
+        for name,fake in (("cli",self.cli),("work_file",Mock(return_value=b"x"))):
+            p=patch.object(f,name,fake);p.start();self.addCleanup(p.stop)
+    def cli(self,args,stdin="",cwd=None,**_):
+        if args[:2]==["api","GET"] and not args[2].endswith("/announcement"):
+            self.looked.append(args[2])
+            query=json.loads(args[args.index("--params")+1]) if "--params" in args else {}
+            kind,*rest=args[2].removeprefix("/open-apis/im/v1/").split("/")
+            try:
+                if kind=="messages":return {"items":[{"chat_id":self.at[rest[0] if rest else query["container_id"]]}]}
+                mode,users=self.chats[rest[0]]
+            except KeyError:raise f.Problem("飞书操作未能核实。")
+            if len(rest)==1:return {"chat_mode":mode} if mode else {"name":"?"}
+            at=int(query.get("page_token",0))
+            return {"items":[{"member_id":users[at],"name":users[at]}],"has_more":at+1<len(users),"page_token":str(at+1)}
+        self.done.append(args)
+        if "+messages-resources-download" in args:(Path(cwd)/"a.pdf").write_bytes(b"x")
+        if "+chat-list" in args:return {"chats":[{"chat_id":k,"chat_mode":m} for k,(m,_) in self.chats.items()],"has_more":True,"page_token":"next"}
+        return {"message_id":"om_new","chat_id":"oc_a","member":[{"chat_id":"oc_a","perm":"view"}]}
+    def test_no_foreign_chat_can_be_read_or_used(self):
+        asked=[im(verb,chat_id=chat) for verb in ("chat-messages-list","chat-members-list") for chat in ("oc_a","oc_closed","oc_odd","oc_unknown")]
+        asked+=[im("messages-mget",message_ids=ids) for ids in ("om_a","om_common,om_a","om_common, om_closed",["om_common","om_a"],"om_unknown")]
+        asked+=[im("threads-messages-list",thread=t) for t in ("om_a","omt_a","omt_unknown")]
+        asked+=[{"op":op,"message_id":m,"text":"hi","file_key":"file_1","file":"a.pdf"} for op in ("attachment","reply","pin") for m in ("om_a","om_closed","om_unknown")]
+        asked+=[{"op":op,"chat_id":c} for op in ("announcement","people") for c in ("oc_a","oc_closed","oc_unknown")]
+        asked+=[{"op":op,"to":c,"text":"hi","card":{},"file":"a.pdf"} for op in ("send","card","file_send") for c in ("oc_a","oc_closed")]
+        asked+=[{"op":"call","command":"drive +search","flags":{"chat-ids":ids}} for ids in ("oc_common,oc_a",["\noc_closed"])]
+        for a in asked:
+            with self.subTest(a):
+                with self.assertRaises(f.Problem) as e:f.request(a,self.b)
+                self.assertEqual(str(e.exception),"只能查看本会话，或你所在群里的内容。")
+        # The same rule for the other side, whoever that is, and from inside the common group.
+        for ctx in ({**self.b,"user_id":"ou_a","chat_id":"oc_a"},{**self.b,"user_id":"ou_a","chat_id":"oc_common","chat_type":"group"}):
+            with self.assertRaises(f.Problem):f.request(im("chat-messages-list",chat_id="oc_b"),ctx)
+        self.assertEqual((self.done,f.PENDING),([],{}))
+    def test_only_checked_flags_reach_the_im_commands(self):
+        for a in (im("chat-messages-list",user_id="ou_a"),im("chat-messages-list",chat_id="oc_common",user_id="ou_a"),
+                  im("chat-messages-list",chat_id="oc_common",download_resources=True),im("chat-messages-list",chat_id="oc_common",container_id="oc_a"),
+                  im("chat-messages-list",chat_id=True),im("chat-messages-list"),im("messages-mget"),im("threads-messages-list",thread="oc_common"),
+                  im("messages-mget",message_ids=["om_common"]*21)):
+            with self.subTest(a),self.assertRaises(f.Problem):f.request(a,self.b)
+        self.assertEqual(self.done,[])
+    def test_own_groups_stay_usable_and_are_looked_up_once_a_minute(self):
+        for a in (im("chat-messages-list",chat_id="oc_common",page_size=20),im("chat-messages-list",chat_id="oc_topic"),im("chat-members-list",chat_id="oc_common"),
+                  im("messages-mget",message_ids=["om_common","om_b"]),im("threads-messages-list",thread="omt_common"),{"op":"pin","message_id":"om_common"},
+                  {"op":"attachment","message_id":"om_common","file_key":"file_1","file":"a.pdf"},{"op":"announcement","chat_id":"oc_common"},
+                  im("chat-messages-list",chat_id="oc_large")):
+            f.request(a,self.b)
+        self.assertEqual(len(self.done),9)
+        self.assertIn(["im","+messages-mget","--message-ids=om_common,om_b","--as","bot"],self.done)
+        self.assertEqual(self.looked.count("/open-apis/im/v1/chats/oc_common"),1)
+        self.assertEqual(len(f.request({"op":"people","chat_id":"oc_common"},self.b)["members"]),2)
+        # Membership counts when the action runs, not when it was asked for.
+        self.assertTrue(f.request({"op":"send","to":"oc_common","text":"hi"},self.b)["waiting_for_user"])
+        self.chats["oc_common"]=("group",["ou_a"])
+        with patch.object(f.time,"monotonic",return_value=f.time.monotonic()+61):
+            self.assertEqual(f.confirm("确认 "+next(iter(f.PENDING)),self.b),f.FOREIGN)
+        self.assertEqual(len(self.done),9)
+    def test_the_current_chat_needs_no_lookup(self):
+        ctx={**self.b,"thread_id":"omt_now"}
+        for a in (im("chat-messages-list",chat_id="oc_b"),im("threads-messages-list",thread="omt_now"),{"op":"pin","message_id":"om_b"},{"op":"announcement"}):f.request(a,ctx)
+        f.execute({"op":"reply","message_id":"om_b","text":"任务完成"},ctx)
+        self.assertEqual((len(self.done),self.looked),(5,[]))
+    def test_chat_list_names_only_own_groups(self):
+        result=f.request(im("chat-list"),self.b)
+        self.assertEqual([r["chat_id"] for r in result["chats"]],["oc_b","oc_common","oc_topic","oc_large"])
+        self.assertEqual((result["range"],result["has_more"],result["page_token"]),("发言人所在的群",True,"next"))
+        self.chats={"oc_%d"%i:("group",["ou_b"]) for i in range(31)}
+        result=f.request(im("chat-list",page_size=50),self.b)
+        self.assertEqual(len(result["chats"]),30)
+        self.assertIn("只核对了前 30 个",result["range"])
+    def test_a_receipt_does_not_name_the_chat(self):
+        for op in ("send","card","file_send","share"):
+            f.request({"op":op,"to":"ou_a","text":"hi","card":{},"file":"a.pdf","doc":"Token"},self.b)
+            text=f.confirm("确认 "+next(iter(f.PENDING)),self.b)
+            self.assertNotIn("oc_",text)
+            self.assertIn("om_new",text)
+            self.assertEqual(text=="已发送，消息编号 om_new。",op!="share")
 if __name__=="__main__":unittest.main(verbosity=2)

@@ -468,7 +468,7 @@ pub(crate) fn robot_choice(raw:&Value)->Res<Value>{
     let mut v=raw["settings"].clone();
     if !v.is_object(){v=json!({})}
     v["access"]=json!("");
-    let settings=crate::preferences::selection(&kind,&v)?;
+    let settings=crate::preferences::selection(&kind,&field(raw,"custom"),&v)?;
     Ok(json!({"kind":kind,"custom":field(raw,"custom"),"settings":settings}))
 }
 fn store_robot(id:&str,bot:&Value)->Res<()>{
@@ -479,7 +479,7 @@ fn task_config(a:&Value)->Res<Value>{
     if !matches!(kind.as_str(),"codex"|"claude")||!TASKS.contains(&task.as_str()){return Err("请选择本地助手及任务。".into())}
     let mut cfg=json!({"kind":kind,"task":task,"id":"","custom":field(a,"custom"),
         "quick":task=="deploy" && a["operator"]!=true});
-    cfg["settings"]=crate::preferences::selection(&kind,&a["settings"])?;
+    cfg["settings"]=crate::preferences::selection(&kind,&field(a,"custom"),&a["settings"])?;
     if task=="connect"{return Ok(cfg)}
     if task=="plan"||(task=="deploy"&&a["new"]==true&&a["operator"]==true){
         cfg["task"]=json!("plan");cfg["quick"]=json!(false);cfg["settings"]["planning"]=json!(true);

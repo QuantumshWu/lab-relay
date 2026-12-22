@@ -19,7 +19,9 @@ if($LASTEXITCODE -or !$meta.unified -or $meta.registry -cne ($pin.repository+'@'
 if(!$VerifyLog){$VerifyLog=Join-Path $base 'build/verified-exe.sha256'}
 $proof=Get-Content -Raw -LiteralPath $VerifyLog
 if(!$proof.Contains("LabTwin.exe SHA-256 $hash")){throw 'Run npm run verify for this exact EXE first.'}
-$checks=@("$hash  LabTwin.exe")
+$named="LabTwin-$ver.exe"
+Copy-Item -LiteralPath $exe -Destination (Join-Path $dist $named) -Force
+$checks=@("$hash  $named","$hash  LabTwin.exe")
 if($Source){
     if(git -C $base status --porcelain --untracked-files=no){throw 'Commit verified source first.'}
     $src=Join-Path $dist "LabTwin-$ver-source.zip"
@@ -36,7 +38,7 @@ if(!$Archive -or (Get-FileHash -LiteralPath $Archive).Hash -ne $meta.archiveHash
 $folder=Join-Path $env:LOCALAPPDATA 'LabTwin\packages'
 New-Item -ItemType Directory -Path $folder -Force|Out-Null
 $out=Join-Path $folder "LabTwin-$ver-Offline-Windows-x64.zip"
-$files=[ordered]@{'LabTwin.exe'=$exe}
+$files=[ordered]@{$named=$exe}
 $files[$meta.archiveName]=(Resolve-Path -LiteralPath $Archive).Path
 $z=[IO.Compression.ZipFile]::Open($out,[IO.Compression.ZipArchiveMode]::Create)
 try{
@@ -49,7 +51,7 @@ try{
     if($z.Entries.Count -ne 2){throw 'Unexpected contents.'}
     foreach($k in $files.Keys){
         $s=$z.GetEntry($k).Open()
-        $expected=if($k -eq 'LabTwin.exe'){$hash}else{$meta.archiveHash}
+        $expected=if($k -eq $named){$hash}else{$meta.archiveHash}
         try{if((Get-FileHash -InputStream $s).Hash -ne $expected){throw "Digest mismatch in $k"}}finally{$s.Dispose()}
     }
 }finally{$z.Dispose()}

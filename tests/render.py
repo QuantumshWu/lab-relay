@@ -17,7 +17,7 @@ with sync_playwright() as playwright:
     window.ipc={postMessage(raw){
       const {op,seq,args}=JSON.parse(raw)
       requests.push({op,args})
-      const values={draft:{id:"demo",name:"实验室助手",scope:"测试",domain:"实验",notes:""},models:[{model:"gpt-test",efforts:["low","high"],speeds:["priority"]},{model:"gpt-alt",efforts:["low"],speeds:[]}],assistant:window.bot??null,materials:window.entries[0]?.materials??[],discoverMaterials:{items:[{key:"second",hash:"b",title:"测量记忆",body:"室温记录",summary:"标样",source:"Claude Code",kind:"memory",category:"项目知识"},{key:"test",hash:"a",title:"膜厚校准",body:"原始记录",summary:"校准参数",source:"Codex",kind:"skill",category:"实验与工艺"}]},agentPreview:{text:'已选任务，先检查现状，使用 docker compose config --quiet'},agentSteer:{},environment:{next:'manual',wsl:false,engine:false,compose:false,installed:false,detail:"请保存工作并重启 Windows。",rebootRequired:true,wslVersion:[3,0,5]},manual:{text:"试用说明"},list:window.entries,issues:[],skills:[],probe:{installed:false,compose:false,engine:false,detail:'未检测到 Docker Desktop。'},channel:{},agentLast:null,
+      const values={draft:{id:"demo",name:"实验室助手",scope:"测试",domain:"实验",notes:""},models:{codex:[{model:"gpt-test",efforts:["low","high"],speeds:["priority"]},{model:"gpt-alt",efforts:["low"],speeds:[]}],claude:[{model:"",label:"Default",efforts:["low","max"],speeds:[]},{model:"opus",label:"Opus 5.6",efforts:["low","max"],speeds:[]}]},assistant:window.bot??null,materials:window.entries[0]?.materials??[],discoverMaterials:{items:[{key:"second",hash:"b",title:"测量记忆",body:"室温记录",summary:"标样",source:"Claude Code",kind:"memory",category:"项目知识"},{key:"test",hash:"a",title:"膜厚校准",body:"原始记录",summary:"校准参数",source:"Codex",kind:"skill",category:"实验与工艺"}]},agentPreview:{text:'已选任务，先检查现状，使用 docker compose config --quiet'},agentSteer:{},environment:{next:'manual',wsl:false,engine:false,compose:false,installed:false,detail:"请保存工作并重启 Windows。",rebootRequired:true,wslVersion:[3,0,5]},manual:{text:"试用说明"},list:window.entries,issues:[],skills:[],probe:{installed:false,compose:false,engine:false,detail:'未检测到 Docker Desktop。'},channel:{},agentLast:null,
         agentDiscover:[{kind:"codex",version:"0.178.0-alpha.5",available:true,path:"C:\\Program Files\\OpenAI\\Codex\\codex.exe"},{kind:"claude",available:false,detail:"未找到本机 CLI。"}]}
       if(op==="localRobots")values.localRobots=[{id:"qa-bot",name:"测试机器人",version:1,hasBackups:false,bound:true}]
       if(op==="audienceGet")values.audienceGet=window.savedAccess??{base:["ou_owner"],owner:"ou_owner",users:[],groups:[],tenant:"",revision:"qa"}
@@ -217,7 +217,7 @@ with sync_playwright() as playwright:
     btn("机器人模型").click()
     assert not page.get_by_label("本机权限",exact=True).count()
     page.get_by_role("radio",name="Claude Code",exact=True).click()
-    pick("模型","opus")
+    pick("模型","Opus 5.6","claude-models")
     pick("推理强度","low")
     btn("登录 Claude Code").wait_for()
     snap("bot-model")

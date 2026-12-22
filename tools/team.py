@@ -60,6 +60,10 @@ def build(profile: dict) -> None:
     if cache.resolve().is_relative_to(ROOT):
         raise ValueError("私有构建目录必须位于源码库之外。")
     dest = ROOT / "dist" / "LabTwin.exe"
+    version = json.loads((ROOT / "package.json").read_text(encoding="utf8"))["version"]
+    if not re.fullmatch(r"\d+\.\d+\.\d+",version):
+        raise ValueError("无效的版本号。")
+    share=dest.with_name(f"LabTwin-{version}.exe")
     dest.parent.mkdir(parents=True, exist_ok=True)
     clean = {k:v for k,v in os.environ.items() if k not in {"LABRELAY_STAGE_DIR","LABTWIN_TEAM_FILE"}}
     subprocess.run(["node","tools/ui.mjs"], cwd=ROOT, env=clean, check=True)
@@ -84,11 +88,14 @@ def build(profile: dict) -> None:
             if staged.read_bytes() != data:
                 raise RuntimeError("复制失败。")
             os.replace(staged, dest)
-            checks=hashlib.sha256(data).hexdigest()+"  LabTwin.exe\n"
+            shutil.copyfile(dest,staged)
+            os.replace(staged,share)
+            digest=hashlib.sha256(data).hexdigest()
+            checks="".join(f"{digest}  {item.name}\n" for item in (share,dest))
             (dest.parent/"SHA256SUMS.txt").write_text(checks,encoding="ascii")
         finally:
             staged.unlink(missing_ok=True)
-    print("已生成实验室内部版",dest,"·",profile["name"],"·",profile["expires"],"失效。请勿公开上传。")
+    print("已生成实验室内部版",share,"·",profile["name"],"·",profile["expires"],"失效。请勿公开上传。")
 
 
 def main():

@@ -5,15 +5,17 @@ directory of the conversation, never tools for messaging or delegation.
 import base64
 import io
 import json
+import os
 from pathlib import Path
 import re
 import secrets
 import shlex
 import time
+import unicodedata
 import urllib.request
 import zipfile
 
-from . import attachments, delivery, feishu_actions as office, run, caller
+from . import attachments, audience, delivery, feishu_actions as office, run, caller, clip
 
 SHELL={"type":"function","function":{"name":"lab_shell","description":
     "Execute a complete Bash program in the work directory of the conversation. Return status and output.",
@@ -38,6 +40,7 @@ a concise Chinese handoff including assumptions, units, numerical checks, plot e
 staged file names. Aim for fewer than 1200 Chinese characters. Do not paste full code, TeX or arrays
 of sampled points into the handoff. The parent agent typesets the report from your verified results.
 If the task is underspecified, identify missing inputs; do not claim experimental verification."""
+WAITING={"waiting_for_user":True,"instruction":"命令尚未执行。网关已把完整命令和确认方法发给本人。请结束本轮，只说明正在等待本人确认，不要代为确认，也不要换一种写法再试。本人确认后会有新消息，届时再调用一次。"}
 
 def post(path,data,timeout,token=None):
     headers={"Content-Type":"application/json"}
@@ -62,6 +65,32 @@ def host(args,**kwargs):
     return local_task(args,"windows","command")
 
 
+def consent(ctx,actor,private,command):
+    """A document the model has read must not be able to start PowerShell on the owner's computer. The gateway
+    itself shows the command to its author, who agrees once per session. None means that the job may be sent."""
+    rules=audience.policy()
+    owner=actor==os.getenv("LABTWIN_OWNER_KEY") or ctx["user_id"] in rules.get("admins",[])
+    # The host refuses these with its own sentence. An unreadable policy says nothing about the host, so ask.
+    if rules and (rules.get("sandbox") is not False or not owner) or office.window(ctx):return None
+    if len(command)>3500 or any(unicodedata.category(c) in ("Cc","Cf") and c not in "\t\r\n" for c in command):
+        return {"error":"脚本过长或含不可见字符，无法完整展示给本人确认。请改用更短的脚本。"}
+    asked=(ctx["user_id"],ctx["chat_id"],command,ctx.get("thread_id") or "",ctx["message_id"])
+    with office.LOCK:
+        if any(v[0]>time.monotonic() and v[1:]==asked for v in office.PENDING.values()):return WAITING
+    code=""
+    try:
+        code=office.issue(command,ctx)
+        text=("将在这台电脑上执行以下 PowerShell：\n\n"+"\n".join(command.splitlines())+"\n\n回复「确认 "+code+"」后，接下来 30 分钟内你在本会话要求的本机命令不再逐条询问。"
+              "回复「取消 "+code+"」放弃。"+("" if private else "群里需 @ 机器人，")+"十分钟内有效。")
+        # A plain-text card shows the command literally. A text message would interpret tags and links in it.
+        office.api("POST","im/v1/messages/"+office.ident(ctx["message_id"],"om_")+"/reply",
+            body={"msg_type":"interactive","content":encode(delivery.card(text,plain=True)),"uuid":secrets.token_hex(16)})
+        return WAITING
+    except Exception as e:
+        office.PENDING.pop(code,None)
+        return {"error":"命令没有执行，也未能发给本人确认。"+(str(e) if isinstance(e,office.Problem) else "")}
+
+
 def instrument(args,**kwargs):
     return local_task(args,"instrument","request")
 
@@ -73,6 +102,7 @@ def local_task(args,target,field):
         actor,private=caller(ctx)
         if set(args)!={field} or not isinstance(args[field],str) or not 0<len(args[field].strip())<=32768:
             raise ValueError()
+        if target=="windows" and (answer:=consent(ctx,actor,private,args[field])):return encode(answer)
         delivery.stage(ctx,"Hermes 正在核对本机权限并处理请求…")
         result=post("job",{"target":target,"actor":actor,"private":private,
             "scope":office.workspace_id(ctx),"timeout":180,"command":args[field]},235)
@@ -141,7 +171,8 @@ def delegate(args,**kwargs):
                 runs.append(result.get("status"))
                 staged.extend(result.get("delivery",{}).get("staged",[]))
             messages.append(msg)
-            messages.append({"role":"tool","tool_call_id":call["id"],"content":encode(result)[:16000]})
+            if isinstance(result.get("output"),str):result["output"]=clip(result["output"],16000)
+            messages.append({"role":"tool","tool_call_id":call["id"],"content":encode(result)})
         return encode({"agent":agent,"error":"独立任务已停止或达到轮次或时间上限。请先检查工作目录和已生成的文件，不要重复执行。","exit_codes":runs,"staged":staged})
     except Exception:
         return encode({"error":"无法完成编程委托，请检查模型连接和本轮工作容器。不要重复有副作用的命令。"})
@@ -213,7 +244,7 @@ def register(ctx):
         "task":{"type":"string"}},"required":["agent","task"],"additionalProperties":False}},
         handler=delegate,check_fn=lambda:True,default_platforms=("feishu",))
     for name,field,desc,func in [
-        ("lab_host","command","Windows PowerShell on the designated computer. Only for an explicit request by an Owner-level person with isolation off. Never delegate hardware control to a coding tool.",host),
+        ("lab_host","command","Windows PowerShell on the designated computer. Only for an explicit request by an Owner-level person with isolation off. The gateway asks that person once per session. If the result says so, end the turn and call again after the confirmation. Never delegate hardware control to a coding tool.",host),
         ("lab_instrument","request",'Lab program registered on this machine. Isolation must be off. Use JSON {"op":"list"} first, then {"op":"run","program":"id","input":{}}. Honor hardware limits. Do not repeat side effects.',instrument),
         ("lab_report","source",r"Typeset a complete self-contained XeLaTeX document. Default to article with \usepackage[short]{labtwin} or book with \usepackage{labtwin}. Follow a requested alternative template. Use pgfplots or TikZ for inline figures. Stages PDF. Editable source is attached only on request.",report)]:
         ctx.register_tool(name=name,toolset="lab_shell",schema={"name":name,"description":desc,"parameters":{

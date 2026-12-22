@@ -5,6 +5,8 @@ use serde_json::{json,Value};
 use std::{collections::{BTreeMap,BTreeSet,HashMap},fs,io::{BufRead,BufReader,Read,Seek,SeekFrom,Write},
     path::{Path,PathBuf},process::Stdio,sync::{Mutex,OnceLock},time::UNIX_EPOCH};
 pub(crate) mod imports;
+pub(crate) mod desktop;
+pub(crate) mod connection;
 type Res<T>=Result<T,String>;
 const CHANGED:&str="会话文件有更新或已移动，请重新选择。";
 const EXPORT:&str="未能读取聊天导出。请选择含 conversations*.json 的 ZIP、JSON 或单个会话 JSONL。";
@@ -24,7 +26,7 @@ impl Entry{
     }
     fn summary(&self)->Value{
         json!({"id":self.id(),"title":self.title,"source":self.origin,"project":self.project,
-            "modified":self.modified,"archived":self.archived,"compressed":compressed(&self.path)})
+            "modified":self.modified,"archived":self.archived,"desktop":self.origin=="ChatGPT"&&self.part.is_none(),"compressed":compressed(&self.path)})
     }
 }
 static CATALOG:OnceLock<Mutex<BTreeMap<String,Entry>>>=OnceLock::new();
@@ -207,10 +209,16 @@ fn local_entry(path:PathBuf,client:&str,archived:bool,names:&Threads)->Res<Optio
     let mut first=String::new();
     let mut identity=rollout_id(&path);
     let mut activity=None;
+    let mut archived=archived;
     if client=="Codex"&&let Some(row)=identity.as_ref().and_then(|id|names.get(id)){
         if row.child{return Ok(None)}
         if row.modified>0{activity=Some(row.modified)}
-        if !row.name.is_empty(){
+        // Some installations keep titles in session_index but omit cwd
+        // from the database. Recover it from session_meta in that case.
+        archived|=row.archived;
+        heading=row.name.clone();
+        project_name=row.project.clone();
+        if !heading.is_empty()&&!project_name.is_empty(){
             return Ok(Some(Entry{path,version,origin,title:row.name.clone(),project:row.project.clone(),
                 modified:if row.modified==0{modified}else{row.modified},archived:archived||row.archived,part:None,identity}))
         }
@@ -245,7 +253,9 @@ fn local_entry(path:PathBuf,client:&str,archived:bool,names:&Threads)->Res<Optio
                         heading=row.name.clone()
                     }
                 }
-                project_name=project(meta["cwd"].as_str().unwrap_or(""));
+                if let Some(cwd)=meta["cwd"].as_str().filter(|s|!s.is_empty()){
+                    project_name=project(cwd);
+                }
             }
             "response_item" if first.is_empty()&&v["payload"]["role"]=="user"=>{
                 origin="Codex".into();first=first_text(&v["payload"]["content"],"input_text");has_user=true;
@@ -315,11 +325,43 @@ fn local(skipped:&mut usize)->Vec<Entry>{
     }
     rows
 }
+// Only text visible in user/assistant turns is evidence. Never recursively
+// collect arbitrary fields: hidden reasoning, tools and attachments can have text too.
+fn plain_parts(v:&Value,emit:&mut impl FnMut(&str)){
+    if let Some(s)=v.as_str(){if !s.trim().is_empty(){emit(s)}return}
+    if let Some(parts)=v.as_array(){for part in parts{plain_parts(part,emit)}return}
+    if !v.is_object(){return}
+    let kind=v["content_type"].as_str().or_else(||v["type"].as_str()).unwrap_or("");
+    if !matches!(kind,""|"text"|"multimodal_text"|"input_text"|"output_text"|"message"|"plain_text"){return}
+    if v["hidden"]==true||v["isHidden"]==true{return}
+    if let Some(parts)=v["parts"].as_array().filter(|a|!a.is_empty()){
+        for part in parts{plain_parts(part,emit)}
+    }else if let Some(s)=v["text"].as_str().or_else(||v["text"]["value"].as_str()).or_else(||v["value"].as_str()){
+        if !s.trim().is_empty(){emit(s)}
+    }else if v["content"].is_string()||v["content"].is_array(){plain_parts(&v["content"],emit)}
+}
+fn public_role(m:&Value)->Option<bool>{
+    if m["metadata"]["is_visually_hidden_from_conversation"]==true||m["metadata"]["is_user_system_message"]==true||
+        m["isMeta"]==true||m["isSidechain"]==true||m["hidden"]==true||m["isHidden"]==true||
+        m["recipient"].as_str().is_some_and(|s|!matches!(s,""|"all"))||
+        m["channel"].as_str().is_some_and(|s|!matches!(s,""|"final"))||
+        m["phase"].as_str().is_some_and(|s|!matches!(s,""|"final"|"final_answer")){return None}
+    match m["author"]["role"].as_str().or_else(||m["role"].as_str()).or_else(||m["sender"].as_str()){
+        Some("human"|"user")=>Some(true),Some("assistant")=>Some(false),_=>None
+    }
+}
+fn visible_text(m:&Value,human:bool,accept:&mut impl FnMut(bool,&str)){
+    if m["sender"].is_string()&&let Some(s)=m["text"].as_str().filter(|s|!s.trim().is_empty()){accept(human,s);return}
+    let mut found=false;
+    plain_parts(&m["content"],&mut |s|{found=true;accept(human,s)});
+    if !found{plain_parts(&m["text"],&mut |s|accept(human,s))}
+}
+
 fn visible_transcript(path:&Path,mut emit:impl FnMut(bool,&str)->Res<()>)->Res<usize>{
     let mut reader=BufReader::with_capacity(128*1024,open_session(path)?);
     let mut buf=Vec::new();
     let mut last=String::new();
-    let mut count=0;
+    let mut count=0;let mut parsed=0;
     let mut put=|human:bool,s:&str|->Res<()>{
         let text=s.trim();
         if text.is_empty()||human&&(text.starts_with("# AGENTS.md")||text.starts_with("<environment_context>")||
@@ -330,37 +372,42 @@ fn visible_transcript(path:&Path,mut emit:impl FnMut(bool,&str)->Res<()>)->Res<u
     };
     loop{
         buf.clear();
-        let read=reader.by_ref().take(32*1024*1024).read_until(b'\n',&mut buf).map_err(|_|"所选本机对话解压失败，请重新选择。")?;
+        let read=reader.by_ref().take(32*1024*1024).read_until(b'\n',&mut buf).map_err(|_|"无法读取或解压会话文件。")?;
         if read==0{break}
         if !buf.ends_with(b"\n")&&read==32*1024*1024{
             reader.skip_until(b'\n').map_err(|_|CHANGED)?;continue
         }
         let Ok(v)=serde_json::from_slice::<Value>(buf.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&buf))else{continue};
+        parsed+=1;
+        if v["isSidechain"]==true||v["isMeta"]==true{continue}
         let m=&v["payload"];
+        let mut result=Ok(());
+        let mut accept=|human:bool,s:&str|{if result.is_ok(){result=put(human,s)}};
         match v["type"].as_str(){
-            Some("session_meta") if m["source"].get("subagent").is_some()=>return Err(CHANGED.into()),
-            Some("event_msg") if m["type"]=="user_message"=>put(true,m["message"].as_str().unwrap_or(""))?,
-            Some("event_msg") if m["type"]=="agent_message"&&m["phase"]!="commentary"=>put(false,m["message"].as_str().unwrap_or(""))?,
-            Some("response_item") if m["type"]=="message"&&m["phase"]!="commentary"=>{
-                let user=match m["role"].as_str(){Some("user")=>true,Some("assistant")=>false,_=>continue};
-                for part in m["content"].as_array().into_iter().flatten(){
-                    if matches!(part["type"].as_str(),Some("input_text"|"output_text")){
-                        put(user,part["text"].as_str().unwrap_or(""))?
-                    }
+            Some("session_meta") if m["source"].get("subagent").is_some()||m["source"]=="subagent"=>return Err(CHANGED.into()),
+            Some("event_msg") if m["type"]=="user_message"||m["type"]=="agent_message"&&m["phase"]!="commentary"=>{
+                let user=m["type"]=="user_message";
+                if m["channel"].as_str().is_none_or(|s|s=="final"||s.is_empty()){
+                    plain_parts(m.get("message").filter(|v|!v.is_null()).unwrap_or(&m["content"]),&mut |s|accept(user,s))
                 }
             }
-            Some("user"|"assistant") if v["isSidechain"]!=true&&v["isMeta"]!=true=>{
-                let human=v["type"]=="user";
-                let content=&v["message"]["content"];
-                if let Some(text)=content.as_str(){put(human,text)?}
-                for part in content.as_array().into_iter().flatten().filter(|x|x["type"]=="text"){
-                    put(human,part["text"].as_str().unwrap_or(""))?
+            Some("response_item") if m["type"]=="message"=>if let Some(user)=public_role(m){visible_text(m,user,&mut accept)},
+            Some("user"|"assistant")=>{
+                let msg=&v["message"];
+                if let Some(user)=public_role(msg){visible_text(msg,user,&mut accept)}
+                else if msg["role"].is_null()&&v["phase"]!="commentary"&&v["channel"].is_null(){
+                    let user=v["type"]=="user";
+                    if msg.is_string()||msg.is_array(){plain_parts(msg,&mut |s|accept(user,s))}
+                    else{visible_text(if msg.is_object(){msg}else{&v},user,&mut accept)}
                 }
             }
+            Some("message")|None=>if let Some(user)=public_role(&v){visible_text(&v,user,&mut accept)},
             _=>()
         }
+        result?;
     }
-    if count==0{return Err("所选会话没有可见文字，请重新核对。".into())}
+    if parsed==0{return Err("记录为空或不是可识别的 JSONL。".into())}
+    if count==0{return Err("文件中未找到可读取的用户提问或助手答复，可能仅含附件、工具事件或未同步的记录。".into())}
     Ok(count)
 }
 
@@ -390,7 +437,7 @@ fn objects(input:impl Read,mut consume:impl FnMut(usize,&Value)->Res<()>)->Res<(
                 depth-=1;
                 if depth==0{
                     let v=serde_json::from_slice::<Value>(&buf).map_err(|_|EXPORT)?;
-                    if v["mapping"].is_object()||v["chat_messages"].is_array(){
+                    if v["mapping"].is_object()||v["chat_messages"].is_array()||v["messages"].is_array()&&v["conversation_id"].is_string(){
                         consume(index,&v)?;index+=1;
                     }
                 }
@@ -438,9 +485,16 @@ try {
 }
 
 fn messages(v:&Value,mut accept:impl FnMut(bool,&str)){
-    if let Some(nodes)=v["mapping"].as_object(){
+    if let Some(nodes)=v["mapping"].as_object().filter(|m|!m.is_empty()){
         let mut path=vec![];
-        if let Some(mut id)=v["current_node"].as_str(){
+        // Keep the selected branch. If the cursor is missing or no longer
+        // points at a node, rebuild the latest coherent chain, not all siblings.
+        let cursor=v["current_node"].as_str().filter(|id|nodes.contains_key(*id));
+        let linked=nodes.values().any(|n|n["parent"].is_string());
+        let time=|n:&Value|when(&n["message"]["create_time"]).or_else(||when(&n["message"]["created_at"])).unwrap_or(0);
+        let last=||nodes.iter().filter(|(_,n)|public_role(&n["message"]).is_some())
+            .max_by_key(|(_,n)|time(n)).map(|(id,_)|id.as_str());
+        if let Some(mut id)=cursor.or_else(||if linked{last()}else{None}){
             let mut seen=BTreeSet::new();
             while let Some(n)=nodes.get(id){
                 if !seen.insert(id){break}
@@ -450,22 +504,13 @@ fn messages(v:&Value,mut accept:impl FnMut(bool,&str)){
             path.reverse()
         }else{
             path.extend(nodes.values().filter_map(|n|n.get("message")).filter(|m|m.is_object()));
-            path.sort_by_key(|m|(m["create_time"].as_f64().unwrap_or_default()*1000.)as u64);
+            path.sort_by_key(|m|when(&m["create_time"]).unwrap_or(0));
         }
         for m in path{
-            let human=match m["author"]["role"].as_str(){Some("user")=>true,Some("assistant")=>false,_=>continue};
-            if m["metadata"]["is_visually_hidden_from_conversation"]==true||m["metadata"]["is_user_system_message"]==true||
-                m["recipient"].as_str().is_some_and(|s|s!="all")||
-                m["channel"].as_str().is_some_and(|s|s!="final")||
-                !matches!(m["content"]["content_type"].as_str(),Some("text"|"multimodal_text")|None){continue}
-            for s in m["content"]["parts"].as_array().into_iter().flatten().filter_map(Value::as_str){accept(human,s)}
+            if let Some(human)=public_role(m){visible_text(m,human,&mut accept)}
         }
-    }else if let Some(chat)=v["chat_messages"].as_array(){
-        for m in chat{
-            let human=match m["sender"].as_str(){Some("human"|"user")=>true,Some("assistant")=>false,_=>continue};
-            if let Some(s)=m["text"].as_str().filter(|s|!s.trim().is_empty()){accept(human,s);continue}
-            for s in m["content"].as_array().into_iter().flatten().filter(|p|p["type"]=="text").filter_map(|p|p["text"].as_str()){accept(human,s)}
-        }
+    }else if let Some(chat)=v["chat_messages"].as_array().or_else(||v["messages"].as_array()){
+        for m in chat{if let Some(human)=public_role(m){visible_text(m,human,&mut accept)}}
     }
 }
 
@@ -473,6 +518,10 @@ fn identity(v:&Value)->Option<String>{
     ["conversation_id","id"].into_iter().filter_map(|k|v[k].as_str())
         .find(|s|!s.is_empty()&&s.len()<=160&&s.bytes().all(|c|c.is_ascii_alphanumeric()||matches!(c,b'-'|b'_')))
         .map(str::to_owned)
+}
+fn project_label(v:&Value)->String{
+    [&v["project_name"],&v["project"]["name"],&v["project"]["title"],&v["project"],&v["gizmo"]["name"],&v["metadata"]["project_name"]]
+        .into_iter().filter_map(|q|q.as_str()).map(title).find(|s|!s.is_empty()).unwrap_or_default()
 }
 fn exported(p:&Path)->Res<Vec<Entry>>{
     if !evidence::chat_file(p){return Err(EXPORT.into())}
@@ -483,8 +532,8 @@ fn exported(p:&Path)->Res<Vec<Entry>>{
         if name.is_empty(){name=value(v,"name")}
         if name.is_empty(){name=format!("未命名对话 {}",i+1)}
         let date=last_activity(v).unwrap_or(0);
-        entries.push(Entry{path:p.to_owned(),origin:if v["mapping"].is_object(){"ChatGPT"}else{"Claude"}.into(),
-            title:name,modified:date,version:version.clone(),project:value(v,"project_name"),
+        entries.push(Entry{path:p.to_owned(),origin:if v["mapping"].is_object()||v["messages"].is_array(){"ChatGPT"}else{"Claude"}.into(),
+            title:name,modified:date,version:version.clone(),project:project_label(v),
             archived:v["is_archived"]==true,part:Some(i),identity:identity(v)});
         Ok(())
     })?;
@@ -513,7 +562,7 @@ pub fn list(args:&Value)->Res<Value>{
             !identities.insert((entry.origin.clone(),key.clone())){continue}
         items.push(entry.summary());index.insert(id,entry);
     }
-    Ok(json!({"items":items,"skipped":skipped,"errors":errors,"remembered":remembered}))
+    Ok(json!({"items":items,"skipped":skipped,"errors":errors,"remembered":remembered,"reader":desktop::info()?}))
 }
 
 pub fn counts()->Res<Value>{
@@ -533,7 +582,7 @@ pub fn counts()->Res<Value>{
 // exports get a temporary, text-only view of the chosen conversations.
 // Never pass an archive path or another conversation to the coding client.
 #[derive(Default)]
-pub struct Selected(Vec<PathBuf>);
+pub struct Selected(Vec<PathBuf>,pub(crate) Vec<String>);
 impl Drop for Selected{
     fn drop(&mut self){for p in &self.0{let _=fs::remove_file(p);}}
 }
@@ -556,24 +605,64 @@ impl Selected{
             let role=if user{"本人"}else{"助手"};
             if result.is_ok(){result=writeln!(file,"## {role}\n{text}\n");count+=1;}
         });
-        if count==0{return Err("选中的对话没有可见文字，请更换选择。".into())}
+        if count==0{return Err("没有可读取的问答正文，可能仅含图片或附件，或导出记录不完整。".into())}
         result.map_err(|_|"保存所选对话失败。")?;
         Ok(p)
     }
+    fn skip(&mut self,e:&Entry,reason:&str){
+        let title=if e.title.is_empty(){"未命名对话"}else{&e.title};
+        self.1.push(format!("{} · {}　{}",e.origin,title,reason))
+    }
+    fn prepare_message(&mut self,entry:&Entry,id:&str,v:&Value)->Res<Source>{
+        if entry.origin=="ChatGPT"&&entry.identity!=identity(v){return Err(CHANGED.into())}
+        if let Some(error)=v["labtwin_unavailable"].as_str(){
+            return Err(match error{
+                "empty"=>"当前会话没有文本消息，可能只有图片或附件。",
+                "partial"=>"桌面端只返回了部分内容，本次未采用截断记录。",
+                _=>"桌面端未返回此对话，请核对账号和会话可用性。"
+            }.into())
+        }
+        let tmp=self.single(id,v)?;
+        let mut item=entry.source(id.to_owned(),tmp);
+        if entry.origin=="ChatGPT"{item.hash=evidence::digest(&fs::read(&item.path).map_err(|_|CHANGED)?)}
+        Ok(item)
+    }
     pub fn include(&mut self,keys:&[Value],sources:&mut BTreeMap<String,Source>)->Res<()>{
+        self.include_with(keys,sources,||false,None)?;
+        if !self.1.is_empty(){return Err(self.1.join("\n"))}
+        Ok(())
+    }
+    pub fn include_with(&mut self,keys:&[Value],sources:&mut BTreeMap<String,Source>,cancelled:impl Fn()->bool,progress:Option<&dyn Fn(&str)>)->Res<()>{
         if keys.is_empty(){return Ok(())}
         let mut archives:BTreeMap<PathBuf,BTreeMap<usize,(String,Entry)>>=BTreeMap::new();
         let mut unique=BTreeSet::new();
         let mut checks=HashMap::new();
         let mut convert=vec![];
+        let mut remote=vec![];
         {
             let records=cache().lock().map_err(|_|CHANGED)?;
             for key in keys{
                 let key=key.as_str().ok_or(CHANGED)?;
                 if !unique.insert(key){continue}
-                let entry=records.get(key).ok_or(CHANGED)?;
-                if !checks.contains_key(&entry.path){checks.insert(entry.path.clone(),version(&entry.path)?.0);}
-                if checks.get(&entry.path)!=Some(&entry.version){return Err(CHANGED.into())}
+                if cancelled(){return Err("已停止读取所选对话。".into())}
+                let Some(entry)=records.get(key)else{
+                    self.1.push("上次勾选的会话已移动或不在当前目录中，请重新选择。".into());continue
+                };
+                if entry.origin=="ChatGPT"&&entry.part.is_none(){
+                    if let Some(chat)=desktop::cached(entry){
+                        let id=format!("s{}",&key[..16]);
+                        match self.prepare_message(entry,&id,&chat){
+                            Ok(item)=>{sources.insert(id,item);}
+                            Err(_)=>remote.push(entry.clone())
+                        }
+                    }else{remote.push(entry.clone())}
+                    continue
+                }
+                if !checks.contains_key(&entry.path){
+                    let Ok((stamp,_))=version(&entry.path)else{self.skip(entry,CHANGED);continue};
+                    checks.insert(entry.path.clone(),stamp);
+                }
+                if checks.get(&entry.path)!=Some(&entry.version){self.skip(entry,CHANGED);continue}
                 // The picker token is versioned for consent. A growing local
                 // thread still has the same identity as a notebook source.
                 let stable=if entry.part.is_none(){
@@ -589,31 +678,88 @@ impl Selected{
                 }
             }
         }
+        if !remote.is_empty()&&!desktop::connected_here(){
+            if let Some(report)=progress{
+                report(&format!("正在获取 {} 条已勾选的 ChatGPT 对话…",remote.len()));
+                connection::start();
+            }
+            let started=std::time::Instant::now();
+            while connection::connecting()&&!desktop::connected_here()&&started.elapsed()<std::time::Duration::from_secs(10)&&!cancelled(){
+                std::thread::sleep(std::time::Duration::from_millis(120));
+            }
+            if connection::ready()&&!desktop::connected_here(){
+                let total=remote.len();
+                for (i,entry) in std::mem::take(&mut remote).into_iter().enumerate(){
+                    if cancelled(){return Err("已停止读取所选对话。".into())}
+                    if let Some(report)=progress{report(&format!("正在读取 ChatGPT 对话 {} / {total}",i+1))}
+                    let id=format!("s{}",&entry.id()[..16]);
+                    match connection::read(entry.identity.as_deref().ok_or(CHANGED)?,&cancelled){
+                        Ok(v)=>match self.prepare_message(&entry,&id,&v){
+                            Ok(item)=>{desktop::save(&entry,&v)?;sources.insert(id,item);}
+                            Err(e)=>self.skip(&entry,&e)
+                        },
+                        Err(_) if progress.is_some()=>remote.push(entry),
+                        Err(e)=>self.skip(&entry,&e),
+                    }
+                }
+            }
+        }
+        if !remote.is_empty(){
+            match desktop::fetch(&remote,&cancelled,progress){
+                Err(e) if cancelled()=>return Err(e),
+                Err(e)=>for entry in &remote{self.skip(entry,&e)},
+                Ok(source)=>{
+                    self.0.push(source.clone());
+                    let mut wanted:BTreeMap<_,_>=remote.into_iter().map(|e|(e.identity.clone().unwrap_or_default(),e)).collect();
+                    let read=read_export(&source,|_,v|{
+                        if cancelled(){return Err("已停止读取所选对话。".into())}
+                        let Some(entry)=identity(v).and_then(|key|wanted.remove(&key))else{return Ok(())};
+                        let id=format!("s{}",&entry.id()[..16]);
+                        match self.prepare_message(&entry,&id,v){
+                            Ok(item)=>{desktop::save(&entry,v)?;sources.insert(id,item);}
+                            Err(e)=>self.skip(&entry,&e)
+                        }
+                        Ok(())
+                    });
+                    let _=fs::remove_file(source);
+                    if cancelled(){return Err("已停止读取所选对话。".into())}
+                    let msg=read.err().unwrap_or_else(||"桌面端没有返回本条对话。".to_owned());
+                    for entry in wanted.values(){self.skip(entry,&msg)}
+                }
+            }
+        }
         for (id,entry) in convert{
+            if cancelled(){return Err("已停止读取所选对话。".into())}
             let (path,file)=self.temporary(&id)?;
             let mut out=std::io::BufWriter::new(file);
-            visible_transcript(&entry.path,|user,text|{
+            let result=visible_transcript(&entry.path,|user,text|{
                 let role=if user{"本人"}else{"助手"};
                 writeln!(&mut out,"## {role}\n{text}\n").map_err(|_|"无法保存所选会话。".into())
-            })?;
-            if version(&entry.path)?.0!=entry.version{return Err(CHANGED.into())}
+            });
+            if let Err(e)=result{self.skip(&entry,&e);continue}
+            if !version(&entry.path).is_ok_and(|v|v.0==entry.version){self.skip(&entry,CHANGED);continue}
             out.flush().map_err(|_|"无法保存所选会话。")?;
             sources.insert(id.clone(),entry.source(id,path));
         }
         for (path,mut parts) in archives{
-            read_export(&path,|i,v|{
+            let mut prepared=vec![];
+            let result=read_export(&path,|i,v|{
+                if cancelled(){return Err("已停止读取所选对话。".into())}
                 if let Some((id,entry))=parts.remove(&i){
-                    if entry.origin=="ChatGPT"&&entry.identity!=identity(v){return Err(CHANGED.into())}
-                    let tmp=self.single(&id,v)?;
-                    let mut source=entry.source(id.clone(),tmp);
-                    if source.origin=="ChatGPT"{
-                        source.hash=evidence::digest(&fs::read(&source.path).map_err(|_|CHANGED)?);
+                    match self.prepare_message(&entry,&id,v){
+                        Ok(item)=>prepared.push((entry,id,item)),
+                        Err(e)=>self.skip(&entry,&e)
                     }
-                    sources.insert(id,source);
                 }
                 Ok(())
-            })?;
-            if !parts.is_empty()||checks.get(&path)!=Some(&version(&path)?.0){return Err(CHANGED.into())}
+            });
+            if cancelled(){return Err("已停止读取所选对话。".into())}
+            let same=version(&path).is_ok_and(|v|checks.get(&path)==Some(&v.0));
+            for (entry,id,item) in prepared{
+                if same{sources.insert(id,item);}else{self.skip(&entry,CHANGED)}
+            }
+            let reason=result.err().unwrap_or_else(||CHANGED.to_owned());
+            for (_,entry) in parts.into_values(){self.skip(&entry,&reason)}
         }
         Ok(())
     }

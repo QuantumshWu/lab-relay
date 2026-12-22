@@ -11,6 +11,9 @@ const PROGRAM:&str="请先列出已接入的实验程序，按返回的程序名
 const UNAVAILABLE:&str="本机程序未能启动，请检查本机安装与账号权限。";
 const UNCERTAIN:&str="无法确认本机任务结果。请先核对实验状态，不要自动重复操作。";
 const DENIED:&str="当前成员可调用已接入的实验程序，不能执行任意 Windows 命令。";
+const REVOKED:&str="沙盒隔离已重新开启，或当前发言者的权限已取消，这条 Windows 命令已中止。已执行的部分不会撤销，请先核对当前状态，不要自动重复操作。";
+const UNLOGGED:&str="无法写入本机操作记录，任务没有执行。请检查磁盘空间和机器人目录的访问权限。";
+const LOG_LIMIT:u64=2*1024*1024;
 
 fn folder(dir:&Path,key:&str)->Res<PathBuf>{
     let p=workspace::child(dir,key)?;
@@ -80,9 +83,23 @@ fn outputs(folder:&Path)->Res<Value>{
     }
     Ok(files)
 }
-pub(super) fn execute(root:&Path,scope:&str,target:&Value,program:&str,admin:bool,seconds:u64)->Res<Value>{
+fn local_time()->String{
+    let t=unsafe{let mut t=std::mem::zeroed();windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut t);t};
+    format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}",t.wYear,t.wMonth,t.wDay,t.wHour,t.wMinute,t.wSecond)
+}
+/// The owner's record of what ran on this PC. One earlier file is kept.
+fn record(base:&Path,row:&Value)->Res<()>{
+    let path=workspace::child(base,"history.log")?;
+    if fs::metadata(&path).is_ok_and(|m|m.len()>=LOG_LIMIT){
+        let _=fs::rename(&path,workspace::child(base,"history.old.log")?);
+    }
+    fs::OpenOptions::new().create(true).append(true).open(path)
+        .and_then(|mut f|{f.write_all(format!("{row}\n").as_bytes())?;f.sync_all()}).map_err(|_|UNLOGGED.into())
+}
+pub(super) fn execute(root:&Path,scope:&str,actor:&str,target:&Value,program:&str,admin:bool,seconds:u64)->Res<Value>{
     if seconds!=180||program.chars().count()>32768{return Err(PROGRAM.into())}
     let tools=folder(root,"instruments")?;
+    let mut name="windows".to_owned();
     let (mut cmd,input)=match target.as_str(){
         Some("instrument")=>{
             let req:Value=serde_json::from_str(program).map_err(|_|PROGRAM)?;
@@ -95,7 +112,8 @@ pub(super) fn execute(root:&Path,scope:&str,target:&Value,program:&str,admin:boo
             if req["op"]!="run"||length!=3||!req["input"].is_object(){return Err(PROGRAM.into())}
             // Select a file from the enumerated directory. No path or
             // argument supplied by the model participates in command parsing.
-            let (p,_)=entries.get(req["program"].as_str().ok_or(PROGRAM)?).ok_or(PROGRAM)?;
+            name=req["program"].as_str().ok_or(PROGRAM)?.to_owned();
+            let (p,_)=entries.get(&name).ok_or(PROGRAM)?;
             (adapter(p)?,req["input"].to_string())
         }
         Some("windows") if admin=>{
@@ -118,9 +136,26 @@ pub(super) fn execute(root:&Path,scope:&str,target:&Value,program:&str,admin:boo
               "ProgramFiles","ProgramFiles(x86)","ProgramData","TEMP","TMP","PROCESSOR_ARCHITECTURE","SystemDrive"]{
         if let Some(v)=env::var_os(k){cmd.env(k,v);}
     }
-    cmd.env("LABTWIN_OUTPUT_DIR",&dest).env("LABTWIN_INSTRUMENTS",&tools);
-    let mut child=cmd.current_dir(&work).creation_flags(0x08000000)
-        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|_|UNAVAILABLE)?;
+    cmd.env("LABTWIN_OUTPUT_DIR",&dest).env("LABTWIN_INSTRUMENTS",&tools).current_dir(&work);
+    // Written before the start, so that a crash leaves a trace as well. Short
+    // names in alphabetical order, the order in which serde_json prints them.
+    let mut row=json!({"at":local_time(),"by":actor,"program":name,"run":stamp.to_string(),"input":input});
+    record(&base,&row).map_err(|_|{let _=fs::remove_dir(&dest);UNLOGGED})?;
+    let start=Instant::now();
+    let mut exit=json!("unknown");
+    // A registered program runs to its end. Cutting it off could leave an
+    // instrument half-way.
+    let allowed=||workspace::execution(root,actor).is_ok_and(|(role,machine,_)|machine&&role==workspace::Role::Admin);
+    let result=supervise(cmd,input,&dest,seconds,(target=="windows").then_some(&allowed),&mut exit);
+    if let Some(r)=row.as_object_mut(){r.remove("input");}
+    row["at"]=json!(local_time());row["exit"]=exit;row["seconds"]=json!(start.elapsed().as_secs());
+    let _=record(&base,&row);
+    let _=fs::remove_dir(dest);
+    result.map(|mut v|{v["target"]=target.clone();v})
+}
+fn supervise(mut cmd:Command,input:String,dest:&Path,seconds:u64,allowed:Option<&dyn Fn()->bool>,exit:&mut Value)->Res<Value>{
+    let mut child=cmd.creation_flags(0x08000000).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
+        .spawn().map_err(|_|{*exit=json!("not started");UNAVAILABLE})?;
     let group=match crate::jobs::contain(&child){
         Ok(g)=>g,
         Err(_)=>{let _=child.kill();let _=child.wait();return Err(UNCERTAIN.into())}
@@ -132,26 +167,104 @@ pub(super) fn execute(root:&Path,scope:&str,target:&Value,program:&str,admin:boo
     let stdout=thread::spawn(move||drain_capped(out,64000));
     let stderr=thread::spawn(move||drain_capped(err,8192));
     let start=Instant::now();
+    let (mut looked,mut refused)=(Instant::now(),0);
     let status=loop{
         if let Some(status)=child.try_wait().map_err(|_|UNCERTAIN)?{break status}
-        if start.elapsed()>Duration::from_secs(seconds){
+        if let Some(allowed)=allowed && looked.elapsed().as_secs()>=1{
+            looked=Instant::now();
+            // Twice in a row. The file may just be replaced by another change.
+            refused=if allowed(){0}else{refused+1};
+        }
+        if refused>1||start.elapsed()>Duration::from_secs(seconds){
             drop(group);
             let _=child.kill();let _=child.wait();
-            return Err(UNCERTAIN.into())
+            *exit=json!(if refused>1{"revoked"}else{"timeout"});
+            return Err(if refused>1{REVOKED}else{UNCERTAIN}.into())
         }
         thread::sleep(Duration::from_millis(40));
     };
     drop(group);
+    *exit=json!(status.code());
     let (out,a)=stdout.join().map_err(|_|UNCERTAIN)?.map_err(|_|UNCERTAIN)?;
     let (err,b)=stderr.join().map_err(|_|UNCERTAIN)?.map_err(|_|UNCERTAIN)?;
-    let mut result=json!({"status":status.code(),"target":target,"output":crate::output::clean(&out),
+    let mut result=json!({"status":status.code(),"output":crate::output::clean(&out),
         "stderr":crate::output::clean(&err),"truncated":a||b||out.chars().count()>6000||err.chars().count()>6000});
     if status.success(){
-        match outputs(&dest){
+        match outputs(dest){
             Ok(files)=>result["files"]=files,
             Err(_)=>result["attachment_error"]=json!("本机任务已完成，但附件格式异常或超出 8 件、合计 2 MiB 上限。请勿重做实验。")
         }
     }
-    let _=fs::remove_dir(dest);
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    fn scratch()->PathBuf{
+        let dir=env::temp_dir().join(format!("labtwin-machine-test-{}-{}",std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&dir).unwrap();
+        dir
+    }
+    fn rows(base:&Path)->Vec<Value>{
+        fs::read_to_string(base.join("history.log")).unwrap().lines().map(|l|serde_json::from_str(l).unwrap()).collect()
+    }
+    #[test] fn history_is_bounded_and_readable(){
+        let dir=scratch();
+        let row=json!({"at":local_time(),"by":"a".repeat(64),"program":"windows","run":"1","input":"温度 ".repeat(30_000)});
+        for _ in 0..45{record(&dir,&row).unwrap()}
+        let sizes=["history.log","history.old.log"].map(|f|fs::metadata(dir.join(f)).unwrap().len());
+        assert!(sizes.iter().all(|n|*n<=LOG_LIMIT+row.to_string().len() as u64+1));
+        assert_eq!(fs::read_dir(&dir).unwrap().count(),2);
+        assert_eq!(rows(&dir).last(),Some(&row));
+        assert!(row.to_string().starts_with(r#"{"at":"20"#)&&row["at"].as_str().unwrap().len()==19);
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test] fn windows_commands_leave_a_trace_and_end_with_the_permission(){
+        let dir=scratch();
+        fs::create_dir(dir.join("state")).unwrap();
+        fs::write(dir.join("state/.env"),"FEISHU_APP_ID=cli_fixture\nFEISHU_APP_SECRET=synthetic\nFEISHU_ALLOWED_USERS=ou_primary\n").unwrap();
+        workspace::initialize_owner(&dir).unwrap();
+        let actor=workspace::owner_key(&dir).unwrap().unwrap();
+        let sandbox=|on:bool|fs::write(dir.join("access/members.json"),json!({"issuer":actor,"sandbox":on}).to_string()).unwrap();
+        let run=|script:&str|execute(&dir,"scope",&actor,&json!("windows"),script,true,180);
+        let base=dir.join("machine-work");
+        sandbox(false);
+        let v=run("Start-Sleep 3; '完成'; exit 4").unwrap();
+        assert_eq!((&v["status"],&v["output"],&v["target"]),(&json!(4),&json!("完成"),&json!("windows")));
+        let log=rows(&base);
+        assert_eq!((log.len(),&log[0]["input"],&log[0]["by"]),(2,&json!("Start-Sleep 3; '完成'; exit 4"),&json!(actor)));
+        assert!(log[0]["exit"].is_null()&&log[1]["exit"]==4&&log[1]["run"]==log[0]["run"]&&log[1]["input"].is_null());
+        // Taken away while it runs.
+        let start=Instant::now();
+        thread::scope(|s|{
+            s.spawn(||{thread::sleep(Duration::from_millis(1500));sandbox(true)});
+            assert_eq!(run("ping -n 60 127.0.0.1").unwrap_err(),REVOKED);
+        });
+        assert!(start.elapsed().as_secs()<9);
+        assert_eq!(rows(&base).last().unwrap()["exit"],"revoked");
+        // A registered program goes on without the permission.
+        fs::write(dir.join("instruments/stage.ps1"),"Start-Sleep 4; 'moved'").unwrap();
+        let call=r#"{"op":"run","program":"stage.ps1","input":{}}"#;
+        let v=execute(&dir,"scope",&actor,&json!("instrument"),call,false,180).unwrap();
+        assert_eq!((&v["status"],&v["output"]),(&json!(0),&json!("moved")));
+        // Nothing runs without a record.
+        fs::remove_file(base.join("history.log")).unwrap();
+        fs::create_dir(base.join("history.log")).unwrap();
+        let mark=dir.join("ran");
+        assert_eq!(run(&format!("Set-Content '{}' x",mark.display())).unwrap_err(),UNLOGGED);
+        assert!(!mark.exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test] fn a_registered_program_is_only_limited_in_time(){
+        let dir=scratch();
+        let ping=||{let mut c=crate::system(r"System32\PING.EXE");c.args(["-n","4","127.0.0.1"]);c};
+        let mut exit=Value::Null;
+        assert!(supervise(ping(),String::new(),&dir,30,None,&mut exit).is_ok());
+        assert_eq!(exit,0);
+        assert_eq!(supervise(ping(),String::new(),&dir,1,None,&mut exit).unwrap_err(),UNCERTAIN);
+        assert_eq!(exit,"timeout");
+        fs::remove_dir_all(dir).unwrap();
+    }
 }

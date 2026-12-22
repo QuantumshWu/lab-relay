@@ -41,7 +41,7 @@ export function studyLog(rows:LogEntry[],names:Record<string,string>,panel:HTMLE
     if(!actions.length)return
     const first=actions[0]!
     const last=actions.at(-1)!
-    const caption=clock(first)+" · 本机操作"
+    const caption=clock(first)+(clock(first)===clock(last)?"":" – "+clock(last))+" · 本机操作"
     if(actions.length===1)items.push(wrap("vbox",note(caption),words(last.text)))
     else{
       const d=el("details","wizard-details")
@@ -112,7 +112,7 @@ export async function ask(title:string,detail:string,ok:string,danger=false){
 export async function show(title:string,detail:string){
   const d=new Dialog(title);d.content.append(words(detail));d.addAction("知道了","ok","primary");await d.open()
 }
-export function choose(accept:string,limit:number,loaded:(text:string,name:string)=>unknown){
+export function choose(accept:string,limit:number,loaded:(text:string,name:string)=>unknown,failed:(error:unknown)=>unknown=fail){
   const f=el('input');f.type='file';f.accept=accept
   f.onchange=()=>{const file=f.files?.[0];if(!file)return
     void (async()=>{
@@ -120,7 +120,7 @@ export function choose(accept:string,limit:number,loaded:(text:string,name:strin
       const text=new TextDecoder('utf-8',{fatal:true}).decode(await file.arrayBuffer())
       if(text.includes('\0'))throw Error("只支持 UTF-8 文本文件。")
       await loaded(text,file.name)
-    })().catch(fail)}
+    })().catch(failed)}
   f.click()
 }
 export const loadMD=(target:HTMLTextAreaElement,change:()=>void)=>action('导入 Markdown',()=>choose('.md,.txt',262144,async(text)=>{

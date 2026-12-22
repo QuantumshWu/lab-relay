@@ -21,7 +21,7 @@ MOCK=r"""window.calls=[];window.round=0;
 window.ipc={postMessage(raw){
  const {op,args,seq}=JSON.parse(raw);calls.push({op,args})
  const values={list:[],agentLast:null,assistant:null,discoverMaterials:{items:[]},materials:[],
-     models:[{model:"gpt-test",efforts:["high"],speeds:[]}],
+     models:{codex:[{model:"gpt-test",efforts:["high"],speeds:[]}],claude:[]},
      draft:{id:"bot-00000001",name:"实验室助手",scope:"测试",domain:"物理",notes:""},
      agentDiscover:[{kind:"codex",available:true,version:"0.178.0-alpha.5"}]}
  if(op==="agentStart"){

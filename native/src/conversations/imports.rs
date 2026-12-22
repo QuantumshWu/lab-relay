@@ -3,7 +3,6 @@
 use super::*;
 use serde::{Deserialize,Serialize};
 const BAD:&str="无法读取本机的 ChatGPT 来源设置。请在对话列表中清除已记住的文件。";
-const MISSING:&str="上次勾选的 ChatGPT 对话缺少本地正文。请放回对应的导出包或改选，不会跳过缺失的对话。";
 static LOCK:Mutex<()>=Mutex::new(());
 #[derive(Default,Serialize,Deserialize)]
 struct Saved{
@@ -36,10 +35,9 @@ pub(crate) fn handle(op:&str)->Res<Value>{
             crate::open(path.to_str().ok_or(BAD)?)
         }
         "forgetChatImports"=>{
+            desktop::clear_cache()?;
             let path=settings()?;
             if path.is_file(){fs::remove_file(path).map_err(|_|BAD)?;}
-            let old=workspace::child(&crate::data()?,"DesktopChats/index.json")?;
-            if old.is_file(){fs::remove_file(old).map_err(|_|BAD)?;}
             cache().lock().map_err(|_|CHANGED)?.retain(|_,e|e.origin!="ChatGPT");
             INDEX.lock().map_err(|_|BAD)?.clear();
             Ok(json!({}))
@@ -106,6 +104,7 @@ fn resolve(s:&mut Saved,explicit:&BTreeSet<PathBuf>,force:bool,errors:&mut Vec<S
             if best.get(&key).is_none_or(|old|order(old)<order(&e)){best.insert(key,e);}
         }
     }
+    desktop::merge(&mut best)?;
     Ok(best)
 }
 
@@ -137,9 +136,11 @@ pub(crate) fn prepare(ids:&[Value])->Res<()>{
     if !selected.is_empty(){
         let mut errors=vec![];let mut skipped=0;
         let rows=resolve(&mut s,&BTreeSet::new(),false,&mut errors,&mut skipped)?;
-        if !selected.iter().all(|id|rows.contains_key(id)){return Err(MISSING.into())}
         let mut current=cache().lock().map_err(|_|CHANGED)?;
-        for id in &selected{current.insert(id.clone(),rows[id].clone());}
+        for id in &selected{
+            if let Some(entry)=rows.get(id){current.insert(id.clone(),entry.clone());}
+            else{current.remove(id);}
+        }
     }
     if s.selected!=selected{s.selected=selected;save(&s)?}
     Ok(())

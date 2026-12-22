@@ -131,7 +131,7 @@ def transfer(task,directory,uid):
         with os.fdopen(inp,"rb") as file:
             if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):raise ValueError
             data=file.read(MAX_FILE+1)
-        if len(data)>MAX_FILE:raise ValueError
+        if len(data)>MAX_FILE:return {"error":"size"}
         return {"data":base64.b64encode(data).decode()}
     finally:os.close(fd)
 

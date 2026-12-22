@@ -333,28 +333,42 @@ def convert(body):
             "feishu":tools.get("lab_feishu",{}).get("description","")[:4000]}
 
 
-_WORK = r"/workspace/(?:[\w.()-]+/)*[\w.() -]+?\.(?:png|jpe?g|gif|webp|csv|pdf|zip|xlsx|pptx|docx|py|svg|txt|md|json|ipynb|tsv|np[yz])"
+_WORK = r"/workspace/(?:[\w.()-]+/)*[\w.() -]+?\.(?:png|jpe?g|gif|webp|csv|pdf|zip|xlsx|pptx|docx|py|svg|txt|md|json|ipynb|tsv|np[yz]|mat|h5|hdf5|tiff?|eps|dat|log|ya?ml|m)"
 _MEDIA = re.compile(r"(?:MEDIA\s*[:：]\s*[\x60\"']?|\!?\[[^\]\n]*\]\(|\x60|(?<![\w/]))("+_WORK+r")(?:[\x60\"']|\))?(?![\w./])",re.I)
 
 
+_FIGURE = r".{0,22}(?:曲线|图像|图表|示意图|散点图|光谱|振荡图|张图|幅图|个图|这图|作图)"
+# 给出, 输出 or 做 ask for a figure only when it is their object: not 给出光谱的原理, not 激光器输出光谱.
 _WANT_PLOT = re.compile(
-    r"(?:画|绘制|生成|给|显示|展示|输出|做|补|发).{0,22}(?:曲线|图像|图表|示意图|散点图|光谱|振荡图|张图|幅图|个图|这图|作图)"
-    r"|画一下|画出来|画图|作图|可视化|图呢|图在哪里|拉比.{0,12}给我看|算.{0,30}(?:振荡|衍射|光谱|曲线).{0,12}(?:看|展示)"
-    r"|\b(?:plot|graph|visuali[sz]e|scatterplot|histogram)\b",re.I)
+    r"(?:画|绘制|给我看|(?<![器机仪的])(?:生成|显示|展示))(?!出?来?的)"+_FIGURE+
+    r"|(?:补|做(?=[一个张幅成出]|[^的]{0,8}图(?!像))|发(?!射|光|散|给?你)|(?<![器机仪的])(?:给|输出)(?!你|了|定|出?的))"+_FIGURE+r"(?:图片?)?(?=$|[\s、和及与给来看吧吗呢啊呀呗哈啦哦嘛谢出以随长]|变化|的图|对比|说明|发[我给到])"
+    r"|画一下|画出来(?!的)|画图(?![时用的])|作图|可视化|\b(?:plot|visuali[sz]e)\b"
+    r"|\b(?:graph|scatterplot|histogram)\b(?!\s+(?!(?:of|for|the|it|this|with|showing|please|vs)\b)\w)",re.I)
+_SHOW_RESULT = re.compile(r"图呢|图在哪里|拉比.{0,12}给我看|算.{0,30}(?:振荡|衍射|光谱|曲线).{0,12}(?:看|展示)")
+_CLAUSE = re.compile(r"[，。；！？\n,;!?]|并|再|然后|同时|\b(?:and|then)\b",re.I)
+# The rest of a clause after such a word asks about a figure. 怎么没画图 still asks for one.
+_ABOUT = re.compile(r"(?:什么|怎么)(?!没|不)|为[何啥]|怎样|如何|哪|是否|解释|\b(?:what|why|how|explain)\b",re.I)
 _SKIP_PLOT = re.compile(r"(?:不用|无需|不必|不要|先不|不想).{0,12}(?:画|图|绘制|可视化)|只(?:要|给|用|需).{0,6}(?:公式|文字|代码|数据)|\b(?:no plot|code only|text only|don.t plot)\b",re.I)
 _PICTURE = re.compile(r"\.(?:png|jpe?g|gif|webp)$",re.I)
+
+
+def wants_plot(question):
+    return not _SKIP_PLOT.search(question) and bool(_SHOW_RESULT.search(question) or any(
+        _WANT_PLOT.search(_ABOUT.split(clause,maxsplit=1)[0]) for clause in _CLAUSE.split(question)))
 
 
 def output_context(request):
     """Consult delivery results only from the current user turn. Ignore stdout,
     earlier replies and copied code. Tool results can be top-level or nested."""
+    import learning
     staged=set()
     attempts=set()
     question=""
     for m in reversed(request["messages"]):
         if m["role"]=="user":
             import attachments
-            question=attachments.words(m["content"])
+            # Hermes merges the saved preferences into the message. They request nothing, and neither does an attached file.
+            question=re.sub(re.escape(learning.STYLE)+r"\{[^{}]{0,2000}\}","",attachments.words(m["content"]))
             break
         if m["role"]=="assistant":
             for line in m["content"].splitlines():
@@ -385,8 +399,7 @@ def attachment_turn(request,reply,context=None):
         path=match[1]
         if any(part.startswith(".") for part in path.split("/")):continue
         explicit=match[0].upper().startswith(("MEDIA","!["))
-        wants=bool(_WANT_PLOT.search(question)) and not _SKIP_PLOT.search(question)
-        if explicit or wants and _PICTURE.search(path) or re.search("发给我|给我下载|附带|下载|附件|传给我|发送|attach",question,re.I):
+        if explicit or wants_plot(question) and _PICTURE.search(path) or re.search("发给?我|给我下载|附带|下载|附件|传给?我|发送|attach",question,re.I):
             if path not in matches:matches.append(path)
     requested=[p for p in matches if p not in attempted and p.rsplit("/",1)[1] not in staged]
     if request["feishu"] and requested and len(attempted)<8:
@@ -406,13 +419,27 @@ def needs_plot(request,reply,ctx):
         return False
     return (request["shell"] and request["feishu"] and reply.get("action")=="answer"
         and not attempted and not any(_PICTURE.search(p) for p in staged)
-        and _WANT_PLOT.search(question) and not _SKIP_PLOT.search(question)
+        and wants_plot(question)
         and not _MEDIA.search(reply["value"])
         and not re.search(r"请提供|请补充|还需|缺少|缺失|无法|失败|请上传|请确认|[?？]\s*$",reply["value"]))
 
 
 class CodingError(Exception):
     pass
+
+
+def reason(message):
+    """The host only sends fixed Chinese sentences. Anything that does not look like one stays out of the chat."""
+    text=" ".join(str(message or "").split())
+    odd=r"[\\/~<>{}\[\]=@\"\x60|$*#]|[a-z0-9_-]{16,}|\bsk-|traceback|exception|panicked"
+    return "" if len(text)>200 or not re.search("[\u4e00-\u9fff]{4}",text) or re.search(odd,text,re.I) else text
+
+
+def failed(text):
+    # A transport-level 502 causes an immediate non-streaming replay of the
+    # entire draft, followed by multiple automatic retries.
+    import learning
+    return {"role":"assistant","content":text+"\n"+learning.FAILED},"stop"
 
 
 def completion(body):
@@ -441,13 +468,15 @@ def completion(body):
                 reply=exchange({**{k:v for k,v in request.items() if k!="media"},"messages":[*request["messages"],note]})
     except TimeoutError:
         if request["coder"]:raise CodingError("编程助手等待超时，请先检查已有结果。")
-        return {"role":"assistant","content":"本轮模型等待超时。请让我根据已有结果继续，避免重复执行任务。"},"stop"
-    if request["coder"] and reply.get("action")=="error":
-        raise CodingError("编程助手当前不可用，请核对登录与额度。不要重复有副作用的任务。")
-    if reply.get("action")=="error" and "超时" in str(reply.get("message","")):
-        # A transport-level 502 causes an immediate non-streaming replay of
-        # the entire draft, followed by multiple automatic retries.
-        return {"role":"assistant","content":"本轮模型生成超时。请让我从已有结果继续，未自动重做计算。"},"stop"
+        return failed("本轮模型等待超时。请让我根据已有结果继续，避免重复执行任务。")
+    if reply.get("action")=="error":
+        said=reason(reply.get("message"))
+        if request["coder"]:raise CodingError((said or "编程助手当前不可用，请核对登录与额度。")+"不要重复有副作用的任务。")
+        if "超时" in str(reply.get("message")):return failed("本轮模型生成超时。请让我从已有结果继续，未自动重做计算。")
+        # An auxiliary call, such as the compression of a long history, has neither
+        # tools nor a turn. The sentence would be stored as its result.
+        if not request["shell"] and not getattr(ACTIVE,"current",None):raise ValueError("no model output")
+        return failed(said or "本机助手暂时无法回答。")
     if not isinstance(reply.get("value"),str) or not reply["value"].strip():
         raise ValueError("no model output")
     ctx=output_context(request)
@@ -460,7 +489,8 @@ def completion(body):
             "os.environ['LABTWIN_OUTPUT_DIR'], using existing data when available. "
             "Do not repeat any side effects or invent experimental data. If inputs are missing "
             "explain what is needed. Do not claim that an image was sent."}
-        corrected=exchange({**request,"messages":[*request["messages"],supplement]})
+        try:corrected=exchange({**request,"messages":[*request["messages"],supplement]})
+        except Exception:corrected={}  # A replay by Hermes would lose the finished answer.
         if corrected.get("action") in ("answer","shell","codex","claude","report") and isinstance(corrected.get("value"),str) and corrected["value"].strip():
             reply=corrected
         if needs_plot(request,reply,ctx):

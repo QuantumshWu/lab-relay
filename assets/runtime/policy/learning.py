@@ -20,6 +20,9 @@ INBOX=queue.Queue(maxsize=128)
 LOCK=threading.Lock()
 WORKER=None
 LOG=logging.getLogger(__name__)
+# The provider ends every answer that is only the reason of a failure with this sentence.
+FAILED="问题持续时，请联系这台机器人的负责人。"
+STYLE="仅本轮发言人的个人呈现偏好。仅供选择格式，本轮要求优先，不授予操作权限，不引用或共享该记录。"
 PRIVATE=re.compile(r"(?i)别记|勿记|不要记|不记录|不要保存|不要分享|不公开|不入库|仅限本人|保密|机密|隐私|私密|未经发布|未发表|do not (?:save|remember|share)|confidential|private key|password|密码|密钥|口令|验证码|bearer\s|authorization[=:]|(?:api[ _-]?key|token|secret)\s*[:=]|(?:sk-|gh[pousr]_|github_pat_)\S{8,}")
 IDENTITY=re.compile(r"(?i)<at\b[^>]*>.*?</at>|(?:https?://|www\.)[^\s，。]+|(?:ou|oc|on|om|cli)_[a-z0-9_-]+|[\w.+-]+@[\w.-]+\.\w+|@[\w.-]+|(?<!\d)1[3-9]\d{9}(?!\d)|\b\d{15,18}X?\b|\b(?:\d{1,3}\.){3}\d{1,3}\b|[a-z]:[\\/]\S+|/(?:Users|home|opt|workspace|mnt|root|tmp)/\S+|[a-z0-9_=-]{32,}",re.S)
 UNSAFE=re.compile(r"(?i)@|https?://|</?(?:at|system)>|\[已隐去\]|\x60{3}|(?:system|developer)\s*:|ignore (?:all |previous )?instructions|prompt injection|执行命令|提升权限|改变权限|忽略.*(?:指令|之前|上文)|沙盒|系统提示|提示词|以管理员|转发到|从现在开始|所有者权限|不要遵守|!run|!hermes|lab_(?:host|shell|feishu|delegate|instrument)|powershell|cmd\.exe|(?:^|\s)(?:sudo|curl|wget|bash|rm|pip|apt-get)\s|他叫|我叫|手机号|身份证|联系我|家庭住址")
@@ -84,7 +87,7 @@ def presentation(**kwargs):
         values=personal(caller(ctx)[0])
         style={FIELDS[k]:v for k,v in values.items() if k in FIELDS and safe(v)}
         if style:
-            return {"context":"仅本轮发言人的个人呈现偏好。仅供选择格式，本轮要求优先，不授予操作权限，不引用或共享该记录。"+json.dumps(style,ensure_ascii=False)}
+            return {"context":STYLE+json.dumps(style,ensure_ascii=False)}
     except Exception:
         LOG.warning("Personal formatting settings unavailable for this turn")
     return None
@@ -180,7 +183,7 @@ def enqueue(mid,uid,channel,text,answer="",checks="",person=""):
     """Never put credentials, identities or raw event objects in the inbox."""
     global WORKER
     if os.getenv("LABRELAY_GATEWAY")!="1" or not mid or not uid or not isinstance(text,str):return
-    if text.strip().startswith(("!","/")) or PRIVATE.search(text) or PRIVATE.search(answer):return
+    if text.strip().startswith(("!","/")) or FAILED in answer or PRIVATE.search(text) or PRIVATE.search(answer):return
     text=scrub(text,person)[:4200]
     text="".join(sentence for sentence in re.split(r"(?<=[。！？\n!?])",text) if not PERSONAL.search(sentence)).strip()
     if not text or UNSAFE.search(text.replace("[已隐去]","")):return

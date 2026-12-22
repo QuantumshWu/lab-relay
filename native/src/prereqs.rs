@@ -181,13 +181,13 @@ impl Facts {
     fn next(&self)->(&'static str,&'static str){
         if self.engine&&self.compose{return ("ready","本机 Docker Desktop Linux 引擎和 Compose 已通过检测。")}
         if self.denied{return ("manual",crate::docker::PIPE_DENIED)}
-        if self.reboot{return ("manual","Windows 有待重启的组件。请保存工作并自行重启，然后重新检查。程序不会重启电脑。")}
+        if self.reboot{return ("manual","Windows 有待重启的组件。请保存工作并自行重启，再打开 LabTwin 点「续办」。程序不会重启电脑。")}
         if self.vm_unavailable{return ("manual","已检测到 WSL，但 WSL 2 不能启动。请核对虚拟机平台和硬件虚拟化；虚拟机内还需要嵌套虚拟化。无需重复安装 WSL。")}
-        if self.launched{return ("manual","Docker Desktop 已打开。请本人查看首次使用协议或启动提示，等待 Linux 引擎就绪后再检测。")}
-        if self.installed&&self.gui&&self.compose{return ("docker_start","可打开现有 Docker Desktop。首次使用协议需本人阅读决定，启动后重新检查。")}
+        if self.launched{return ("manual","Docker Desktop 已打开。请本人查看首次使用协议或启动提示，等待 Linux 引擎就绪后点「续办」。")}
+        if self.installed&&self.gui&&self.compose{return ("docker_start","可打开现有 Docker Desktop。首次使用协议需本人阅读决定，启动后点「续办」。")}
         if self.installed||self.gui{return ("manual","Docker Desktop 的启动程序、命令行或 Compose 不完整。请核对安装目录和组件，暂不重复安装。")}
         if self.missing{return ("wsl_install","未安装 WSL。可发起 Windows 官方安装，不安装额外 Linux 发行版。可能需要 UAC 和本人重启。")}
-        if self.version.is_some_and(|v|v<[2,1,5]){return ("manual","当前 WSL 版本低于 2.1.5。请在本机完成 WSL 更新后重新检查。")}
+        if self.version.is_some_and(|v|v<[2,1,5]){return ("manual","当前 WSL 版本低于 2.1.5。请在本机完成 WSL 更新后点「续办」。")}
         if !self.wsl{return ("manual","未确认 WSL 2 可用。请检查 Windows 功能、硬件虚拟化和 WSL 状态，避免重复安装。")}
         if !self.winget{return ("manual","未找到 WinGet。请核对 Windows 应用安装程序，或从 Docker 官网手动安装 Docker Desktop。")}
         ("docker_install","WSL 已就绪。可以仅为当前 Windows 账户安装 Docker Desktop。")
@@ -196,13 +196,14 @@ impl Facts {
         let (next,detail)=self.next();
         json!({"wsl":self.wsl,"installed":self.installed,"compose":self.compose,"engine":self.engine,"permissionDenied":self.denied,
             "next":next,"detail":detail,"winget":self.winget,"rebootRequired":self.reboot,"busy":false,
+            "starting":self.launched&&!(self.denied||self.reboot||self.vm_unavailable),
             "wslVersion":self.version.map(|[a,b,c]|format!("{a}.{b}.{c}"))})
     }
 }
 
 pub fn inspect()->Value{
     let mut v=Facts::collect().value();
-    if busy(){v["detail"]=json!(BUSY);v["busy"]=json!(true);v["next"]=json!("manual")}
+    if busy(){v["detail"]=json!(BUSY);v["busy"]=json!(true);v["starting"]=json!(false);v["next"]=json!("manual")}
     v
 }
 fn wsl_install()->Res<u32>{
@@ -309,7 +310,7 @@ fn execute(action:&str)->Res<Value>{
     let mut v=after.value();
 
     if !matches!(code,0|3010|1641){
-        return Err(format!("官方程序退出码 0x{code:08X}。请检查安装窗口、授权和网络后重新检测。{}",after.next().1))
+        return Err(format!("官方程序退出码 0x{code:08X}。请检查安装窗口、授权和网络后点「续办」。{}",after.next().1))
     }
     let note=match action {
         "wsl_install" if !after.wsl&&!after.reboot=>{
@@ -318,11 +319,11 @@ fn execute(action:&str)->Res<Value>{
         },
         "docker_install" if !after.installed&&!after.reboot=>{
             v["next"]=json!("manual");
-            "WinGet 已退出，尚未确认安装完成。请查看安装器及安装位置后重新检测。"
+            "WinGet 已退出，尚未确认安装完成。请查看安装器及安装位置，完成后点「续办」。"
         },
         "docker_start" if !after.engine&&!after.reboot=>{
-            v["next"]=json!("manual");
-            "已请求启动 Docker Desktop。请阅读并决定首次使用协议，等待 Linux 引擎就绪，随后重新检测。"
+            v["next"]=json!("manual");v["starting"]=json!(true);
+            "已请求启动 Docker Desktop。请阅读并决定首次使用协议，等待 Linux 引擎就绪后点「续办」。"
         },
         _=>after.next().1,
     };
@@ -411,6 +412,10 @@ mod tests{
         assert_eq!(f.next().0,"docker_start");
         f.launched=true;
         assert_eq!(f.next().0,"manual");
+        assert_eq!(f.value()["starting"],true);
+        f.denied=true;
+        assert_eq!(f.value()["starting"],false);
+        f.denied=false;
         f.engine=true;f.wsl=false;f.reboot=true;
         assert_eq!(f.next().0,"ready");
     }
