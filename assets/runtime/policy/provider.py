@@ -431,10 +431,13 @@ def completion(body):
         return {"role":"assistant","content":"未能确认本次执行结果。请核对工作文件，避免重复执行。"}, "stop"
     try:
         reply = exchange(request)
-        if request.get("media") and reply.get("action")=="error" and "超时" not in str(reply.get("message","")):
-            # A picture stays in the history. One that the model service refuses must not block this chat for good.
-            note={"role":"developer","content":"The attached pictures or recordings could not be delivered. Say so plainly and answer what is possible without them."}
-            reply=exchange({**{k:v for k,v in request.items() if k!="media"},"messages":[*request["messages"],note]})
+        said=str(reply.get("message",""))
+        if request.get("media") and reply.get("action")=="error" and not re.search("超时|已停止|限流|登录",said):
+            if re.search("有效结果|连接|网络",said):reply=exchange(request)  # Not about the picture. Ask once more.
+            if reply.get("action")=="error":
+                # A picture stays in the history. One that the model service refuses must not block this chat for good.
+                note={"role":"developer","content":"The attached pictures or recordings could not be delivered. Say so plainly and answer what is possible without them."}
+                reply=exchange({**{k:v for k,v in request.items() if k!="media"},"messages":[*request["messages"],note]})
     except TimeoutError:
         if request["coder"]:raise CodingError("编程助手等待超时，请先检查已有结果。")
         return {"role":"assistant","content":"本轮模型等待超时。请让我根据已有结果继续，避免重复执行任务。"},"stop"

@@ -1,16 +1,20 @@
 """Pictures and files of a Feishu message, without Feishu, Docker or a model."""
 import base64
-import importlib.util
+import importlib
 import io
 from pathlib import Path
+import sys
 import tempfile
+from types import ModuleType,SimpleNamespace as N
+import asyncio
 import unittest
+from unittest import mock
 
 from PIL import Image
 
-spec=importlib.util.spec_from_file_location("attachments",Path(__file__).resolve().parents[1]/"assets/runtime/policy/attachments.py")
-files=importlib.util.module_from_spec(spec)
-spec.loader.exec_module(files)
+package=ModuleType("policy_under_test");package.__path__=[str(Path(__file__).resolve().parents[1]/"assets/runtime/policy")]
+sys.modules[package.__name__]=package;package.run=package.caller=None
+files=importlib.import_module(package.__name__+".attachments")
 
 
 def picture(w,h,kind="PNG"):
@@ -43,6 +47,33 @@ class Attachments(unittest.TestCase):
         parts=[Image.open(io.BytesIO(p)).size for p in files.pieces(picture(1200,8000),2000)]
         self.assertEqual((parts[0],len(parts)),((1200,2000),5))
         self.assertLessEqual(len(files.pieces(picture(300,60000),2000)),files.MANY)
+
+    def test_words_arrive_with_their_file_and_without_it(self):
+        class Adapter:
+            async def _handle_message_with_guards(self,event):self.got=event
+            async def _add_reaction(self,*a):return "r"
+            async def _remove_reaction(self,*a):pass
+        files.install(Adapter)
+        base=ModuleType("gateway.platforms.base");base.MessageType=N(TEXT="text")
+        def send(words,kind,**failure):
+            event=N(text=words,media_urls=["a.png"],media_types=["image/png"],message_id="om_1",source=N(chat_id="oc_1",user_id="ou_1"),
+                raw_message=N(event=N(message=N(message_type=kind,message_id="om_1"))))
+            adapter=Adapter()
+            with mock.patch.dict(sys.modules,{"gateway":ModuleType("gateway"),"gateway.platforms":ModuleType("gateway.platforms"),"gateway.platforms.base":base}), \
+                    mock.patch.object(files,"receive",**(failure or {"return_value":"<attachments>[1] 图片</attachments>"})):
+                asyncio.run(adapter._handle_message_with_guards(event))
+            return adapter.got
+        got=send("这个报错的问题出在哪","post")
+        self.assertEqual((got.text,got._labtwin_files,got.media_urls),("这个报错的问题出在哪\n\n<attachments>[1] 图片</attachments>",1,[]))
+        self.assertEqual(send("","image")._labtwin_files,2)
+        self.assertEqual(send("甲：看这张图","merge_forward")._labtwin_files,2)
+        self.assertIn("重发一次",send("看图","post",side_effect=OSError).text)
+        base.MessageType=None
+        with self.assertLogs(files.log,"ERROR"):self.assertEqual(send("看图","post").text,"看图\n\n<attachments>[1] 图片</attachments>")
+
+    def test_other_files_are_left_to_the_agent(self):
+        text=files.joined({},["inbox/论文.pdf","inbox/scan.h5"],{"inbox/论文.pdf":(2048,None),"inbox/scan.h5":(1,None)},[("图片","","没有取到")])
+        self.assertIn("[1] 文件 论文.pdf（2 KB） → /workspace/inbox/论文.pdf\n[2] 文件 scan.h5（1 KB） → /workspace/inbox/scan.h5\n[3] 图片",text)
 
     def test_every_kind_of_message_names_its_files(self):
         found=lambda kind,text:list(files.resources(kind,text))

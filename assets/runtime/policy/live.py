@@ -218,11 +218,14 @@ async def follow(adapter,event,session):
     if not turn:return False
     mid=event.message_id
     if mid in turn.followups:return True
-    kind=intent(said)
-    bare=getattr(event,"_labtwin_files",0)==2
-    # A picture and the question about it are two messages. Whichever comes second joins the first.
-    if bare:kind="amend" if turn.bare or time.monotonic()-turn.started<90 else "queue"
+    kind=intent(said);files=getattr(event,"_labtwin_files",0)
+    # A file and the question about it are two messages. Whichever comes second joins the first.
+    # The words that came with a file are never taken for a remark about the running answer.
+    if files==2:kind="amend" if turn.bare or time.monotonic()-turn.started<90 else "queue"
+    elif files:kind="amend" if turn.bare else "queue"
+    elif turn.behind and kind in ("ask","amend"):kind="queue"
     elif turn.bare and kind in ("ask","queue"):kind="amend"
+    if files and kind=="queue":turn.behind=True
     log.info("Feishu busy turn: route=%s elapsed=%ds",kind,time.monotonic()-turn.started)
     if kind=="queue":return False
     if turn.cancelled and kind not in ("status","package"):return False
@@ -244,9 +247,9 @@ async def follow(adapter,event,session):
             turn.cancelled=True
             turn.note="已取消后续步骤，正在收尾。已开始的操作可能仍在运行。"
         else:
-            if not bare:turn.question=(turn.question if not turn.bare else "")+"\n"+said;turn.bare=False
+            if files!=2:turn.question=(turn.question if not turn.bare else "")+"\n"+said;turn.bare=False
             turn.full+="\n"+text
-            if getattr(event,"_labtwin_files",0):attachments.joined_late(event.source,text)
+            if files:attachments.joined_late(event.source,text)
             turn.note="已收到补充，下一次决策会使用新要求。"
         if not turn.finishing:
             await delivery.status(adapter,turn,turn.note)

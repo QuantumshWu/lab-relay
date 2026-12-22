@@ -81,6 +81,7 @@ class Turn:
     cancelled: bool = False
     side: bool = False
     bare: bool = False  # Only attachments so far, no words.
+    behind: bool = False  # A file waits for this answer to end. So does the question about it.
     full: str = ""
     revision: int = 0
 
