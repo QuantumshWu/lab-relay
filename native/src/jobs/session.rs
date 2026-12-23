@@ -75,10 +75,10 @@ impl Wire{
 fn label(s:&str,n:usize)->String{crate::output::clean(s).chars().take(n).collect()}
 
 fn text_input(text:&str)->Value{json!([{"type":"text","text":text,"text_elements":[]}])}
+/// A study works on files with the client's own tools. Of the window it needs only the question to the owner.
 fn dynamics(study:bool,planning:bool)->Vec<Value>{
-    if study{return vec![]}
     let tools=if planning{bridge::plan_tools()}else{bridge::tools()};
-    tools.iter().map(|t|json!({"type":"function","name":format!("labrelay_{}",field(t,"name")),
+    tools.iter().filter(|t|!study||t["name"]=="ask_user").map(|t|json!({"type":"function","name":format!("labrelay_{}",field(t,"name")),
         "description":t["description"],"inputSchema":t["inputSchema"],"deferLoading":false})).collect()
 }
 fn initial_request()->Value{
@@ -102,6 +102,21 @@ fn claude_input(prompt:&str)->Value{
 }
 
 fn denied(reason:&str)->Value {json!({"behavior":"deny","message":reason})}
+
+/// Both clients have questions of their own. They are put to the owner one after the other.
+/// Once nobody answers, the rest is left out.
+fn put<'a>(job:&Job,questions:&'a Value,title:&str)->Vec<(&'a Value,Res<Value>)>{
+    let mut replies=vec![];
+    for q in questions.as_array().into_iter().flatten().filter(|q|q["isSecret"]!=true).take(12){
+        let (options,details):(Vec<_>,Vec<_>)=q["options"].as_array().into_iter().flatten()
+            .filter_map(|o|Some((o.as_str().or(o["label"].as_str())?,o["description"].as_str().unwrap_or_default()))).unzip();
+        let reply=job.dispatch("ask_user",json!({"question":q[title],"options":options,"details":details}));
+        let away=reply.as_ref().map_or_else(|e|e==super::NOBODY,|r|r["away"]==true);
+        replies.push((q,reply));
+        if away{break}
+    }
+    replies
+}
 
 fn gui_result(job:&Session,params:&Value)->Value {
     let name=field(params,"tool");
@@ -160,14 +175,8 @@ fn codex_request(job:&Session,method:&str,p:&Value,changes:&std::collections::Ha
             Some(json!({"permissions":grants,"scope":"turn"}))
         }
         "item/tool/requestUserInput"=>{
-            let mut map=Map::new();
-            for q in p["questions"].as_array()?.iter().take(12){
-                if q["isSecret"]==true{continue}
-                let choices=q["options"].as_array().map(|l|l.iter().filter_map(|x|x["label"].as_str()).collect::<Vec<_>>());
-                if let Ok(v)=job.dispatch("ask_user",json!({"question":q["question"],"options":choices})){
-                    map.insert(field(q,"id"),json!({"answers":[v["answer"]]}));
-                }
-            }
+            let map=put(job,&p["questions"],"question").into_iter()
+                .filter_map(|(q,r)|Some((field(q,"id"),json!({"answers":[r.ok()?["answer"]]})))).collect::<Map<_,_>>();
             Some(json!({"answers":map}))
         }
         "mcpServer/elicitation/request"=>{
@@ -187,18 +196,11 @@ fn claude_request(job:&Session,v:&Value)->Value{
     let mut result=denied("未被本人批准，停止相关操作。");
     if p["subtype"]=="can_use_tool"&&input.is_object(){
         if name=="AskUserQuestion"{
-            let mut map=Map::new();
-            if let Some(questions)=input["questions"].as_array(){
-                for q in questions.iter().take(10){
-                    let opts=q["options"].as_array().map(|l|l.iter().filter_map(|o|o["label"].as_str()).collect::<Vec<_>>());
-                    if let Ok(ans)=job.dispatch("ask_user",json!({"question":q["question"],"options":opts})){
-                        map.insert(field(q,"question"),ans["answer"].clone());
-                    }
-                }
-                if !map.is_empty(){
-                    let mut updated=input.clone();updated["answers"]=Value::Object(map);
-                    result=json!({"behavior":"allow","updatedInput":updated})
-                }
+            let map=put(job,&input["questions"],"question").into_iter()
+                .filter_map(|(q,r)|Some((field(q,"question"),r.ok()?["answer"].clone()))).collect::<Map<_,_>>();
+            if !map.is_empty(){
+                let mut updated=input.clone();updated["answers"]=Value::Object(map);
+                result=json!({"behavior":"allow","updatedInput":updated})
             }
         }else if !name.is_empty() && approval(job,&format!("Claude Code 申请使用 {name}"),
             &serde_json::to_string_pretty(input).unwrap_or_default()){
@@ -353,6 +355,15 @@ impl Progress{
         let id=field(item,"id");
         let ok=if end{Some(item["status"]=="completed"||item["success"]==true)}else{None};
         match item["type"].as_str(){
+            // Codex can ask while it goes on working. The answers reach it as a message of the owner.
+            Some("agentMessage") if item["questions"].as_array().is_some_and(|q|!q.is_empty())=>if end{
+                // Its text only repeats the questions. Nothing of it may stay in front of the next message.
+                self.draft.clear();super::study::answer(job,"");
+                {let mut s=job.lock();s.preview.clear();s.ui["draft"]=Value::Null;}
+                let answers=put(job,&item["questions"],"title").into_iter()
+                    .map(|(q,r)|format!("{}\n答：{}",field(q,"title"),r.map_or_else(|e|e,|v|field(&v,"answer")))).collect::<Vec<_>>();
+                job.lock().incoming.push_back(answers.join("\n\n"));
+            },
             Some("agentMessage") if end=>self.text(job,&field(item,"text")),
             Some("commandExecution")=>{
                 let cmd=field(item,"command");
@@ -442,8 +453,12 @@ fn next_turn(job:&Session,progress:&mut Progress)->Res<Option<String>>{
     if question&&!connection{
         drop(s);
         let ans=if job.cfg["task"]=="distill"{
-            if job.lock().ui["study"]["questions"].as_u64().unwrap_or(0)>=10{return Ok(Some("访谈已达到十次上限，结束访谈并按现有证据完成专题。".into()))}
-            job.dispatch("ask_user",json!({"question":summary,"options":["我来补充","暂时不确定"]}))?
+            // The question stands at the end of a long message.
+            let from=summary.char_indices().rev().nth(2047).map_or(0,|(i,_)|i);
+            let ans=job.dispatch("ask_user",json!({"question":&summary[from..],"options":["我来补充","暂时不确定"]}))?;
+            // It was told before that there are no more questions in this round.
+            if ans["over"].as_u64()>Some(1){job.lock().ui["summary"]=json!(summary);return Ok(None)}
+            ans
         }else{job.ask(json!({"type":"question","question":summary,"source":"conversation"}))?};
         progress.last.clear();progress.seen_text=false;
         return Ok(Some(field(&ans,"answer")))
@@ -498,7 +513,10 @@ fn protocol(job:&Session,child:&mut Child,work:&std::path::Path,initial:&str)->R
     }
     else{io.send(&claude_input(initial))?;active=true}
     current_stage(job,if codex{"已启动本机 Codex，正在读取当前配置。"}else{"已启动本机 Claude Code，等待会话就绪。"});
+    let mut handled=false;
     loop{
+        // Handling a message can take long, a question to the owner above all. The silence starts after it.
+        if std::mem::take(&mut handled){last=Instant::now();stage=0}
         if job.cfg["task"]=="distill"&&last_study.elapsed()>Duration::from_millis(1200){
             super::study::tick(job)?;last_study=Instant::now();
         }
@@ -542,7 +560,7 @@ fn protocol(job:&Session,child:&mut Child,work:&std::path::Path,initial:&str)->R
             _ if completed=>return Ok(()),
             _=>return Err(error_in(&err))
         };
-        last=Instant::now();stage=0;
+        handled=true;
         if !codex{
             match msg["type"].as_str(){
                 Some("control_request")=>{
@@ -754,6 +772,30 @@ mod tests {
         j.wake.notify_all();
         assert!(!t.join().unwrap());
         assert!(j.snapshot()["pending"].is_null());
+    }
+    #[test] fn a_study_can_ask_and_nothing_else(){
+        let names=|study,planning|dynamics(study,planning).iter().map(|t|field(t,"name")).collect::<Vec<_>>();
+        assert_eq!(names(true,false),["labrelay_ask_user"]);
+        assert!(names(false,false).len()>5);
+    }
+    #[test] fn codex_gets_the_answers_to_the_questions_it_asks_on_the_way(){
+        let j=Job::new(json!({"task":"repair","kind":"codex"}));
+        let other=j.clone();
+        let t=thread::spawn(move||{
+            let mut progress=Progress::new();
+            let item=json!({"type":"agentMessage","id":"q","delivery":"async","phase":"final_answer","text":"先关哪个？\n- 光\n- 磁场",
+                "questions":[{"title":"先关哪个？","options":["光",{"label":"磁场","description":"线圈有余流"}]},{"title":"为什么？"}]});
+            progress.codex_item(&other,&item,false);
+            assert!(other.snapshot()["pending"].is_null());
+            progress.codex_item(&other,&item,true);
+            next_turn(&other,&mut progress).unwrap()
+        });
+        for (question,answer) in [("先关哪个？","光"),("为什么？","怕漏光")]{
+            let s=loop{let s=pending(&j);if s["pending"]["question"]==question{break s}};
+            assert_eq!(s["pending"]["details"],if answer=="光"{json!(["","线圈有余流"])}else{json!([])});
+            j.answer(&json!({"run":s["run"],"nonce":s["pending"]["nonce"],"answer":answer})).unwrap();
+        }
+        assert_eq!(t.join().unwrap().unwrap(),"先关哪个？\n答：光\n\n为什么？\n答：怕漏光");
     }
     #[test] fn late_input_goes_to_a_new_turn_before_a_report(){
         let j=Job::new(json!({"task":"repair","kind":"claude"}));

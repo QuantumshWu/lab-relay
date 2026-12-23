@@ -137,6 +137,11 @@ fn reply(req:&Value)->String {
 fn tell(to:&tao::event_loop::EventLoopProxy<Signal>,signal:Signal){
     if to.send_event(signal).is_err(){std::process::exit(1)}
 }
+static WINDOW:std::sync::OnceLock<tao::event_loop::EventLoopProxy<Signal>>=std::sync::OnceLock::new();
+/// A task needs its owner, who may be looking at something else. The taskbar button shows it.
+fn call_owner(){
+    if let Some(to)=WINDOW.get(){tell(to,Signal::Attention)}
+}
 /// The page waits for every request. One that crashes is answered as well, with its place.
 fn answer(req:&Value)->String {
     std::thread_local!{static PLACE:std::cell::RefCell<String>=const{std::cell::RefCell::new(String::new())}}
@@ -166,7 +171,7 @@ fn resource(_:wry::WebViewId, req:Request<Vec<u8>>)->Response<Cow<'static,[u8]>>
       .header("Content-Security-Policy","default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
       .body(Cow::Borrowed(content.map(|e|e.1).unwrap_or_default())).unwrap()
 }
-enum Signal { Reply(String), Exit(i32), Caption(Value), PageReady }
+enum Signal { Reply(String), Exit(i32), Caption(Value), PageReady, Attention }
 /// A window has no terminal. Handles left by whatever started it, such as the empty ones after an update,
 /// would reach the sign-in consoles opened later and end them at once.
 fn drop_terminal(){
@@ -231,6 +236,7 @@ fn boot()->Result<(),String>{
     });
     let url=if smoke{"http://labrelay.localhost/#self-test"}else if updated{"http://labrelay.localhost/#updated"}else{"http://labrelay.localhost/"};
     let ready_proxy=events.create_proxy();
+    let _=WINDOW.set(events.create_proxy());
     let view=WebViewBuilder::new_with_web_context(&mut context)
       .with_custom_protocol("labrelay".into(),resource)
       .with_on_page_load_handler(move |phase,_|{
@@ -270,6 +276,7 @@ fn boot()->Result<(),String>{
                 let _=view.evaluate_script("if(window.tryClose)window.tryClose();else window.ipc.postMessage(JSON.stringify({op:'exit',args:{ok:true}}))");
             }
             Event::UserEvent(Signal::Reply(s))=>{let _=view.evaluate_script(&format!("window.deliver({s})"));},
+            Event::UserEvent(Signal::Attention)=>window.request_user_attention(Some(tao::window::UserAttentionType::Informational)),
             Event::UserEvent(Signal::Exit(n))=>{if smoke{std::process::exit(n)}*flow=ControlFlow::Exit},
             _=>{}
         }

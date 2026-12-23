@@ -12,7 +12,7 @@ import qr from "qrcode-generator"
 import {joinPanel,applicationPanel,type Invitation} from "./feishu.js"
 
 type Agent={kind:string;available:boolean;version:string;path:string;detail:string}
-type Question={organization?:Invitation;organizationName?:string;access?:Access;interview?:boolean;number?:number;limit?:number;preview?:string;nonce:number;type:string;question:string;options?:string[];action?:string;notes?:string;old?:string;title?:string;body?:string;url?:string;users?:string[];feishuName?:string}
+type Question={organization?:Invitation;organizationName?:string;access?:Access;interview?:boolean;number?:number;limit?:number;preview?:string;nonce:number;type:string;question:string;options?:string[];details?:string[];action?:string;notes?:string;old?:string;title?:string;body?:string;url?:string;users?:string[];feishuName?:string}
 type ScopeCheck={total:number;granted?:number;state:string;message:string;missing?:string[];pending?:string[]}
 type Preview={epoch:number;from:number;next:number;append:string;tail:string}
 type Snapshot={readingChats?:boolean;retryStudy?:boolean;chatIssues?:string[];studyWork?:number;studyIncremental?:boolean;studyBase?:number;profileDraft?:Partial<Draft>;materialsApplied?:boolean;creating?:boolean;created?:boolean;study?:{cited:number;total:number;chapters:number;questions:number;chats?:number;uncited?:number};scopeCheck?:ScopeCheck;quick?:boolean;draft?:string;mode?:string;modeWarning?:string;preview?:Preview;environment?:HostState;lastText?:string;run:string;rev:number;kind:string;task:string;id:string;active:boolean;status:string;
@@ -79,6 +79,7 @@ export class AgentPanel{
   private review?:Review
   private selections=new Map<string,Review>()
   private beforeStudy=""
+  private aside=""
   private studyAttempt?:{task:NonNullable<Review["task"]>;request:string}
   private reviewing?:Promise<void>
   private busy=false
@@ -773,11 +774,17 @@ export class AgentPanel{
       this.footer.replaceChildren(space(),action("尚未验证",()=>grant(false)),action("已核对回复",()=>grant(true),"primary"))
     }else if(q.type==="question"){
       this.reply.hidden=false;this.reply.disabled=false;this.reply.placeholder="直接回答，或从上面选择…"
-      this.content.append(row(...(q.options??[]).filter(a=>!q.interview||a!=="跳过本题").map(answer=>action(answer,()=>{
+      // What is just being typed was not meant as the answer. It comes back once the question is gone.
+      const typing=!!this.reply.value.trim()
+      if(typing){this.aside=this.reply.value;this.reply.value=""}
+      const choices=(q.options??[]).map((answer,i)=>({answer,detail:q.details?.[i]??""})).filter(c=>!q.interview||c.answer!=="跳过本题")
+      if(q.interview)choices.push({answer:"跳过本题",detail:"照原件写，注明未确认"})
+      const choose=({answer}:{answer:string})=>action(answer,()=>{
         if(q.interview&&answer==="我来补充"){this.reply.focus();return}
         return this.send(q,{answer})
-      })),...(q.interview?[action("跳过本题",()=>this.send(q,{answer:"跳过本题"}))]:[])))
-      foot(this.submit);this.enabled();this.reply.focus()
+      })
+      this.content.append(q.details?.some(Boolean)?wrap("answers choices",...choices.flatMap(c=>[choose(c),note(c.detail)])):wrap("answers controls",...choices.map(choose)))
+      foot(this.submit);this.enabled();if(typing)this.reply.blur();else this.reply.focus()
     }else if(q.type==="access"){
       const users=area((q.users??[]).join("\n"),"成员名单","每行一个本应用的 Open ID，例如 ou_…",65000)
       users.rows=4
@@ -839,6 +846,7 @@ export class AgentPanel{
     const latest=j.draft||recent.at(-1)?.text||""
     if(active&&j.pending&&j.pending.nonce===before?.pending?.nonce&&j.run===before.run)return
     this.live.replaceChildren();this.content.replaceChildren()
+    if(!j.pending&&this.aside&&!this.reply.value){this.reply.value=this.aside;this.aside=""}
     if(studying){
       if(before?.run!==j.run)this.lastEvent=0
       for(const [index,ev] of j.events.entries()){

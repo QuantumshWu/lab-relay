@@ -5,6 +5,8 @@ use crate::{evidence::{self,Library},knowledge,materials};
 use std::{collections::{BTreeMap,BTreeSet},path::{Path,PathBuf},time::SystemTime};
 
 const LIMIT:usize=10;
+/// What the model is told about asking the owner. The same words for a first and a later study, and for both clients.
+const ASK:&str="原件写的是做过什么，很少写为什么这样选、后来改没改、换个条件会怎么办。这些只有本人知道，也最能让 Twin 像本人。读完相关原件、动笔之前，挑出最值得问的，用提问工具问本人。问什么、问几个由你判断，原件已有答案的不问，本轮最多十问。一次一问，说清你在哪里看到了什么，给出几个有依据的选项。自己写和跳过在窗口里本来就有，不用列进选项。拿到答复再写进对应专题，注明是本人说的。跳过的照原件写，注明未确认。\n";
 const EMPTY:&str="没有找到个人研究资料。可选本机对话、ChatGPT 导出包或项目原件。不会用系统技能代替。";
 pub(super) struct Study{
     dir:PathBuf,data:Value,stamp:Vec<(PathBuf,u64,Option<SystemTime>)>,last_event:usize,
@@ -98,30 +100,45 @@ pub(super) fn config(mut cfg:Value,a:&Value,id:&str)->Res<Value>{
 
 pub(super) fn interview(job:&Job,a:&Value)->Res<Value>{
     if job.cfg["unattended"]==true{return Ok(json!({"answer":"跳过，依据现有资料继续。"}))}
-    let q=safe(&field(a,"question"),1200);
-    if q.is_empty(){return Err("问题为空或含敏感内容。".into())}
-    let opts:Vec<_>=a["options"].as_array().into_iter().flatten().filter_map(Value::as_str)
-        .map(|s|safe(s,120)).filter(|s|!s.is_empty()).take(5).collect();
-    let opts=if opts.len()>=2{opts}else{vec!["我来补充".into(),"跳过本题".into()]};
-    let n={
+    // The owner reads and answers the question in its own words, it is about his own files. What is kept is masked.
+    let clip=|s:&str,n:usize|if workspace::looks_private(s){redact(s,n)}else{s.trim().chars().take(n).collect::<String>()};
+    let q=clip(&field(a,"question"),2048);
+    if q.is_empty(){return Err("问题为空。".into())}
+    let key=evidence::digest(q.as_bytes());
+    let (mut opts,mut details):(Vec<_>,Vec<_>)=a["options"].as_array().into_iter().flatten().enumerate()
+        .map(|(i,o)|(clip(o.as_str().unwrap_or_default(),256),clip(a["details"][i].as_str().unwrap_or_default(),300)))
+        .filter(|(s,_)|!s.is_empty()).take(12).unzip();
+    if opts.len()<2{(opts,details)=(vec!["我来补充".into(),"跳过本题".into()],vec![])}
+    let (n,asked)={
         let mut guard=job.study.lock().map_err(|_|"无法保存访谈。")?;
         let study=guard.as_mut().ok_or("蒸馏尚未开始。")?;
+        // Counted in every round anew, and each time it is asked, so that a study always comes to an end.
+        let asked=number(&study.data,"asked")+1;
+        study.data["asked"]=json!(asked);
+        if asked>LIMIT{return Ok(json!({"answer":"本轮十问已经问完，请依据现有资料完成，不再提问。","over":asked-LIMIT}))}
         let list=study.data["questions"].as_array_mut().unwrap();
-        if let Some(earlier)=list.iter().find(|x|x["question"]==q&&x["answer"].is_string()){
-            return Ok(json!({"answer":earlier["answer"]}))
-        }
-        let i=if let Some(i)=list.iter().position(|x|x["question"]==q){i}else{
-            if list.len()>=LIMIT{return Ok(json!({"answer":"访谈已达上限，请依据现有资料完成，不再提问。"}))}
-            list.push(json!({"type":"question","question":q,"options":opts}));list.len()-1
-        };
-        study.save(job)?;
-        i
+        let at=list.iter().position(|x|x["key"]==key);
+        if let Some(answer)=at.and_then(|i|list[i]["answer"].as_str()){return Ok(json!({"answer":answer}))}
+        let row=json!({"type":"question","key":key,"question":redact(&q,2048),"options":opts.iter().map(|o|redact(o,256)).collect::<Vec<_>>()});
+        let n=at.unwrap_or(list.len());
+        if n<list.len(){list[n]=row}else{list.push(row)}
+        if let Err(e)=study.save(job){job.lock().push("error",&e)}
+        (n,asked)
     };
-    let answer=job.ask(json!({"type":"question","question":q,"options":opts,"number":n+1,"limit":LIMIT,"interview":true}))?;
-    let text=redact(&field(&answer,"answer"),1800);
+    job.lock().push("question",&redact(&q,2048));
+    let answer=match job.ask(json!({"type":"question","question":q,"options":opts,"details":details,"number":asked,"limit":LIMIT,"interview":true})){
+        // The study goes on without the owner. The question stays open and can be asked again another time.
+        Err(e) if e==super::NOBODY=>{
+            job.lock().push("wait","一直没有回答，先按原件继续。");
+            return Ok(json!({"answer":"本人没有回应，可能不在电脑前。请照原件写，注明未确认，这一轮先不再提问。","away":true}))
+        }
+        reply=>reply?
+    };
+    let text=field(&answer,"answer");
     if let Some(study)=job.study.lock().unwrap().as_mut(){
-        study.data["questions"][n]["answer"]=json!(text);
-        study.save(job)?;
+        study.data["questions"][n]["answer"]=json!(redact(&text,super::ANSWER));
+        // The model gets the answer in any case. The next save writes it down.
+        if let Err(e)=study.save(job){job.lock().push("error",&e)}
     }
     Ok(json!({"answer":text}))
 }
@@ -274,7 +291,7 @@ impl Study{
         let uncited=chats.clone().filter(|m|m["status"]!="已引用").count();
         let count=chats.count();
         let chapters=self.data["topics"].as_array().map_or(0,Vec::len);
-        let n=self.data["questions"].as_array().map_or(0,Vec::len);
+        let n=number(&self.data,"asked").min(LIMIT);
         self.data["stats"]=json!({"total":total,"cited":cited,"chapters":chapters,"questions":n,"chats":count,"uncited":uncited});
         self.data["revision"]=json!(number(&self.data,"revision")+1);
         knowledge::checkpoint(&self.dir,&self.data)
@@ -522,6 +539,23 @@ fn usable(data:&Value)->bool{
         rows.iter().any(|x|x["stale"]!=true&&matches!(x["section"].as_str(),Some("MEMORY"|"SKILL"))))
 }
 
+/// The questions at the start of a round, or when an interrupted one goes on. Answers from earlier rounds are
+/// settled, those of this round still have to be written down. What was left open goes to the model as a list:
+/// if it asks again, in whatever words, that is a new question.
+fn open_round(data:&mut Value,resume:bool){
+    let (answered,open):(Vec<Value>,Vec<Value>)=data["questions"].as_array().into_iter().flatten().cloned().partition(|q|q["answer"].is_string());
+    let mut left=if resume{data["open"].as_array().cloned().unwrap_or_default()}else{vec![]};
+    left.extend(open.iter().map(|q|q["question"].clone()));
+    left.retain(|q|answered.iter().all(|a|a["question"]!=*q));
+    if !resume{data["settled"]=json!(answered.len())}
+    data["asked"]=json!(if resume{number(data,"asked").min(LIMIT)}else{0});
+    data["questions"]=json!(answered);data["open"]=json!(left);
+}
+
+fn open_questions(data:&Value)->usize{
+    data["questions"].as_array().into_iter().flatten().filter(|q|!q["answer"].is_string()).count()
+}
+
 fn index_for_update(data:&Value)->String{
     let mut by_topic:BTreeMap<(String,String),Vec<String>>=BTreeMap::new();
     for item in data["topics"].as_array().into_iter().flatten().filter(|x|x["stale"]!=true){
@@ -568,7 +602,24 @@ fn study_prompt(cfg:&Value,data:&Value,changes:&Changes,list:&str,output:&str)->
 {}
 "#,changes.description(),changes.work.len(),index_for_update(data))
     };
-    if data["questions"].as_array().is_some_and(|q|!q.is_empty()){prompt.push_str(&format!("已核对的本人答复\n{}\n",data["questions"]))}
+    prompt.push_str(if cfg["unattended"]==true{"本次无人值守，不要提问。资料不足时明确标明缺失，不要推断。\n"}else{ASK});
+    let rows=data["questions"].as_array().map_or(&[][..],Vec::as_slice);
+    let (settled,fresh)=rows.split_at(number(data,"settled").min(rows.len()));
+    let line=|q:&Value|format!("问：{}\n答：{}\n",field(q,"question"),field(q,"answer"));
+    // The newest ones in full, the oldest by their place, so that the list does not grow for ever.
+    let (mut asked,mut older)=(String::new(),0);
+    for q in settled.iter().rev(){
+        let text=line(q);
+        if older>0||asked.len()+text.len()>30_000{older+=1}else{asked.insert_str(0,&text)}
+    }
+    if !asked.is_empty(){prompt.push_str(&format!("以前问过本人的，不再问\n{asked}"))}
+    if older>0{prompt.push_str(&format!("更早的 {older} 题在 progress.json 的 questions 里，提问前先查。\n"))}
+    let new=fresh.iter().filter(|q|q["answer"].is_string()).map(line).collect::<String>();
+    if !new.is_empty(){prompt.push_str(&format!("本轮本人已经回答的，不再问，写进对应专题\n{new}"))}
+    let open=data["open"].as_array().into_iter().flatten().filter_map(Value::as_str).map(|q|format!("- {q}\n")).collect::<String>();
+    if cfg["unattended"]==true{}
+    else if !open.is_empty(){prompt.push_str(&format!("以前问了但没等到回答的，仍不清楚又值得问的再问一次\n{open}"))}
+    else if rows.is_empty()&&usable(data){prompt.push_str("已有成稿还没有问过本人，这一轮一并补问。需要时从 progress.json 查对应的正文，不限于本轮变化的来源。\n")}
     if let Some(text)=data["unfinished"].as_str().filter(|s|!s.trim().is_empty()){
         prompt.push_str(&format!("上次中断的半章，以下仅作未核实的草稿。重新写全该章。\n<unfinished>\n{text}\n</unfinished>\n"));
     }
@@ -582,7 +633,6 @@ fn study_prompt(cfg:&Value,data:&Value,changes:&Changes,list:&str,output:&str)->
         let text=field(cfg,key);
         if !text.is_empty(){prompt.push_str(&format!("{label}：{text}\n"))}
     }
-    if cfg["unattended"]==true{prompt.push_str("本次无人值守，不要提问。资料不足时明确标明缺失，不要推断。\n")}
     if cfg["chats"]==true{
         prompt.push_str("只查阅本次勾选且列在本轮清单里的会话。逐个判断其独立研究价值，不能因数量少而遗漏。禁止查找其他对话、打开整个聊天导出或照抄记录。JSONL 只参考本人发言和助手公开答复，注意最初的输入、否定与修订，跳过系统提示、工具事件、内部推理、子代理和私人事项。临时 Markdown 也只作为证据。没有实际采用的对话不必引用。\n")
     }else{prompt.push_str("本次没有授权聊天记录，不读取历史会话。\n")}
@@ -644,6 +694,12 @@ pub(super) fn run(job:&Session)->Res<()>{
     }
     let resume=!fresh&&data["finished"]!=true;
     if !resume||!data["before"].is_object(){data["before"]=topic_hashes(&data)}
+    // The interview is part of the work: with unchanged sources, too, a notebook is not finished
+    // while its owner was never asked or a question is still open.
+    let never=data["asked"].is_null()&&data["questions"].as_array().is_none_or(Vec::is_empty);
+    let interview=!fresh&&cfg["unattended"]!=true&&(never||open_questions(&data)>0);
+    if !data["questions"].is_array(){data["questions"]=json!([])}
+    if cfg["unattended"]!=true{open_round(&mut data,resume)}
     let changes=Changes::scan(cfg,&mut data,&library);
     // A transport failure must never be committed as an unchanged notebook.
     // Keep the original revision and the exact selection available for retry.
@@ -651,7 +707,6 @@ pub(super) fn run(job:&Session)->Res<()>{
         job.lock().ui["retryStudy"]=json!(true);
         return Err(format!("有 {skipped} 条对话没能读到，本轮未完成。已保留勾选和原稿。"))
     }
-    if !data["questions"].is_array(){data["questions"]=json!([])}
     data["framework"]=json!(5);
     data["scope"]=cfg["scope"].clone();data["query"]=cfg["query"].clone();
     data["guide"]=cfg["instructions"].clone();data["chats"]=cfg["chats"].clone();
@@ -668,6 +723,7 @@ pub(super) fn run(job:&Session)->Res<()>{
     let delivery=Manuscript{path:workspace::child(&dir,&output)?,..Default::default()};
     let mut study=Study{dir:dir.clone(),data,stamp:before.clone(),last_event:0,delivery,hints:hints(&library)};
     let note=if fresh{format!("已列出 {} 份个人资料，交给本机助手直接查阅。",library.sources.len())}
+        else if interview&&changes.work.is_empty(){"资料没有变化。还有想问你的，这一轮来补问。".into()}
         else{format!("{}。本轮需查阅 {} 份。",changes.description(),changes.work.len())};
     {
         let mut st=job.lock();
@@ -679,7 +735,7 @@ pub(super) fn run(job:&Session)->Res<()>{
     }
     let chats=library.sources.values().filter(|s|s.kind=="chat"&&changes.work.contains(&s.id)).count();
     if chats>0{job.lock().push("step",&format!("已准备好 {chats} 条勾选对话的原文位置，交给助手查阅。"))}
-    if changes.work.is_empty()&&!fresh&&!resume&&field(cfg,"extra").is_empty(){
+    if changes.work.is_empty()&&!fresh&&!resume&&!interview&&field(cfg,"extra").is_empty(){
         study.collect(true)?;
         let summary=if changes.missing>0{format!("{}。已保留原稿并标记缺失来源，请核对后再选。",changes.description())}
             else{"本轮资料没有变化，直接使用已保存的草稿。".into()};
@@ -706,14 +762,14 @@ pub(super) fn run(job:&Session)->Res<()>{
     let no_change=!fresh&&before==study.stamp&&field(&study.data,"unfinished").is_empty()&&
         nothing_new(&field(&st.ui,"lastText"));
     let ok=parsed.is_ok()&&result.is_ok()&&!cancelled&&usable(&study.data)&&
-        (no_change||substantive&&(before!=study.stamp||resume&&changes.work.is_empty()&&field(&study.data,"unfinished").is_empty()));
+        (no_change||substantive&&(before!=study.stamp||(resume||interview)&&changes.work.is_empty()&&field(&study.data,"unfinished").is_empty()));
     st.completed=Some(ok);
     let updated=study.data["topics"].as_array().into_iter().flatten().filter(|x|
         x["stale"]!=true&&study.data["before"][field(x,"key")]!=x["hash"]).map(|x|x["key"].clone()).collect::<Vec<_>>();
     let chapters=study.data["topics"].as_array().map_or(0,Vec::len);
     if ok{
         let mut summary=if fresh{format!("已整理 {chapters} 章")}else{format!("本轮新增或修订 {} 章，共 {chapters} 章",updated.len())};
-        if no_change{summary="本轮无新增研究内容，已保留原稿".into()}
+        if no_change||!fresh&&updated.is_empty(){summary="本轮无新增研究内容，已保留原稿".into()}
         let domains=study.data["topics"].as_array().into_iter().flatten()
             .filter(|v|updated.contains(&v["key"])).map(|v|field(v,"domain")).filter(|s|!s.is_empty()).collect::<BTreeSet<_>>();
         if !fresh&&!domains.is_empty(){
@@ -724,6 +780,8 @@ pub(super) fn run(job:&Session)->Res<()>{
         if missing>0{summary.push_str(&format!("，有 {missing} 条所选对话未被引用"))}
         if skipped>0{summary.push_str(&format!("，另有 {skipped} 条对话未纳入"))}
         summary.push_str("。选择后才会发布。");
+        let open=open_questions(&study.data);
+        if open>0{summary.push_str(&format!("还有 {open} 个问题等你回答，在「选择记忆与技能」里点「更新蒸馏」可以接着答。"))}
         st.ui["summary"]=json!(summary);
         st.ui["notice"]=st.ui["summary"].clone();
         study.data["unfinished"]=Value::Null;
@@ -790,7 +848,60 @@ mod tests{
             &Changes::default(),"清单","Twin.md").unwrap();
         let (first,later)=(ask(json!([])),ask(json!([{"key":"k","domain":"光路","title":"对准","section":"MEMORY"}])));
         assert!(first.contains("首次为 Twin.md")&&!first.contains("增量蒸馏。")&&later.contains("- 光路 | 对准 [MEMORY]")&&!later.contains("首次为 Twin.md"));
-        for text in [first,later]{assert!(text.contains("写到一半")&&text.contains("哪台装置？")&&text.ends_with("清单"))}
+        for text in [first,later]{assert!(text.contains("写到一半")&&text.contains("已经回答的，不再问，写进对应专题\n问：哪台装置？\n答：MOT")&&text.contains(ASK)&&text.ends_with("清单")&&!text.contains("还没有问过本人"))}
+        let silent=|cfg:Value|study_prompt(&cfg,&json!({"revision":4,"topics":[{"key":"k","domain":"光路","title":"对准","section":"MEMORY"}]}),&Changes::default(),"","Twin-1.md").unwrap();
+        assert!(silent(json!({})).contains("已有成稿还没有问过本人")&&!silent(json!({"unattended":true})).contains("还没有问过本人"));
+        let alone=study_prompt(&json!({"unattended":true}),&json!({"revision":0,"topics":[]}),&Changes::default(),"清单","Twin.md").unwrap();
+        assert!(!alone.contains("提问工具")&&alone.contains("不要提问"));
+    }
+    #[test]fn a_question_waits_for_the_owner_and_the_study_goes_on_without_one(){
+        let dir=std::env::temp_dir().join(format!("twin-ask-{}-{}",std::process::id(),stamp()));
+        fs::create_dir(&dir).unwrap();
+        let job=Job::new(json!({"task":"distill","kind":"claude"}));
+        let mut study=Study::open(&dir).unwrap();
+        study.data["questions"]=json!([]);
+        *job.study.lock().unwrap()=Some(study);
+        let data=||job.study.lock().unwrap().as_ref().unwrap().data.clone();
+        let ask=|q:&str,reply:Option<&str>|{
+            let a_question=q;
+            let (j,a)=(job.clone(),json!({"question":q,"options":["怕漏光","装置限制"]}));
+            let t=thread::spawn(move||interview(&j,&a).unwrap());
+            while let Some(text)=reply&&!t.is_finished(){
+                let s=job.snapshot();
+                if s["pending"]["interview"]==true{
+                    assert_eq!(s["pending"]["question"],a_question);
+                    let _=job.answer(&json!({"run":s["run"],"nonce":s["pending"]["nonce"],"answer":text}));
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+            t.join().unwrap()
+        };
+        let round=|resume:bool|{
+            open_round(&mut job.study.lock().unwrap().as_mut().unwrap().data,resume);
+            study_prompt(&json!({}),&data(),&Changes::default(),"","Twin.md").unwrap()
+        };
+        let asked=||(data()["asked"].as_u64().unwrap(),data()["questions"].as_array().unwrap().len(),open_questions(&data()));
+        // The owner and the model get the words as they are. What is kept is masked.
+        let (mot,other)=("C:\\notes\\mot.md 里先关光再关磁场，为什么？","C:\\notes\\mot2.md 里先关光再关磁场，为什么？");
+        assert_eq!(ask(mot,Some("怕漏光，见 C:\\notes\\b.md"))["answer"],"怕漏光，见 C:\\notes\\b.md");
+        let row=data()["questions"][0].clone();
+        assert!(!row.to_string().contains("notes")&&field(&row,"question").ends_with("里先关光再关磁场，为什么？"),"{row}");
+        // Asked once more it is answered from the notes and still counts. About another file it is another question.
+        assert!(field(&ask(mot,None),"answer").starts_with("怕漏光，见")&&asked()==(2,1,0));
+        assert_eq!(ask(other,Some("装置限制"))["answer"],"装置限制");
+        assert!(ask("换成 Cs 还这样吗？",None)["away"]==true&&asked()==(4,3,1));
+        // The next round gets the open one as a list. Its answer is new until the round after that.
+        let next=round(false);
+        assert!(next.contains("以前问过本人的，不再问\n问：")&&next.contains("答：装置限制\n")&&next.contains("再问一次\n- 换成 Cs 还这样吗？\n")&&!next.contains("本轮本人已经回答"));
+        assert_eq!(asked(),(0,2,0));
+        assert_eq!(ask("换成 Cs 还这样吗？",Some("没试过"))["answer"],"没试过");
+        job.study.lock().unwrap().as_mut().unwrap().data["asked"]=json!(LIMIT);
+        assert!(ask("第十一个？",None)["over"]==1&&ask(mot,None)["over"]==2);
+        let again=round(true);
+        assert!(again.contains("写进对应专题\n问：换成 Cs 还这样吗？\n答：没试过\n")&&!again.contains("再问一次\n"));
+        assert_eq!(asked(),(LIMIT as u64,3,0));
+        assert!(!round(false).contains("本轮本人已经回答")&&asked()==(0,3,0));
+        fs::remove_dir_all(dir).unwrap();
     }
     #[test]fn nothing_new_is_a_line_of_its_own(){
         for text in ["本轮无新增研究内容。只有排版改动。","已查阅 12 份变化来源。\n\n**本轮无新增研究内容**\n理由：重复。","读完。\r\n- “本轮无新增研究内容”，均已收录。"]{assert!(nothing_new(text),"{text}")}

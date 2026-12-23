@@ -22,6 +22,10 @@ body{display:flex;flex-direction:column}
 .controls>:is(.copy,.note-long,.metric,.member-name){padding-bottom:var(--cap-lift)}
 .controls>.note-long::before{content:"\200b";font-size:var(--font-size)}
 .controls>.form{--label-width:max-content}
+/* An answer can be a whole sentence. */
+.answers>button{height:auto;min-width:0!important;max-width:100%;padding-block:.2em calc(.2em + var(--cap-lift));white-space:normal;overflow-wrap:anywhere;text-align:start}
+/* The choices of a question with their explanations: a column of buttons, and one of words. */
+.choices{display:grid;grid-template-columns:fit-content(45%) minmax(0,1fr);align-items:center;gap:var(--row-gap) var(--card-pad)}
 .control-row{display:grid;grid-template-columns:5.6em minmax(0,1fr);align-items:center;column-gap:var(--card-pad)}
 .controls input,.control-row input{min-width:0;width:100%}
 .control-row select{min-width:0;max-width:100%}

@@ -18,6 +18,11 @@ static CURRENT:OnceLock<Mutex<Option<Session>>>=OnceLock::new();
 fn jobs()->MutexGuard<'static,Option<Session>>{CURRENT.get_or_init(||Mutex::new(None)).lock().unwrap_or_else(|e|e.into_inner())}
 fn stamp()->u64{SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64}
 const STOPPED:&str="任务已结束，请重新核对本机状态。";
+const NOBODY:&str="本人未及时答复，操作未执行。请停止本轮并说明续办入口。";
+/// The longest answer in characters. A detailed one is worth the most.
+const ANSWER:usize=8000;
+/// How long a request waits for somebody to come to the window.
+const PATIENCE:Duration=Duration::from_secs(if cfg!(test){3}else{1700});
 const TASKS:[&str;9]=["plan","distill","deploy","knowledge","repair","upgrade","migrate","health","connect"];
 fn job_root()->Res<PathBuf>{
     let dir=crate::data()?.join("dialog");
@@ -138,6 +143,7 @@ impl Job{
         pending["nonce"]=json!(s.counter);
         s.ui["pending"]=pending;s.ui["status"]=json!("waiting");s.reply=None;
         s.push("wait","等待本人在窗口确认");s.persist();
+        crate::call_owner();
         let start=Instant::now();
         let result=loop{
             if s.ready().is_err(){break Err(STOPPED.into())}
@@ -152,7 +158,7 @@ impl Job{
             // Joining an organization may require waiting for a person. No
             // short-lived application registration has been requested yet.
             let interactive=s.ui["quick"]==true&&matches!(s.ui["pending"]["type"].as_str(),Some("binding"|"delivery"|"audience"));
-            if !interactive && start.elapsed()>Duration::from_secs(1700){break Err("本人未及时答复，操作未执行。请停止本轮并说明续办入口。".into())}
+            if !interactive && start.elapsed()>PATIENCE{break Err(NOBODY.into())}
             s=self.wake.wait_timeout(s,Duration::from_secs(1)).unwrap().0;
         };
         s.ui["pending"]=Value::Null;
@@ -169,8 +175,8 @@ impl Job{
         let reply=match field(&s.ui["pending"],"type").as_str(){
             "question"=>{
                 let val=field(a,"answer");
-                if val.is_empty()||val.chars().count()>2048||workspace::looks_private(&val){
-                    return Err("请填写简短答复，不要在这里输入密钥、密码或令牌。".into())
+                if val.is_empty()||val.chars().count()>ANSWER||workspace::looks_private(&val){
+                    return Err("请把答复控制在 8000 字以内，不要在这里输入密钥、密码或令牌。".into())
                 }
                 s.has_answer=true;json!({"answer":val})
             }
@@ -301,7 +307,7 @@ impl Job{
                     return Err("请勿向用户索要秘密，在官方终端完成授权。".into())
                 }
                 drop(s);
-                return self.ask(json!({"type":if op=="ask_user"{"question"}else{"approval"},"question":question,"options":a["options"]}))
+                return self.ask(json!({"type":if op=="ask_user"{"question"}else{"approval"},"question":question,"options":a["options"],"details":a["details"]}))
             }
             "show_qrcode"=>{
                 let url=field(&a,"url");

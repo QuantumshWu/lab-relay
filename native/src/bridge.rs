@@ -45,8 +45,8 @@ pub(crate) fn tools() -> &'static Vec<Value> {
             tool("show_progress","显示 0 到 100 的整数百分比和当前动作。仅按可核实进度填写。",json!({
                 "percent":{"type":"integer","minimum":0,"maximum":100},"text":text(2048)
             }),&["percent","text"]),
-            tool("ask_user","等待本人回答普通问题，可附 1–12 个选项。返回 answer 字符串。不要索要密码、验证码、密钥、授权链接或令牌。",json!({
-                "question":text(2048),"options":strings(12,256)
+            tool("ask_user","等待本人回答普通问题，可附 1–12 个选项，details 按相同顺序各写一句说明。返回 answer 字符串。不要索要密码、验证码、密钥、授权链接或令牌。",json!({
+                "question":text(2048),"options":strings(12,256),"details":strings(12,300)
             }),&["question"]),
             tool("request_approval","说明单项操作、影响及对象，等待本人决定。仅 approved=true 表示同意该项，拒绝或超时须停止依赖它的操作。",json!({"question":text(2048)}),&["question"]),
             tool("show_qrcode","只展示本次飞书官方 HTTPS 登录地址，text 只写用途。等待本人确认后返回 approved，仍需核实登录状态。不要在其他消息转述网址。",json!({
@@ -546,7 +546,7 @@ mod tests {
             ("show_qrcode",json!({"text":"飞书登录","url":"https://accounts.feishu.cn/accounts/test"})),
             ("set_plan",json!({"steps":["核对环境","等待授权"]})),
             ("update_step",json!({"index":1,"state":"running","detail":"核对中"})),
-            ("ask_user",json!({"question":"请选择","options":["一","二"]})),
+            ("ask_user",json!({"question":"请选择","options":["一","二"],"details":["先做","后做"]})),
             ("complete_task",json!({"summary":"待验收","success":false}))
         ] {assert!(valid(name,&args),"{name}")}
         for (name,args) in [
