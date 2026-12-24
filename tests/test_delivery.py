@@ -17,7 +17,7 @@ sys.path.insert(0,str(POLICY))
 spec=importlib.util.spec_from_file_location("lab_shell",POLICY/"lab_shell.py",submodule_search_locations=[str(POLICY)])
 sys.modules[spec.name]=importlib.util.module_from_spec(spec)
 spec.loader.exec_module(sys.modules[spec.name])
-from lab_shell import attachments as files_of,cards,delivery as d,feishu_link as link,inbox,live
+from lab_shell import attachments as files_of,cards,delivery as d,feishu_actions as office,feishu_link as link,inbox,live,room
 import attachments
 import learning
 import provider as p
@@ -61,7 +61,7 @@ def words(payload):
 class Rows(dict):
     """The inbox with a line for every message."""
     def get(self,mid,default=None):
-        return self.setdefault(mid,N(message=None,asked=0,card="",tries=0,rounds=0,answer=""))
+        return self.setdefault(mid,N(message=None,asked=0,card="",tries=0,rounds=0,answer="",quiet=False))
 
 
 class Delivery(unittest.IsolatedAsyncioTestCase):
@@ -395,6 +395,38 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
             self.t.cancelled=True
             await d.deliver(self.bot,self.t,answer("好"));await d.finish(self.bot,self.e,"SUCCESS")
             self.assertEqual((await again(),{v[-1] for v in shown.values()}),([],{"已停止。已经完成的操作不会自动撤销。"}))
+
+    async def test_what_nobody_waits_for_is_only_seen_when_it_is_finished_and_needed(self):
+        async def turn(news,text,outcome="SUCCESS"):
+            """What is sent, what the inbox is told, and what is asked again."""
+            d.TURNS.clear();self.box.open.clear();self.box.open.get("incoming").quiet=1
+            for x in (self.box.finished,self.box.close,self.box.waits,self.box.go):x.reset_mock()
+            self.e=event();self.t=d.begin(self.e);self.t.loop,self.t.adapter,self.t.began=asyncio.get_running_loop(),self.bot,True
+            self.t.first.read=lambda path:image_bytes()
+            with patch.object(d,"create_card",return_value=success("card")) as send,patch.object(room,"at",lambda *a:N(anew=AsyncMock(side_effect=news))):
+                await d.status(self.bot,self.t.first,"正在处理")
+                if text is not None:await d.deliver(self.bot,self.t,text)
+                await d.finish(self.bot,self.e,outcome);await asyncio.sleep(.01)
+            return [words(c.args[2]) for c in send.await_args_list],self.box.close.called,self.box.waits.called,[c.args[0].text for c in self.box.go.await_args_list]
+        self.assertEqual(await turn([""],answer("是 6.07")),(["是 6.07"],True,False,[]))
+        self.assertEqual(await turn([],answer("")),([],True,False,[]))  # It has nothing to say.
+        self.assertEqual(await turn(["李四：是 6.07"],answer("是 6.07")),([],False,False,[event().text+"\n\n李四：是 6.07"]))  # Somebody was faster.
+        self.assertEqual(await turn([ConnectionError()],answer("是 6.07")),([],False,True,[]))
+        # Its files are not ready. Nothing is seen of it before they are.
+        async def slow(*a):await asyncio.sleep(.4);return "img_a"
+        with patch.object(d,"upload",side_effect=slow):self.assertEqual(await turn([""],answer("见图","a.png")),(["见图\n"],True,False,[]))
+        self.assertEqual(await turn([],None,"FAILURE"),([],True,False,[]))
+        self.box.close.assert_called_once_with("incoming",failed=False);self.normal.assert_not_called()
+
+    def test_whoever_is_named_with_others_sees_all_the_names(self):
+        module=type(sys)("feishu_adapter")
+        def strip(text,mentions):return text.removeprefix("@小甲").strip()
+        module._strip_edge_self_mentions=strip
+        me,other=N(is_self=True),N(is_self=False)
+        with patch.dict(sys.modules,feishu_adapter=module),patch.object(d,"install"):
+            office.install_adapter(type("Adapter",(),dict(__module__="feishu_adapter",_admit=None,_resolve_sender_profile=None)))
+        for text,named,seen in (("@小甲 你好",[me],"你好"),("@小甲 @小乙 你们看",[me,other],"@小甲 @小乙 你们看"),("@小甲 /stop",[me,other],"/stop"),("@小甲",[me,other],"")):
+            self.assertEqual(module._strip_edge_self_mentions(text,named),seen)
 
     async def test_one_failed_update_does_not_freeze_the_card(self):
         now=100.0

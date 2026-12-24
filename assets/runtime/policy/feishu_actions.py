@@ -12,6 +12,7 @@ import re
 import secrets
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -706,4 +707,11 @@ def install_adapter(adapter):
         return record
     adapter._admit=admit
     adapter._resolve_sender_profile=profile
+    module=sys.modules[adapter.__module__]
+    if strip:=getattr(module,"_strip_edge_self_mentions",None):
+        def spoken(text,mentions):
+            """Hermes leaves its own name out. If others are named as well, the rest looks as if it were for them alone."""
+            rest=strip(text,mentions)
+            return text if rest and not rest.startswith("/") and any(not x.is_self for x in mentions) else rest
+        module._strip_edge_self_mentions=spoken
     adapter._labrelay_office=True

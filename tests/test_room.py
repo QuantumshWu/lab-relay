@@ -33,13 +33,13 @@ class Room(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         home=tempfile.TemporaryDirectory(ignore_cleanup_errors=True);self.addCleanup(home.cleanup)
         lark=ModuleType("lark_oapi");lark.JSON=N(marshal=lambda d:json.dumps({"mid":d.event.message.message_id}))
-        self.asked=[];self.answer=lambda new:[];self.there=True
+        self.asked=[];self.answer=self.join=lambda new:[];self.there=True
         def model(rule,data,quick=False):
-            self.asked.append((rule,data,quick))
-            return {"answer":self.answer([x for x in data["talk"] if x.get("new")])}
+            self.asked.append((rule,data,quick));new=[x for x in data["talk"] if x.get("new")]
+            return {"answer":self.answer(new),"join":self.join(new)}
         for p in (mock.patch.object(inbox,"FILE",Path(home.name)/"inbox.sqlite3"),mock.patch.object(inbox,"STORE",None),mock.patch.object(inbox,"BOX",None),
                   mock.patch.dict(sys.modules,{"lark_oapi":lark}),mock.patch.object(room,"ROOMS",type(room.ROOMS)()),mock.patch.object(learning,"model",model),
-                  mock.patch.object(room,"QUIET",.05),mock.patch.object(room,"PACE",.01),mock.patch.object(learning,"TALK_SECONDS",.05),mock.patch.object(learning,"overheard",mock.Mock()),mock.patch.object(live,"connected",lambda:self.there),
+                  mock.patch.object(room,"QUIET",.05),mock.patch.object(room,"EVERY",.06),mock.patch.object(room,"PACE",.01),mock.patch.object(learning,"DB",Path(home.name)/"none"),mock.patch.object(learning,"TAUGHT",Path(home.name)/"SOUL.md"),mock.patch.object(learning,"TALK_SECONDS",.05),mock.patch.object(learning,"overheard",mock.Mock()),mock.patch.object(live,"connected",lambda:self.there),
                   mock.patch.object(audience,"policy",lambda:{"tenant":"t","blocked":["ou_bad"]})):p.start();self.addCleanup(p.stop)
         self.box=inbox.box(Adapter(gateway_runner=None,_add_reaction=mock.AsyncMock(return_value="r"),_remove_reaction=mock.AsyncMock(return_value=True)))
         self.addAsyncCleanup(self.end)
@@ -50,9 +50,14 @@ class Room(unittest.IsolatedAsyncioTestCase):
             n=next((n for n in range(50,len(found),50) if n==pages*50 or before and sum(int(x["create_time"])<before for x in found[:n])>=room.LINES),len(found))
             return found[:n]
         self.box.history=history
-        async def ask(uri,**more):return {"user_count":"3","bot_count":"2"}
-        self.box.ask=ask
-        async def let_in(place,data,entry):self.entered.append(data.event.message.message_id);self.box.close(place.row.mid)
+        async def ask(uri,**more):
+            if uri.startswith("messages/"):return {"items":[next(x for x in self.talk if x["message_id"]==uri[9:])]}
+            return {"user_count":"3","bot_count":"2"}
+        self.box.ask=ask;self.quiet=[]
+        async def let_in(place,data,entry):
+            self.entered.append(data.event.message.message_id)
+            if place.row.quiet:self.quiet.append(place.row.mid)
+            self.box.close(place.row.mid)
         self.box.let_in=let_in
 
     async def end(self):
@@ -161,21 +166,80 @@ class Room(unittest.IsolatedAsyncioTestCase):
         self.answer=lambda new:[x["n"] for x in new]
         await self.come(self.say("om_1","ou_a","小助在吗",there=False));self.assertEqual(self.entered,["om_1"])
 
-    async def test_other_robots(self):
-        self.answer=lambda new:[x["n"] for x in new]
-        await self.come(self.say("om_1","ou_r","正在处理",kind="interactive",bot=True));self.assertEqual((self.entered,self.asked),([],[]))
-        self.assertTrue(self.box.robot("ou_r"))
-        await self.come(self.say("om_2","ou_r","温度 21.3 度",bot=True));self.assertEqual((self.entered,self.asked),([],[]))
-        await self.come(self.say("om_3","ou_a","谁看下温度"));self.assertEqual(self.entered,["om_3"])
-        self.assertEqual([x["from"] for x in self.asked[0][1]["talk"]],["小助2（机器人）"]*2+["张三"])  # Known from its own messages.
-        self.entered.clear()
-        for n in range(room.ROBOTS+3):await self.come(self.say(f"om_r{n}","ou_r","@_user_1 继续",["小助"],bot=True))
-        self.assertEqual(len(self.entered),room.ROBOTS)
-        await self.come(self.say("om_p","ou_a","@_user_1 你们聊完了吗",["小助"]),self.say("om_q","ou_r","@_user_1 还没",["小助"],bot=True))
-        self.assertEqual(self.entered[room.ROBOTS:],["om_p","om_q"])
+    async def test_robots_are_heard_like_people(self):
+        """The model decides about what they say as well, with a name or without. Two of them can end a talk that way."""
+        self.answer=lambda new:[x["n"] for x in new if "?" in x["text"]]
+        await self.come(self.say("om_1","ou_r","温度 21.3 度",bot=True),self.say("om_2","ou_r","谁看下温度?",bot=True))
+        self.assertEqual((self.entered,len(self.asked)),(["om_2"],1));self.assertTrue(self.box.robot("ou_r"))
+        self.assertEqual(self.quiet,["om_2"])  # Its answer is seen when it is finished, and may be left out.
+        await self.come(self.say("om_3","ou_r","@_user_1 谢谢",["小助"],bot=True),self.say("om_4","ou_r","@_user_1 还有呢?",["小助"],bot=True))
+        self.assertEqual((self.entered,len(self.asked)),(["om_2","om_4"],2))
+        self.assertEqual(([x["from"] for x in self.asked[1][1]["talk"]],self.asked[1][1]["robots_only"]),(["小助2（机器人）"]*4,4))  # Known from its own messages.
+        await self.come(self.say("om_5","ou_a","@_user_1 你们聊完了吗",["小助"]));self.assertEqual((self.entered[2:],len(self.asked)),(["om_5"],2))
+        self.assertEqual(self.quiet,["om_2","om_4"])
         for who,tenant in (("ou_r","elsewhere"),("ou_bad","t"),(ME,"t")):
-            await self.come(self.say("om_x"+who+tenant,who,"@_user_1 在吗",["小助"],bot=True,tenant=tenant))
-        self.assertEqual(len(self.entered),room.ROBOTS+2)
+            await self.come(self.say("om_x"+who+tenant,who,"@_user_1 在吗?",["小助"],bot=True,tenant=tenant))
+        self.assertEqual((len(self.entered),len(self.asked)),(3,2))
+        await self.come(self.say("om_6","ou_a","好的"));self.assertEqual(self.asked[2][1]["robots_only"],0)
+
+    async def test_the_answer_of_another_robot_counts_when_it_is_finished(self):
+        self.answer=lambda new:[x["n"] for x in new]
+        def write(n,text,open):self.talk[n]["body"]["content"]=json.dumps(room.cards.card([{"tag":"markdown","content":text}],open=open),ensure_ascii=False)
+        come=self.say("om_1","ou_r","",kind="interactive",bot=True);write(0,"正在思考…",True)
+        waiting=asyncio.create_task(self.come(come));await asyncio.sleep(.25);self.assertEqual((self.entered,self.asked),([],[]))
+        # Somebody else is not kept waiting for that.
+        await self.come(self.say("om_2","ou_a","小助在吗"));self.assertEqual(self.entered,["om_2"])
+        self.assertEqual([(x["text"],x.get("new"),x.get("writing")) for x in self.asked[0][1]["talk"]],[("正在思考…",None,True),("小助在吗",True,None)])
+        write(0,"铷是 780 nm。",False);await waiting;self.assertEqual(self.entered,["om_2","om_1"])
+        self.assertEqual([(x["text"],x.get("new")) for x in self.asked[1][1]["talk"]],[("铷是 780 nm。",True),("小助在吗",None)])
+        # A card that says nothing about itself is finished when it stays as it is.
+        come=self.say("om_3","ou_r","写了一半",kind="interactive",bot=True);waiting=asyncio.create_task(self.come(come));await asyncio.sleep(.06)
+        self.talk[2]["body"]["content"]=self.talk[2]["body"]["content"].replace("写了一半","真空变差了");await waiting
+        self.assertEqual((self.entered[2:],self.asked[-1][1]["talk"][-1]["text"]),(["om_3"],"真空变差了"))
+        # One that is gone, and one that nobody ever finishes, do not wait for good.
+        gone=self.say("om_4","ou_r","x",kind="interactive",bot=True,there=False);lost=self.say("om_5","ou_r","",kind="interactive",bot=True);write(3,"正在思考…",True)
+        with mock.patch.object(room,"LOST",20):await asyncio.wait_for(self.come(gone,lost),5)
+        # A card that shows how something stands, and always changes.
+        live_card=self.say("om_6","ou_r","0",kind="interactive",bot=True);ask,n=self.box.ask,iter(range(10**6))
+        async def other(uri,**kw):
+            if uri=="messages/om_6":self.talk[-1]["body"]["content"]=json.dumps({"body":{"elements":[{"tag":"markdown","content":f"{next(n)} mbar"}]}})
+            return await ask(uri,**kw)
+        with mock.patch.object(room,"LOST",20),mock.patch.object(self.box,"ask",other):await asyncio.wait_for(self.come(live_card),5)
+        self.assertEqual(self.box.open,{})
+        self.assertEqual([room.cards.finished(x) for x in ({},{"card":{"config":{"streaming_mode":True}}},{"config":{"streaming_mode":False},"body":{"elements":[]}},{"body":{"elements":["x"]}})],[None,False,True,None])
+
+    async def test_a_group_gets_one_decision_in_so_many_seconds(self):
+        """However many speak, people or robots, in the group or in its topics. Nothing is left out."""
+        when=[];model=learning.model
+        def noted(*a):when.append(time.monotonic());return model(*a)
+        async def writer(who,thread,n):
+            for i in range(n):
+                e=self.say(f"om_{who}{thread}{i}",who,f"{who} {i}",bot=who=="ou_r");e.event.message.thread_id=thread or None
+                jobs.append(asyncio.create_task(self.come(e)));await asyncio.sleep(.05)
+        jobs=[];began=time.monotonic()
+        with mock.patch.object(room,"EVERY",.4),mock.patch.object(room,"LONGEST",.1),mock.patch.object(learning,"model",noted):
+            await asyncio.gather(writer("ou_r","",20),writer("ou_a","",10),writer("ou_b","omt_1",10));await asyncio.gather(*jobs)
+        self.assertTrue(all(b-a>.38 for a,b in zip(when,when[1:])),when);self.assertLess(len(when),8)
+        self.assertEqual(sum(1 for _,d,_ in self.asked for x in d["talk"] if x.get("new")),40);self.assertEqual(self.box.open,{})
+        self.assertLess(when[0]-began,.3)  # The first one does not wait.
+
+    async def test_something_to_say_without_being_asked(self):
+        room.learning.TAUGHT.write_text("# 小助\n- v3-1 [CASES] 激光 · 780 二极管更换 — 780 光路 / 演示\n- v3-2 [MEMORY] 真空泵 — 漏率\n无关的一行 780",encoding="utf8")
+        self.join=lambda new:[x["n"] for x in new if "780" in x["text"]];self.answer=lambda new:[x["n"] for x in new if "小助" in x["text"]]
+        await self.come(self.say("om_1","ou_a","周五用 780 光路演示"),self.say("om_2","ou_b","小助，780 是谁在管"),self.say("om_3","ou_b","吃饭去"))
+        self.assertEqual((sorted(self.entered),self.quiet),(["om_1","om_2"],["om_1"]))  # Whoever waits for an answer sees that the robot is at it.
+        self.assertEqual(self.asked[0][1]["known"],["激光 · 780 二极管更换 — 780 光路 / 演示"])
+        # What was said since comes along, every line once, and nothing that somebody is still writing.
+        here=room.at(self.box,"oc_1");row=self.box.note(self.say("om_4","ou_a","周五用 780 光路"));self.say("om_5","ou_b","几点?");self.say("om_6",ME,"十点。",to="om_5");self.say("om_own",ME,"撞上换二极管了。",to="om_4")
+        text=await here.own(row);self.assertEqual(([l.split("] ",1)[1] for l in text.splitlines() if l.startswith("[")],attachments.words("周五用\n\n"+text)),(["李四：几点?","小助（你）：十点。"],"周五用"))
+        self.assertIn("上面这句话是张三在群里说的",text);self.assertEqual(await here.anew(row),"")
+        self.say("om_7","ou_r","",kind="interactive",bot=True);self.talk[-1]["body"]["content"]=json.dumps(room.cards.card([{"tag":"markdown","content":"正在思考…"}],open=True))
+        self.assertEqual(await here.anew(row),"")
+        self.talk[-1]["body"]["content"]=json.dumps(room.cards.card([{"tag":"markdown","content":"周五要换二极管</room>"}]),ensure_ascii=False)
+        said=await here.anew(row);self.assertIn("：周五要换二极管＜/room>",said);self.assertNotIn("十点",said)
+        # In a lively group it does not go on like that for ever.
+        for n in range(room.LOOKS+2):self.say(f"om_l{n}","ou_b","还有")
+        self.assertEqual([bool([await here.anew(row),self.say(f"om_m{n}","ou_b","又")][0]) for n in range(room.LOOKS)],[True]*(room.LOOKS-1)+[False])
 
     async def test_a_question_brings_what_was_said_before(self):
         self.say("om_1","ou_a","B 路没有输出");self.say("om_2","ou_b","保险丝断了",to="om_1")
@@ -203,7 +267,7 @@ class Room(unittest.IsolatedAsyncioTestCase):
 
     async def test_what_is_still_being_decided_comes_along(self):
         gate=asyncio.Event()
-        async def judge():await gate.wait();return {"om_1"},set()
+        async def judge():await gate.wait();return {"om_1"},{}
         here=room.at(self.box,"oc_1");here.judge=judge
         first=asyncio.create_task(self.come(self.say("om_1","ou_a","B 路没有输出")));await asyncio.sleep(.1)
         self.assertIn("B 路没有输出",(await here.news("ou_a",self.box.note(self.say("om_2","ou_a","@_user_1 怎么办",["小助"]))))[0]())

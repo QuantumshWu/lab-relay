@@ -214,7 +214,9 @@ fn content(text:&str,request:&Value)->Res<Value>{
             .is_some_and(|choices|choices.iter().any(|k|k==tool))=>tool,
         _=>return Err(INVALID.into())
     };
-    let value=obj["value"].as_str().filter(|s|!s.trim().is_empty()&&s.len()<512*1024).ok_or(INVALID)?;
+    // What the robot says in a group of its own accord nobody waits for. With an empty answer it says nothing.
+    let silent=action=="answer"&&request["silent"].as_array().is_some_and(|q|q.contains(&obj["to"]));
+    let value=obj["value"].as_str().filter(|s|(silent||!s.trim().is_empty())&&s.len()<512*1024).ok_or(INVALID)?;
     if action=="report"&&value.len()>MAX_TEX{return Err("报告源码超过 150,000 字节，请精简后再编译。".into())}
     let files:Vec<_>=obj["files"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::trim)
         .filter(|s|!s.is_empty()).take(64).collect();
@@ -634,6 +636,10 @@ mod tests{
     #[test] fn a_step_names_its_files_and_the_message_it_is_for(){
         let full=r#"{"action":"answer","to":4,"files":["plot.png"," ",7],"say":" ","value":"完成"}"#;
         assert_eq!(content(full,&json!({})).unwrap(),json!({"action":"answer","value":"完成","say":"","files":["plot.png"],"to":4}));
+        let nothing=r#"{"action":"answer","to":0,"files":[],"say":"","value":""}"#;
+        assert!(content(nothing,&json!({})).is_err()&&content(&nothing.replace("answer","shell"),&json!({"shell":true,"silent":[0]})).is_err());
+        assert!(content(nothing,&json!({"silent":[1]})).is_err());
+        assert_eq!(content(nothing,&json!({"silent":[0]})).unwrap()["value"],"");
         for (to,n) in [(r#""to":" 12","#,12),(r#""to":-1,"#,0),(r#""to":null,"#,0),("",0)]{
             assert_eq!(content(&format!(r#"{{"action":"answer",{to}"value":"完成"}}"#),&json!({})).unwrap()["to"],n,"{to}");
         }

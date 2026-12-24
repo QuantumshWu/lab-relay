@@ -18,6 +18,7 @@ import urllib.request
 from zoneinfo import ZoneInfo
 
 DB=Path("/opt/data/labtwin-learning.sqlite3")
+TAUGHT=Path("/opt/data/SOUL.md")  # With the list of what the twin was taught.
 INBOX=queue.Queue(maxsize=128)
 # The talk of a group is read as a conversation, so much of it or after so long. room.py brings it.
 TALK_SECONDS=600
@@ -25,6 +26,7 @@ TALK_SIZE=4000
 PIECE=16000  # Characters of it that are read at once.
 # So many entries the readers get to see what is known already.
 KNOWN=12
+HINTS=5  # So many of each kind, for the short decision whether to speak in a group.
 # What was forgotten while older messages still wait, they would bring it back in other words. In memory only, for an hour.
 GONE=[]
 LOCK=threading.Lock()
@@ -314,6 +316,20 @@ def context(question):
         detail=body if n<4 and near else ""
         result.append(f"learned-{uid} {kind} {HEARD if status=='pending' else ''}{title} {detail}")
     return "\n".join(result)[:7500]
+
+
+def hints(text):
+    """What the twin knows about something that is being said, in short: from its notebook, and the titles of what it was taught."""
+    found=[]
+    try:
+        if DB.is_file():
+            with notebook() as db:rows=db.execute("SELECT id,kind,title,body,status FROM entries WHERE status IN ('published','pending') ORDER BY updated DESC,id DESC").fetchall()
+            found+=[(HEARD if r[4]=="pending" else "")+r[2]+"："+r[3][:240] for near,r in nearest(rows,text)[:HINTS] if near]
+        lines=TAUGHT.read_text("utf8").splitlines() if TAUGHT.is_file() else []
+        taught=[("","",line.split("] ",1)[1][:160],"") for line in lines if re.match(r"- v\d+-\d+ \[[^\]]*\] ",line)]
+        found+=[r[2] for near,r in nearest(taught,text)[:HINTS] if near]
+    except Exception:LOG.warning("What the twin knows is not at hand",exc_info=True)
+    return found
 
 
 def reference(uid):

@@ -12,6 +12,7 @@ import unicodedata
 LIMIT=22_000  # Bytes of one card. Feishu allows 30 KB.
 TABLES=5  # In one card.
 MOST=6  # Cards for one answer. The rest goes out as a file.
+OPENED="labtwin_writing"  # The name of the first element of a card that is not finished.
 MATH=re.compile(r"(?s)(`{3,}|~{3,}).*?(?:\1|\Z)|(`+)(?!`).*?(?<!`)\2(?!`)|(?<!\\)\$\$(.+?)(?<!\\)\$\$|\\\[(.+?)\\\]")
 OPEN=re.compile(r"(?s)(?<!\\)(?:\$\$|\\\[)(?:(?!\n\s*\n).)*\Z")
 SLOT=re.compile("\ue000(\\d+)\ue001")
@@ -254,10 +255,23 @@ def draft(text):
     return text[:at]+OPEN.sub("",text[at:])
 
 
-def card(elements,summary=""):
+def card(elements,summary="",open=False):
+    """`open`: it is going to be written on. finished() tells the other robots in a group."""
+    elements=elements or [{"tag":"markdown","content":" "}]
     config={"update_multi":True}
+    if open:elements=[{**elements[0],"element_id":OPENED},*elements[1:]]
+    else:config["streaming_mode"]=False
     if summary:config["summary"]={"content":summary[:120]}
-    return {"schema":"2.0","config":config,"body":{"elements":elements or [{"tag":"markdown","content":" "}]}}
+    return {"schema":"2.0","config":config,"body":{"elements":elements}}
+
+
+def finished(payload):
+    """Whether a card is complete. None: it does not say."""
+    card=payload["card"] if isinstance(payload.get("card"),dict) else payload
+    config,body=(card.get(k) if isinstance(card.get(k),dict) else {} for k in ("config","body"))
+    first=next(iter(body.get("elements") or []),None)
+    if config.get("streaming_mode") or isinstance(first,dict) and first.get("element_id")==OPENED:return False
+    return True if config.get("streaming_mode") is False else None
 
 
 def bare(text):

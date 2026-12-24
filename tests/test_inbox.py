@@ -158,12 +158,29 @@ class Inbox(unittest.IsolatedAsyncioTestCase):
         with mock.patch.dict(sys.modules,parts),mock.patch.object(inbox.room,"named",lambda *a:False),mock.patch.object(inbox.room,"ROOMS",type(inbox.room.ROOMS)()):
             async def again(**hear):
                 box=self.open();(row,)=box.left;inbox.room.ROOMS.clear()
-                with mock.patch.object(inbox.room.Room,"hear",new=mock.AsyncMock(**hear)),mock.patch.object(box,"let_in",new=mock.AsyncMock()) as let_in,mock.patch.object(box,"tell",new=mock.AsyncMock()) as tell:
+                with mock.patch.object(inbox.room.Room,"hear",new=mock.AsyncMock(**hear)),mock.patch.object(box,"let_in",new=mock.AsyncMock()) as let_in,\
+                        mock.patch.object(inbox.delivery,"render",new=mock.AsyncMock()) as tell,mock.patch.object(inbox.delivery,"recall"):
                     box.resume(row);await asyncio.gather(*live.BACKGROUND,return_exceptions=True)
                 await box.save("select 1");return row.tries,let_in.await_count,tell.await_count
             for _ in range(4):self.assertEqual(await again(side_effect=asyncio.CancelledError),(0,0,0))
             # Once it is on its way to Hermes it counts.
-            self.assertEqual([await again(return_value=True) for _ in range(3)],[(1,1,0),(2,1,0),(2,0,1)])
+            self.assertEqual([await again(return_value="answer") for _ in range(3)],[(1,1,0),(2,1,0),(2,0,1)])
+            # What nobody waits for ends without a word.
+            await self.boxes[-1].save("update messages set tries=0")
+            self.assertEqual([await again(return_value="join") for _ in range(3)],[(1,1,0),(2,1,0),(2,0,0)])
+            self.assertEqual(self.open().left,[])
+
+    async def test_a_late_word_that_nobody_waits_for_is_looked_at_again(self):
+        """It could not go out, and others have spoken when the connection is back."""
+        await self.put(self.box,message("om_1",int(time.time()*1000)))
+        await self.box.save("update messages set quiet=1");await self.box.finished("om_1","5.2 是错的",[])
+        box=self.open();(row,)=box.left;row.told.add("x");row.looks=9;self.assertTrue(row.quiet and row.answer)
+        with mock.patch.multiple(inbox.delivery,anew=mock.AsyncMock(side_effect=[None,"news"]),render=mock.AsyncMock(),recall=lambda row:N(quiet=row.quiet)), \
+                mock.patch.object(box,"prove"),mock.patch.object(box,"resume") as resume,mock.patch.object(inbox,"stopping",lambda a:False),mock.patch.object(inbox.asyncio,"sleep",soon), \
+                mock.patch.object(inbox.delivery,"holds",side_effect=[True,False,False]):
+            await box.post()
+            self.assertEqual((inbox.delivery.anew.await_count,inbox.delivery.render.await_count),(2,0))
+        resume.assert_called_once_with(row);self.assertEqual((row.answer,row.looks,row.told),("",0,set()))
 
     async def test_a_card_is_fetched_whole(self):
         class Feishu:

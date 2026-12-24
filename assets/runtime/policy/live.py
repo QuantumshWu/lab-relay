@@ -93,7 +93,8 @@ def install_model_headers():
         built=original(agent,**kwargs)
         if turn and not turn.finishing and isinstance(built.api_kwargs,dict):
             built.api_kwargs["extra_headers"]={**(built.api_kwargs.get("extra_headers") or {}),"X-LabTwin-Turn":turn.token,
-                "X-LabTwin-Place":office.workspace_id(ctx),"X-LabTwin-Open":",".join(str(m.n) for m in turn.open() if m.seen)}
+                "X-LabTwin-Place":office.workspace_id(ctx),"X-LabTwin-Open":",".join(str(m.n) for m in turn.open() if m.seen),
+                "X-LabTwin-Quiet":",".join(str(m.n) for m in turn.open() if m.seen and m.quiet)}
         return built
     build._labtwin_stream=True
     loop.build_api_request=build
@@ -107,7 +108,7 @@ def fresh(turn):
 
 
 AGAIN=("机器人刚才中断过，这条消息还没有回答。上面如果有为它做的步骤和文件，都还在，接着做完，不要重复已经做过的、有外部作用的操作。"
-       "上面为它写的内容对方都没有收到，请给出完整的回答。")
+       "上面为它写的内容对方都没有收到，回答要从头写完整。")
 
 
 def rows(messages):
@@ -283,6 +284,7 @@ class Job:
 
     def report(self):
         """Nobody waits for the result any more. It goes to the chat it was asked for in."""
+        if self.m and self.m.quiet and self.m.result is None:return  # The robot has said nothing there.
         r=self.result
         text="任务 "+self.id+" · "+self.state+(" · 退出码 "+str(r["status"]) if "status" in r else "")+"\n"+str(self.view()["output"])
         try:
@@ -374,8 +376,10 @@ def answer(args,**kwargs):
     try:
         turn=delivery.find(office.identity())
         if not turn or turn.finishing or turn.cancelled:return office.encode({"error":"任务已停止。"})
-        m=turn.at(args.get("to"))
-        delivery.answer(turn,m,str(args.get("text") or ""),args.get("files") or [])
+        m,text,files=turn.at(args.get("to")),str(args.get("text") or ""),args.get("files") or []
+        said=m.quiet and asyncio.run_coroutine_threadsafe(delivery.anew(m,text,files),turn.loop).result(60)
+        if said:return office.encode({"held":m.n,"text":attachments.words(m.text)[:500],"note":said})
+        if said is not None:delivery.answer(turn,m,text,files)
         running=[{"task":j.id,"for":j.m.n if j.m else 0} for j in own(turn) if not j.done.is_set()]
         return office.encode({"answered":m.n,"open":[{"n":x.n,"text":attachments.words(x.text)[:500]} for x in turn.open() if x.seen],
                               **({"running":running} if running else {}),**ended(turn)})

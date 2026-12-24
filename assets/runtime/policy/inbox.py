@@ -54,6 +54,8 @@ class Store:
                     self.db.execute("create table if not exists messages(mid text primary key,chat text not null,created integer not null,"
                         "event text not null,asked integer not null default 0,card text not null default '',reaction text not null default '',answer text not null default '',"
                         "tries integer not null default 0,open integer not null default 1,seen real not null)")
+                    if not any(c[1]=="quiet" for c in self.db.execute("pragma table_info(messages)")):  # Before 1.7.7.
+                        self.db.execute("alter table messages add column quiet integer not null default 0")
                     self.db.execute("create table if not exists talks(id text primary key,kind text not null,chat text not null,"
                         "type text not null,first integer not null,newest integer not null)")
                     self.db.execute("create table if not exists marks(name text primary key,at integer not null)")
@@ -93,10 +95,13 @@ class Row:
     reaction:str=""
     answer:str=""  # It is finished, and not known to be out.
     tries:int=0
+    quiet:int=0  # No person waits for it. Nothing is seen of it before it is finished.
     rounds:int=0  # Attempts to send its answer.
     marking:object=None
     message:object=None  # Its card and answer, as delivery.py keeps them.
     also:list=field(default_factory=list)  # Files that came just before it. They share its answer.
+    told:set=field(default_factory=set)  # What the model knows that was said after it.
+    looks:int=0
     calls:tuple=()  # The names in it.
 
 
@@ -138,6 +143,7 @@ class Box:
         self.asking={}
         self.back=None
         self.voices=OrderedDict()  # Which robot has sent a message.
+        self.gates={};self.judged={}  # When it was decided last who is to speak in a group.
         self.lines={}
         self.sending=set()
         self.posting=None
@@ -151,7 +157,7 @@ class Box:
         self.up=dict(read("select name,at from marks")).get("up",0)  # The robot has certainly been connected at this time.
         self.away=0
         # They wait for the first connection.
-        self.left=[Row(*r) for r in read("select mid,chat,created,event,asked,card,reaction,answer,tries from messages where open=1 order by created,rowid")]
+        self.left=[Row(*r) for r in read("select mid,chat,created,event,asked,card,reaction,answer,tries,quiet from messages where open=1 order by created,rowid")]
         self.open={r.mid:r for r in self.left}
         self.marked=[Row(m,reaction=r) for m,r in read("select mid,reaction from messages where open=0 and reaction<>''")]
 
@@ -339,13 +345,17 @@ class Box:
         mid=data.event.message.message_id
         if mid in self.open or mid in self.closed:return
         row,here=self.note(data),room.of(self,data.event)
+        if here and not self.robot(room.author(data.event)):here.later(len(getattr(data.event.message,"content",None) or ""))  # What robots say is read with it.
         place=self.line_up(row,data.event) if here is None or here.called(data) else None
         await self.save("insert or ignore into messages(mid,chat,created,event,seen) values(?,?,?,?,?)",row.mid,row.chat,row.created,row.event,time.time())
         await (self.let_in(place,data,entry) if place else self.overhear(here,row,data,entry))
 
     async def overhear(self,here,row,data,entry,again=False):
-        """Said in a group without a name. It may be for the robot all the same."""
-        if not await here.hear(data):return self.close(row.mid)
+        """Said in a group without a name. It may be for the robot all the same, or the robot has something to say about it."""
+        how=await here.hear(data)
+        if not how:return self.close(row.mid)
+        row.quiet=int(how=="join" or self.robot(room.author(data.event)))
+        self.store.do("update messages set quiet=? where mid=?",row.quiet,row.mid)
         if again:self.again(row)
         await self.let_in(self.line_up(row,data.event,again),data,entry)
 
@@ -383,7 +393,7 @@ class Box:
         """It is for the robot. What only needs Feishu starts now, all at the same time."""
         if getattr(m,"chat_type","")=="group" and not self.adapter._mentions_self(m):return
         row=place.row
-        if row.reaction in ("","?") and not row.marking:row.marking=live.spawn(self.mark(row))
+        if row.reaction in ("","?") and not row.marking and not row.quiet:row.marking=live.spawn(self.mark(row))
         attachments.fetch_ahead(self.adapter,m)
         live.spawn(self.adapter.get_chat_info(row.chat))
         if getattr(m,"chat_type","")=="group":
@@ -427,6 +437,8 @@ class Box:
             if not live.command(event.text):
                 # A conversation goes on for weeks. Without it nobody knows which day "tomorrow" is.
                 event.text=f"<sent>当地时间 {learning.stamp(row.created/1000)}（UTC{learning.local(row.created/1000):%z}）</sent>\n{event.text}"
+                event._labtwin_words=event.text
+                if row.quiet:event.text+="\n\n"+await room.at(self,row.chat,place.thread).own(row)
                 if place.news:
                     try:
                         said,told=await place.news
@@ -463,6 +475,7 @@ class Box:
         self.close(row.mid)
 
     async def tell(self,row,text):
+        if row.quiet:return self.close(row.mid)  # Nobody waits for it.
         await delivery.render(self.adapter,delivery.recall(row),text,[])
 
     # --- After a break ---
@@ -496,7 +509,7 @@ class Box:
         whole,entry=getattr(data.event.message,"content",None) is not None,type(self.adapter)._labtwin_entry
         here=room.of(self,data.event) if whole else None
         if here and row.asked:data.event.message._labtwin_meant=True
-        elif here and not room.named(self.adapter,data.event.message):return live.spawn(self.overhear(here,row,data,entry,True))
+        elif here and not here.called(data):return live.spawn(self.overhear(here,row,data,entry,True))
         self.again(row)
         live.spawn(self.let_in(self.line_up(row,data.event,True),data if whole else None,entry))
 
@@ -596,8 +609,18 @@ class Box:
             for row in waiting:
                 if time.time()-row.created/1000>KEPT:self.close(row.mid);continue
                 note=json.loads(row.answer)
+                if row.quiet and delivery.holds(row.mid):continue  # Its turn is still at something else.
                 if not row.message:self.prove(row)
-                await delivery.render(self.adapter,delivery.recall(row),note["text"],note["files"])
+                m,row.looks=delivery.recall(row),0
+                said=await delivery.anew(m,note["text"],note["files"])
+                if said is None:continue
+                if said:
+                    # Nobody waits for it, and others have spoken since. The model has another look at all of it.
+                    row.answer="";row.told.clear()
+                    await self.save("update messages set answer='' where mid=?",row.mid)
+                    self.resume(row)
+                    continue
+                await delivery.render(self.adapter,m,note["text"],note["files"])
                 if row.mid not in self.open:pause=5
             await asyncio.sleep(pause)
             pause=min(60,pause*2)

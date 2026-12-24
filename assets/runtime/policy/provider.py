@@ -59,6 +59,7 @@ class Live:
         self.stopped=False
         self.place=""  # Of the conversation. Nobody else continues its session.
         self.open=[0]  # The numbers of the messages that wait for an answer. The model has read all of them.
+        self.quiet=[]  # Those of them that nobody waits for. An empty answer means that the robot says nothing.
         self.to=0  # The one that the last step was for.
         self.step={}  # The part that is written so far. Empty while the model thinks.
         self.say={}  # What the model said last, by message.
@@ -97,7 +98,7 @@ def flow(token,op="status"):
 STOPPED={"role":"assistant","content":"已停止接收后续操作。"},"stop"
 
 
-def routed_completion(body,token,open=None,place=""):
+def routed_completion(body,token,open=None,place="",quiet=()):
     if not token:return completion(body)
     flow(token)
     coder=bool(body.get("labtwin_coder"))
@@ -105,6 +106,7 @@ def routed_completion(body,token,open=None,place=""):
     r=turn.helper if coder else turn
     r.step={}
     if open:turn.open=open
+    if not coder:turn.quiet=list(quiet)
     if place:turn.place=place
     r.place=turn.place
     deadline=body.get("labtwin_deadline") if coder else None
@@ -481,7 +483,7 @@ def completion(body):
         # A timed-out plugin must never be replayed as an LLM-generated tool call.
         return {"role":"assistant","content":"未能确认本次执行结果。请核对工作文件，避免重复执行。"}, "stop"
     try:
-        reply,talk=ask(rows,flags,knowledge,live)
+        reply,talk=ask(rows,{**flags,"silent":live.quiet} if live and live.quiet else flags,knowledge,live)
     except TimeoutError:
         if flags["coder"]:raise CodingError("编程助手等待超时，请先检查已有结果。")
         return failed("本轮模型等待超时。请让我根据已有结果继续，避免重复执行任务。")
@@ -502,11 +504,11 @@ def completion(body):
 def spoken(reply,flags,answers,live):
     """The step of the model as Hermes stores it."""
     value,action=reply.get("value"),reply.get("action")
-    if not isinstance(value,str) or not value.strip():
+    to=live.aim(reply.get("to")) if live else 0
+    if not isinstance(value,str) or not value.strip() and not (action=="answer" and live and to in live.quiet):
         raise ValueError("no model output")
     # What the model says beside a step stays in the history. The gateway shows it below the message it is for.
     say=str(reply.get("say") or "").strip() or None
-    to=live.aim(reply.get("to")) if live else 0
     if live:
         with ROUTE_LOCK:
             live.to=to
@@ -600,8 +602,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.result({"ok":False,"error":str(report.get("error","报告编译未完成。"))[:4096]})
             ACTIVE.caller=self.connection
             ACTIVE.usage=None
-            waiting=[int(n) for n in (self.headers.get("X-LabTwin-Open") or "").split(",") if n.isdigit()]
-            msg, finish=routed_completion(body,self.headers.get("X-LabTwin-Turn"),waiting,self.headers.get("X-LabTwin-Place") or "")
+            waiting,quiet=([int(n) for n in (self.headers.get("X-LabTwin-"+k) or "").split(",") if n.isdigit()] for k in ("Open","Quiet"))
+            msg, finish=routed_completion(body,self.headers.get("X-LabTwin-Turn"),waiting,self.headers.get("X-LabTwin-Place") or "",quiet)
             usage=counted(ACTIVE.usage)
             stream=bool(body.get("stream"))
             fields={"id":"chatcmpl-"+uuid.uuid4().hex, "created":int(time.time()), "model":MODEL,
