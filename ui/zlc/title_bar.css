@@ -4,8 +4,7 @@
  * cosmetic one-device-pixel pen. */
 /* On a Mac the three buttons of the system lie over the left end of the band. frame.rs says how high it is and where they end. */
 :root.mac {
-  --title-bar-h: 28px; --mac-buttons: 61px; --title-button-w: 0px;
-  --title-inset: calc(var(--mac-buttons) + 2 * var(--title-mark-gap)); --title-mark-top: calc((var(--title-bar-h) - var(--title-mark)) / 2);
+  --title-bar-h: 28px; --title-button-w: 0px; --title-mark-top: calc((var(--title-bar-h) - var(--title-mark)) / 2);
 }
 .title-bar { flex: none; position: relative; height: var(--title-bar-h); background: var(--bg); -webkit-user-select: none; user-select: none; }
 .title-bar-mark { position: absolute; left: var(--title-inset); top: var(--title-mark-top); width: var(--title-mark); height: var(--title-mark); }

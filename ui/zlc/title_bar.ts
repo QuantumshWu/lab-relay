@@ -8,7 +8,7 @@
 import { element } from "./fluent/index.js";
 
 export type CaptionState = { hover: string | null; pressed: string | null; maximized: boolean; width?: number };
-/** How high a Mac makes a title bar, and where its own three buttons end. */
+/** How high a Mac makes a title bar, and where its own three buttons end. Both are 0 in full screen, where it puts them away. */
 export type MacCaption = { height: number; buttons: number };
 
 export class TitleBar {
@@ -38,8 +38,9 @@ export class TitleBar {
   accept(caption: CaptionState | MacCaption): void {
     if ("buttons" in caption) {
       const style = document.documentElement.style;
-      style.setProperty("--title-bar-h", `${caption.height}px`);
-      style.setProperty("--mac-buttons", `${caption.buttons}px`);
+      if (caption.height) style.setProperty("--title-bar-h", `${caption.height}px`);
+      if (caption.buttons) style.setProperty("--title-inset", `calc(${caption.buttons}px + 2 * var(--title-mark-gap))`);
+      else style.removeProperty("--title-inset");
       return;
     }
     for (const [name, button] of this.buttons) {

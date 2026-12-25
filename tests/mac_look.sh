@@ -38,6 +38,7 @@ for n in $(seq 40); do case "$(look bounds)" in *,*) break;; esac; sleep 0.5; do
 shot 01-first 4; look tree | head -60
 screencapture -x "$out/02-desktop.png"
 say "title bar"; look drag 60 40; look double; shot 02-large 1; look double
+for v in true false; do osascript -e 'tell application "System Events" to tell process "LabTwin" to set value of attribute "AXFullScreen" of window 1 to '$v; sleep 4; screencapture -x "$out/02-screen-$v.png"; done
 say "menu"; osascript -e 'tell application "System Events" to tell process "LabTwin" to get name of every menu item of every menu of (menu bar items 2 thru -1 of menu bar 1)'
 
 for page in 配置助手 机器人模型 管理 选择记忆与技能; do

@@ -1,7 +1,7 @@
 //! The page draws the title bar, as on Windows, and macOS lays its three buttons over it. This moves the window. It also adds
 //! the menu, without which neither Command+C and Command+V nor Command+Q would do anything, and the question before the program ends.
 use objc2::{define_class,ffi,msg_send,rc::Retained,runtime::{AnyObject,Imp,Sel},sel,MainThreadMarker,MainThreadOnly};
-use objc2_app_kit::{NSApplication,NSAutoresizingMaskOptions,NSEvent,NSEventModifierFlags,NSMenu,NSMenuItem,NSView,NSWindow,NSWindowButton};
+use objc2_app_kit::{NSApplication,NSAutoresizingMaskOptions,NSEvent,NSEventModifierFlags,NSMenu,NSMenuItem,NSView,NSWindow,NSWindowButton,NSWindowStyleMask};
 use objc2_foundation::{NSAppleEventDescriptor,NSAppleEventManager,NSPoint,NSRect,NSSize,NSString,NSUserDefaults};
 use serde_json::{Value,json};
 use tao::{platform::macos::{WindowBuilderExtMacOS,WindowExtMacOS},window::{Theme,Window,WindowBuilder}};
@@ -110,9 +110,10 @@ pub fn raise(window:&Window){
     band.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable|free);
     page.addSubview(&band);
 }
-/// How high macOS makes a title bar, and where its buttons end.
+/// How high macOS makes a title bar, and where its buttons end. In full screen it puts both away.
 pub fn caption(window:&Window)->Option<Value>{
     let own=native(window)?;
+    if own.styleMask().contains(NSWindowStyleMask::FullScreen){return Some(json!({"height":0,"buttons":0}))}
     let last=own.standardWindowButton(NSWindowButton::ZoomButton)?;
     let place=last.convertRect_toView(last.bounds(),None);
     Some(json!({"height":height(&own),"buttons":place.origin.x+place.size.width}))
