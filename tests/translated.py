@@ -7,10 +7,6 @@ place=Path(tempfile.mkdtemp());docker=place/"Programs/DockerDesktop/resources/bi
 os.environ.update(LOCALAPPDATA=str(place),ProgramFiles=str(place));subprocess.CREATE_NO_WINDOW=0
 import windows_runtime as w
 w.ENGINE,w.HIDDEN,w.START,w.STEP=[],{},1200,300;w.ENV["DOCKER_DEFAULT_PLATFORM"]="linux/amd64"
-# The runner only names an error. Here it also says where.
-LOOK="import json,os,sys;sys.path.insert(0,'/opt/labrelay/root');import runner;print(json.dumps(runner.run(json.loads(sys.stdin.readline()))))"
-output=w.subprocess.check_output
-w.subprocess.check_output=lambda args,**more:output([*args[:-2],"-IBSc",LOOK],**more)
 BODY="# QA\nSample R81 measured 37 ohm."
 
 def step(name,do):
@@ -29,7 +25,7 @@ if __name__=="__main__":
         step("commands in its own container",lambda:one.work(True))
         step("its state and what it may read",lambda:one.check_isolation(BODY))
         plot="import matplotlib;matplotlib.use('Agg');import matplotlib.pyplot as p,numpy as n,scipy.optimize as o;x=n.linspace(0,9,400);f=lambda x,a,b:a*n.sin(b*x);print(o.curve_fit(f,x,f(x,1,2),(1,1.9))[0].round(3));p.plot(x,f(x,1,2));p.savefig('/tmp/a.png')"
-        print("  "+step("a fit and a plot",lambda:w.docker("exec",one.compose("ps","-q","work").strip(),"/usr/local/bin/python3","-c",plot)).strip())
+        print("  "+step("a fit and a plot",lambda:w.docker("exec","-e","PYTHONPATH=/opt/labtwin/science","-e","MPLCONFIGDIR=/tmp",one.compose("ps","-q","work").strip(),"/usr/local/bin/python3","-c",plot)).strip())
         for _ in range(20):
             time.sleep(15);state=w.docker("inspect",cid,"--format","{{.State.Status}} {{.RestartCount}}").strip()
             w.require(state.startswith("running"),"The robot ended: "+state)
