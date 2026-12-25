@@ -31,6 +31,11 @@ export PATH="$HOME/engine/bin:$PATH"
 sysctl -n kern.hv_support hw.ncpu hw.memsize
 time colima start --cpu 3 --memory 8 --disk 40 --mount-type virtiofs --vm-type vz 2>&1 | tail -20
 fi
+# This Linux is a virtual machine in another one. When it changes from one program to the next, old addresses stay in the cache
+# there, and a program can read the memory of another one and crash. Without this kind of cache it cannot.
+colima ssh -- grep -q nopcid /proc/cmdline || { say "one program at a time"
+  colima ssh -- sudo sh -c 'echo "GRUB_CMDLINE_LINUX_DEFAULT=\"\$GRUB_CMDLINE_LINUX_DEFAULT nopcid\"" > /etc/default/grub.d/99-nopcid.cfg; update-grub >/dev/null 2>&1'
+  colima stop 2>&1 | tail -1; colima start 2>&1 | tail -1; colima ssh -- cat /proc/cmdline; }
 say "whose files"
 # With Docker Desktop every program in a container is the owner of the files that this Mac shares, and so it is here.
 colima ssh -- sudo sh -c 'command -v bindfs || { apt-get update && apt-get install -y bindfs; } >/dev/null 2>&1
