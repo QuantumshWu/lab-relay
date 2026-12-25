@@ -14,7 +14,7 @@
   const SPIN_HINT_SAMPLE = "-123.456e-12";                              // FluentDoubleSpinBox.sizeHint
   const COUNT_SAMPLE = "10000";                                       // pulse/_layout.py COUNT_SAMPLE
   const FONTS = '"Segoe UI", Selawik, system-ui, sans-serif';
-  const ASCENT = 2210 / 2048, DESCENT = 514 / 2048;                     // Segoe UI's own table, in em: every line is as high as its lines
+  const ASCENT = 2210 / 2048, DESCENT = 514 / 2048;                     // Segoe UI's own table, in em
 
   const mask = (svg: string): string => `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
 
@@ -63,14 +63,13 @@
       const outline = context.measureText("H");
       const ascentQt = ASCENT * fontQt, capQt = outline.actualBoundingBoxAscent / 16;
       const lineAt = (height: number): number => (Math.floor(height / 2 + capQt / 2 - ascentQt + 0.5) + Math.round(ascentQt)) * qt;
-      // This page's line box is Blink's whole CSS-px ascent + descent, centred
-      // in its box less the bottom padding --cap-lift: the padding that puts
-      // its baseline where v2's is in a control-high box.
+      // This page's line box is Segoe UI's whole CSS-px ascent + descent, whatever
+      // the engine and its fonts say, centred in its box less the bottom padding
+      // --cap-lift: the padding that puts its baseline where v2's is in a
+      // control-high box.
       context.font = `${fontPx}px ${FONTS}`;
       const capital = context.measureText("H");
-      const own = capital.fontBoundingBoxAscent + capital.fontBoundingBoxDescent;
-      const line = Math.round(ASCENT * fontPx) + Math.round(DESCENT * fontPx);
-      const ascent = capital.fontBoundingBoxAscent + (line - own) / 2;
+      const ascent = Math.round(ASCENT * fontPx), line = ascent + Math.round(DESCENT * fontPx);
       root.style.setProperty("--line", String(line / fontPx));
       const control = Math.max(22, Math.round(30 * fluent));
       const capLift = Math.max(0, control * qt - line - 2 * (lineAt(control) - ascent));
