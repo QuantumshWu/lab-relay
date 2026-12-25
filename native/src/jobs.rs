@@ -7,10 +7,8 @@ pub(crate) mod permissions;
 use crate::{bridge,cli,workspace};
 use serde_json::{Value,json};
 use std::{collections::BTreeSet, fs, io::{Read,Write},path::PathBuf,process::Child,
-    os::windows::io::{AsRawHandle,FromRawHandle,OwnedHandle},
     sync::{Arc,Condvar,Mutex,MutexGuard,OnceLock},
     thread,time::{Duration,Instant,SystemTime,UNIX_EPOCH}};
-use windows_sys::Win32::System::JobObjects::*;
 
 type Res<T>=Result<T,String>;
 type Session=Arc<Job>;
@@ -549,19 +547,10 @@ fn task_config(a:&Value)->Res<Value>{
 }
 
 fn prompt(c:&Value)->Res<String>{crate::guidance::render(c)}
-// Keep the CLI and its MCP helper in one Windows job. Do not put the separately
+// Keep the CLI and its MCP helper together. Do not put the separately
 // approved Docker commands here: they must reach a known end even if the agent exits.
-pub(crate) fn contain(child:&Child)->Res<OwnedHandle>{
-    unsafe{
-        let h=CreateJobObjectW(std::ptr::null(),std::ptr::null());
-        if h.is_null(){return Err("无法建立本机任务组。".into())}
-        let handle=OwnedHandle::from_raw_handle(h);
-        let mut limits=JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-        limits.BasicLimitInformation.LimitFlags=JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        if SetInformationJobObject(h,JobObjectExtendedLimitInformation,&limits as *const _ as *const std::ffi::c_void,std::mem::size_of_val(&limits) as u32)==0 ||
-            AssignProcessToJobObject(h,child.as_raw_handle())==0{return Err("无法为该助手建立可取消的进程组。".into())}
-        Ok(handle)
-    }
+pub(crate) fn contain(child:&Child)->Res<crate::os::Group>{
+    crate::os::Group::of(child).ok_or_else(||"无法为该助手建立可取消的进程组。".into())
 }
 fn tail(mut pipe:impl Read+Send+'static)->Arc<Mutex<Vec<u8>>>{
     let data=Arc::new(Mutex::new(Vec::new()));let dest=data.clone();
@@ -684,7 +673,14 @@ pub fn active()->bool{jobs().as_ref().is_some_and(|j|j.lock().running)}
 pub fn handle(op:&str,a:&Value)->Res<Value>{
     match op{
         "agentDiscover"=>Ok(cli::discover()),
+        "agentLocate"=>cli::locate(&field(a,"kind"),&field(a,"custom")),
         "agentVerifyEntry"=>cli::verify_entry(a),
+        // One short question. It changes nothing, and nothing is saved.
+        "agentTest"=>{
+            let kind=field(a,"kind");
+            let settings=crate::preferences::selection(&kind,&field(a,"custom"),&a["settings"])?;
+            crate::model::check(&kind,&field(a,"custom"),&settings)
+        },
         "agentLast"=>checkpoint(),
         "agentStart"=>start(task_config(a)?),
         "agentPreview"=>Ok(json!({"text":prompt(&task_config(a)?)?})),
@@ -815,7 +811,7 @@ mod tests {
     use super::*;
     #[test]
     fn checkpoint_roundtrip_on_disk_replaces_without_leaking_turn_text(){
-        let dir=std::env::temp_dir().join(format!("labrelay-checkpoint-{}-{}",std::process::id(),stamp()));
+        let dir=crate::os::temp().join(format!("labrelay-checkpoint-{}-{}",std::process::id(),stamp()));
         fs::create_dir(&dir).unwrap();
         let j=Job::new(json!({"task":"deploy","kind":"codex","id":"example","source":"hidden source"}));
         let mut s=j.lock();

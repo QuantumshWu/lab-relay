@@ -31,14 +31,9 @@ fn parse(raw:&[u8])->Res<Channel>{
 }
 pub fn channel()->Res<Channel>{parse(CHANNEL)}
 pub fn registry()->Res<String>{Ok(format!("{REPOSITORY}@{}",channel()?.digest))}
-fn clean(p:&Path)->bool{
-    use std::os::windows::fs::MetadataExt;
-    p.is_absolute()&&!p.to_string_lossy().starts_with(r"\\")&&p.ancestors().all(|q|
-      fs::symlink_metadata(q).map(|m|m.file_attributes()&0x400==0).unwrap_or_else(|e|e.kind()==std::io::ErrorKind::NotFound))
-}
+fn clean(p:&Path)->bool{crate::os::plain(p)&&p.ancestors().all(|q|crate::workspace::check_link(q).is_ok())}
 pub fn archive()->Option<PathBuf>{
-    let exe=std::env::current_exe().ok()?;
-    [exe.with_file_name(TAR),crate::data().ok()?.join("images").join(TAR)]
+    [crate::os::own()?.join(TAR),crate::data().ok()?.join("images").join(TAR)]
         .into_iter().find(|p|clean(p)&&p.is_file())
 }
 pub fn verify_file(path:&Path)->Res<()>{

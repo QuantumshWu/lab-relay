@@ -543,7 +543,7 @@ async def anew(m,text,paths):
 async def deliver(adapter,turn,content):
     """The last answer of a turn. A stop ends all of it. A failure is no answer to one message: it is said below every
     one that it leaves without an answer."""
-    from . import inbox
+    from . import inbox,live
     text,paths,to=opened(content)
     if to is None and inbox.stopping(adapter):return True  # Only says that the robot goes down. finish() knows better.
     with GUARD:
@@ -551,12 +551,16 @@ async def deliver(adapter,turn,content):
         goes=[m for m in turn.open() if m.seen]
         if turn.cancelled:
             goes,paths=turn.open(),[]
-            text="已停止。已经完成的操作不会自动撤销。" if turn.began else "已取消，没有执行。"
+            text="" if turn.began else "已取消，没有执行。"
         elif to is not None:
             turn.answered=True
             goes=[turn.at(to)] if goes else []
         for m in goes:m.finishing=True
     answer=to is not None and not turn.cancelled
+    if not text and turn.cancelled:
+        ends=[j for j in live.own(turn) if j.kind in live.OUTSIDE]
+        for j in ends:j.end()
+        text=await live.stopped(ends)
     async def out(m):
         said=await anew(m,text,list(dict.fromkeys(paths))) if answer else ""
         if said is None:return True

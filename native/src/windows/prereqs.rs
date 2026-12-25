@@ -180,7 +180,7 @@ impl Facts {
     }
     fn next(&self)->(&'static str,&'static str){
         if self.engine&&self.compose{return ("ready","本机 Docker Desktop Linux 引擎和 Compose 已通过检测。")}
-        if self.denied{return ("manual",crate::docker::PIPE_DENIED)}
+        if self.denied{return ("manual",super::docker::DENIED)}
         if self.reboot{return ("manual","Windows 有待重启的组件。请保存工作并自行重启，再打开 LabTwin 点「续办」。程序不会重启电脑。")}
         if self.vm_unavailable{return ("manual","已检测到 WSL，但 WSL 2 不能启动。请核对虚拟机平台和硬件虚拟化；虚拟机内还需要嵌套虚拟化。无需重复安装 WSL。")}
         if self.launched{return ("manual","Docker Desktop 已打开。请本人查看首次使用协议或启动提示，等待 Linux 引擎就绪后点「续办」。")}

@@ -2,7 +2,7 @@
 use crate::{materials,workspace};
 use serde_json::{Value,json};
 use sha2::{Digest,Sha256};
-use std::{fs,path::{Path,PathBuf},io::Read,collections::{BTreeMap,BTreeSet},process::Stdio};
+use std::{fs,path::{Path,PathBuf},io::Read,collections::{BTreeMap,BTreeSet}};
 type Res<T>=Result<T,String>;
 const TYPES:&[&str]=&["pdf","pptx","docx","xlsx","ipynb","py","jl","rs","m","matlab","tex","bib","md","txt","csv","tsv","json","cpp","h","hpp","c","ts","js","toml","yaml","yml","rst"];
 pub fn digest(data:&[u8])->String{format!("{:x}",Sha256::digest(data))}
@@ -11,12 +11,12 @@ fn stable(s:&str)->String{digest(s.as_bytes())[..16].to_owned()}
 fn ext(p:&Path)->String{p.extension().and_then(|n|n.to_str()).unwrap_or("").to_ascii_lowercase()}
 pub(crate) fn allowed_path(p:&Path)->bool{
     let raw=p.to_string_lossy();
-    if !p.is_absolute()||p.parent().is_none()||raw.starts_with(r"\\")||raw.chars().any(char::is_control)||
-        raw.chars().skip(2).any(|c|c==':')||raw.split(['\\','/']).any(|s|s==".."||s=="."){return false}
+    if !crate::os::plain(p)||crate::os::reserved(p)||p.parent().is_none()||raw.chars().any(char::is_control)||
+        raw.split(['\\','/']).any(|s|s==".."||s=="."){return false}
     for part in p.ancestors(){
         if workspace::check_link(part).is_err(){return false}
         let n=part.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
-        if n.starts_with('.')||matches!(n.as_str(),"appdata"|"node_modules"|"target"|"__pycache__"|"windows"|"program files"|"programdata"|"knowledge"|"dist"|"build")
+        if n.starts_with('.')||matches!(n.as_str(),"node_modules"|"target"|"__pycache__"|"knowledge"|"dist"|"build")
           ||["secret","password","credential","private_key","api_key","access_token","auth.json","keyring"].iter().any(|v|n.contains(v)){return false}
     }
     true
@@ -48,27 +48,18 @@ fn read_once(p:&Path)->Res<(fs::File,Vec<u8>)>{
 pub(crate) fn chat_file(p:&Path)->bool{
     let name=p.file_name().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
     let raw=p.to_string_lossy();
-    p.is_absolute()&&!raw.starts_with(r"\\")&&!raw.chars().skip(2).any(|c|c==':'||c.is_control())&&
+    crate::os::plain(p)&&!raw.chars().any(char::is_control)&&
         !p.components().any(|c|matches!(c,std::path::Component::ParentDir))&&
         !matches!(name.as_str(),"auth.json"|"credentials.json"|"secrets.json")&&
         (matches!(ext(p).as_str(),"zip"|"json"|"jsonl")||name.ends_with(".jsonl.zst"))&&
         p.ancestors().all(|a|workspace::check_link(a).is_ok())&&p.is_file()
 }
+/// What the person is asked for in the file dialog of the system.
+#[derive(Clone,Copy)]
+pub enum Choice{Chats,Folder,Files}
 pub fn pick(a:&Value)->Res<Value>{
-    // Fixed, foreground Windows file dialog launched only by a local button.
-    let command=if a["export"]==true{
-        r#"$d=New-Object System.Windows.Forms.OpenFileDialog; $d.Multiselect=$true; $d.Filter='ChatGPT / Codex / Claude|*.zip;*.json;*.jsonl;*.jsonl.zst'; if($d.ShowDialog() -eq 'OK'){[Console]::Write((ConvertTo-Json -Compress -InputObject @($d.FileNames)))}"#
-    }else if a["folder"]==true{
-        r#"$d=New-Object System.Windows.Forms.FolderBrowserDialog; $d.ShowNewFolderButton=$false; if($d.ShowDialog() -eq 'OK'){[Console]::Write((ConvertTo-Json -Compress -InputObject @($d.SelectedPath)))}"#
-    }else{
-        r#"$d=New-Object System.Windows.Forms.OpenFileDialog; $d.Multiselect=$true; $d.Filter='Research files|*.md;*.txt;*.tex;*.bib;*.pdf;*.docx;*.pptx;*.xlsx;*.ipynb;*.py;*.jl;*.m;*.rs;*.ts;*.cpp;*.h;*.c;*.json;*.yaml;*.toml;*.csv;*.tsv|All files|*.*'; if($d.ShowDialog() -eq 'OK'){[Console]::Write((ConvertTo-Json -Compress -InputObject @($d.FileNames)))}"#
-    };
-    let script=format!("$ErrorActionPreference='Stop';[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);Add-Type -AssemblyName System.Windows.Forms;{command}");
-    let res=crate::system(r"System32\WindowsPowerShell\v1.0\powershell.exe").args(["-NoProfile","-STA","-NonInteractive","-Command",&script])
-        .stdin(Stdio::null()).output().map_err(|_|"无法打开文件选择框。")?;
-    if !res.status.success(){return Err("文件选择失败。".into())}
-    if res.stdout.is_empty(){return Ok(json!([]))}
-    let paths:Vec<PathBuf>=serde_json::from_slice(&res.stdout).map_err(|_|"未能取得选中的资料。")?;
+    // Fixed, foreground file dialog launched only by a local button.
+    let paths=crate::os::choose(if a["export"]==true{Choice::Chats}else if a["folder"]==true{Choice::Folder}else{Choice::Files})?;
     if a["export"]==true{
         if paths.iter().any(|p|!chat_file(p)){return Err("请选择普通本地 ZIP、JSON、JSONL 或 JSONL.ZST 对话文件。".into())}
         return Ok(json!(paths))
@@ -120,8 +111,8 @@ impl Library{
             let (file,note)=if loc=="Codex 记忆库"{
                 (root.join("memories_1.sqlite"),format!("stage1_outputs.rollout_summary / thread_id={}",label(&item,"thread")))
             }else if loc.starts_with(".agents/"){
-                let Some(profile)=std::env::var_os("USERPROFILE")else{continue};
-                (PathBuf::from(profile).join(&loc),String::new())
+                let Some(home)=crate::os::home()else{continue};
+                (home.join(&loc),String::new())
             }else{(root.join(&loc),String::new())};
             if !file.is_file()||file.ancestors().any(|p|workspace::check_link(p).is_err()){continue}
             let id=format!("s{}",&label(&item,"key")[..16]);

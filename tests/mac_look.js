@@ -1,0 +1,33 @@
+// Eyes and a hand for tests/mac_look.sh: osascript -l JavaScript mac_look.js tree | bounds | click <text> | key <letter> [command] | type <text>
+ObjC.import("CoreGraphics")
+function run(args){
+  const events=Application("System Events"),app=events.processes.byName("LabTwin")
+  const window=()=>app.windows.length?app.windows[0]:null
+  const get=(e,k)=>{try{const v=e[k]();return v==null?"":String(v)}catch{return ""}}
+  // What is in the window, with the words that a person sees or a screen reader says.
+  const all=()=>{
+    const w=window();if(!w)return []
+    let list=[];try{list=w.entireContents()}catch{}
+    return list.map(e=>({e,role:get(e,"role"),text:[...new Set(["title","description","value"].map(k=>get(e,k)).filter(Boolean))].join(" | ")})).filter(x=>x.text)
+  }
+  const mouse=(x,y)=>{
+    for(const kind of [$.kCGEventMouseMoved,$.kCGEventLeftMouseDown,$.kCGEventLeftMouseUp]){
+      $.CGEventPost($.kCGHIDEventTap,$.CGEventCreateMouseEvent($(),kind,$.CGPointMake(x,y),$.kCGMouseButtonLeft));delay(0.12)
+    }
+  }
+  const [what,...rest]=args
+  if(what==="tree")return all().map(x=>x.role+"  "+x.text.replace(/\s+/g," ").slice(0,160)).join("\n")||"nothing"
+  if(what==="bounds"){const w=window();return w?[...w.position(),...w.size()].join(","):""}
+  if(what==="click"){
+    app.frontmost=true
+    for(let n=0;n<20;n++){
+      const found=all().filter(x=>x.text.split(" | ").some(t=>t.trim()===rest[0]))
+      const hit=found.find(x=>/Button|Link|Radio|Check|PopUp/.test(x.role))??found[0]
+      if(hit){const [x,y]=hit.e.position(),[w,h]=hit.e.size();mouse(x+w/2,y+h/2);return "clicked "+hit.role+" "+rest[0]}
+      delay(0.5)
+    }
+    return "not there: "+rest[0]
+  }
+  if(what==="key"){events.keystroke(rest[0],rest[1]?{using:rest[1]+" down"}:{});return "key "+rest.join(" ")}
+  if(what==="type"){events.keystroke(rest[0]);return "typed"}
+}

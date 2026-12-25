@@ -34,13 +34,13 @@ body{display:flex;flex-direction:column}
 .action-row{display:flex;align-items:center;gap:var(--card-pad);min-height:var(--control)}
 .action-row .status-line{flex:none}
 .action-row .row-txt>span{overflow-wrap:anywhere}
-.info,.note-long,.hint,.copy,.formula{white-space:pre-wrap;line-height:1.52;overflow-wrap:anywhere;user-select:text;cursor:text}
+.info,.note-long,.hint,.copy,.formula{white-space:pre-wrap;line-height:1.52;overflow-wrap:anywhere;-webkit-user-select:text;user-select:text;cursor:text}
 .note-long,.hint{color:var(--muted-ink)}
 .hint{padding:var(--row-gap) 0}
 .formula{color:var(--ink-accent);font-weight:var(--heading-weight);font-variant-numeric:tabular-nums}
 .info{padding:var(--card-pad);border-left:calc(3 * var(--edge)) solid var(--accent);background:var(--accent-tint);color:var(--ink-accent);border-radius:var(--radius)}
 .info.warn{border-color:var(--orange);background:var(--bg);color:var(--orange-dark)}
-textarea,.review{border-radius:var(--radius);border:var(--edge) solid var(--placeholder);padding:var(--card-pad);width:100%;resize:vertical;line-height:1.55;min-height:5em;user-select:text;overflow:auto}
+textarea,.review{border-radius:var(--radius);border:var(--edge) solid var(--placeholder);padding:var(--card-pad);width:100%;resize:vertical;line-height:1.55;min-height:5em;-webkit-user-select:text;user-select:text;overflow:auto}
 textarea:focus{border-color:var(--accent)}
 textarea::placeholder{color:var(--muted-ink)}
 textarea.tall{min-height:14em;height:36vh}
@@ -121,8 +121,8 @@ h1.step-title{margin:0;font-size:inherit}
 @media(max-width:510px){.output-line{grid-template-columns:3.5em minmax(0,1fr)}.wizard-footer{flex-wrap:wrap}}
 
 .dialog .prompt-dialog{width:min(48em,80vw);display:flex;flex-direction:column;gap:.8em}
-.prompt-preview{height:min(55vh,40em);font-family:Consolas,"Microsoft YaHei UI",monospace;resize:none}
-.native-preview{white-space:pre-wrap;max-height:40vh;resize:none;user-select:text;font-family:Consolas,"Microsoft YaHei UI",monospace}
+.prompt-preview{height:min(55vh,40em);font-family:Consolas,"Microsoft YaHei UI",Menlo,monospace;resize:none}
+.native-preview{white-space:pre-wrap;max-height:40vh;resize:none;-webkit-user-select:text;user-select:text;font-family:Consolas,"Microsoft YaHei UI",Menlo,monospace}
 
 .review-list{display:flex;flex-direction:column;gap:var(--row-gap);min-width:0}
 .review-list input{flex:1;min-width:8em}

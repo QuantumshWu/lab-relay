@@ -2,6 +2,8 @@
 /* The host's caption window over the band takes the pointer (frame.rs); the
  * buttons show what it says. Glyphs at TitleBarButton's own coordinates, a
  * cosmetic one-device-pixel pen. */
+/* On a Mac the window has a title bar of its own. */
+:root.mac { --title-bar-h: 0px; }
 .title-bar { flex: none; position: relative; height: var(--title-bar-h); background: var(--bg); -webkit-user-select: none; user-select: none; }
 .title-bar-mark { position: absolute; left: var(--title-inset); top: var(--title-mark-top); width: var(--title-mark); height: var(--title-mark); }
 .title-bar-title {

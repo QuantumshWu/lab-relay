@@ -1,13 +1,13 @@
 //! Use the public app-server MCP client when this installation exposes the
 //! desktop history tools. No turn/start, model request, or configuration changes.
 use super::*;
-use std::{process::{Child,ChildStdin},sync::{mpsc,atomic::{AtomicBool,Ordering}},time::{Duration,Instant},os::windows::io::OwnedHandle};
+use std::{process::{Child,ChildStdin},sync::{mpsc,atomic::{AtomicBool,Ordering}},time::{Duration,Instant}};
 const UNAVAILABLE:&str="当前 Codex 客户端未提供 ChatGPT 历史接口。";
 static CLIENT:Mutex<Option<Client>>=Mutex::new(None);
 static BUSY:AtomicBool=AtomicBool::new(false);
 static READY:AtomicBool=AtomicBool::new(false);
 struct Client{
-    child:Child, _group:OwnedHandle,
+    child:Child, _group:crate::os::Group,
     input:ChildStdin, events:mpsc::Receiver<Value>, thread:String, seq:u64, can_list:bool, can_projects:bool
 }
 impl Drop for Client{

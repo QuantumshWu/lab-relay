@@ -77,13 +77,16 @@ def build(tmp, pilot=False, study_all=False, review_size=0, team=False):
     win.require(tmp.is_dir() and not any(tmp.iterdir()), "Need a fresh temporary directory")
     project = ROOT
     tools = Path(os.getenv("ZLC_V3_TOOLS", project.parent / "Zou_lab_control_v3" / ".tools"))
-    cache = Path(os.environ["LOCALAPPDATA"]) / "LabRelay-build/target"
+    cache = Path(os.getenv("CARGO_TARGET_DIR") or Path(os.environ["LOCALAPPDATA"]) / "LabRelay-build/target")
     release = cache / "x86_64-pc-windows-msvc/release"
     deps = release / "deps"
     src = tmp / "native/src"
     shutil.copytree(project / "native/src", src)
     shutil.copytree(project / "assets/image", tmp / "assets/image", ignore=shutil.ignore_patterns("*.tar.gz"))
     shutil.copytree(project / "assets/tex", tmp / "assets/tex")
+    for name in ("tools/desktop-codex.js", "assets/runtime/policy/feishu-scopes.json"):  # Read by the sources while they compile.
+        (tmp / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(project / name, tmp / name)
     # Remove all real Feishu requests but keep roster parsing, query stdin,
     # contact identity selection and the deployment save path under test.
     picker=(src/"roster.py").read_text(encoding="utf8")

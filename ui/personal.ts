@@ -1,4 +1,5 @@
 import {api} from "./api.js"
+import {mac} from "./chrome.js"
 import {chooseChats,emptyChats} from "./conversations.js"
 import {action,area,ask,el,field,input,note,row,space,studyLog,summaryLabel,words,wrap} from "./view.js"
 import {ComboBox,Dialog,Segmented,checkBox,setChecked,form,row as setting,ruledList} from "./zlc/fluent/index.js"
@@ -361,7 +362,7 @@ export class Review {
       row(browse,action("授权项目目录",()=>pick(true)),space()),
       note("选择目录表示允许助手直接查阅其中相关原件。发布原件仍需在成果中勾选。")))
     const folder=action("打开成果",()=>api("knowledgeFolder",{library:true}))
-    folder.title="复制 Twin.md 到另一台电脑的 LabTwin.exe 旁边，即可在这里勾选。"
+    folder.title="复制 Twin.md 到另一台电脑的 "+(mac?"LabTwin 文件夹里":"LabTwin.exe 旁边")+"，即可在这里勾选。"
     const history=action("查看记录",async()=>{
       const log=new Dialog("蒸馏记录")
       log.content.classList.add("detail-dialog")

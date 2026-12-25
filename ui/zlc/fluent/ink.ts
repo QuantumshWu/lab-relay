@@ -26,7 +26,7 @@ export function metrics(): { qtDpr: number; fontPt: number; scaled(value: number
 /** A font of `px` Qt px in this window's device px: Segoe UI, and for a
  * symbol it lacks (⋯, ✕) the face Qt falls back to on Windows. */
 export function glyphFont(px: number, weight = 400): string {
-  return `${weight} ${px * metrics().qtDpr}px "Segoe UI", "MS UI Gothic"`;
+  return `${weight} ${px * metrics().qtDpr}px "Segoe UI", "MS UI Gothic", system-ui, sans-serif`;
 }
 
 const advances = new Map<string, number>();

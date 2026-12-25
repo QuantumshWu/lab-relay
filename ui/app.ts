@@ -13,7 +13,7 @@ window.tryClose=async()=>{
   if(await chat.close())window.ipc?.postMessage(JSON.stringify({op:"exit",args:{ok:true}}))
 }
 window.addEventListener("keydown",e=>{
-  if(e.key==="F5"||e.ctrlKey&&["r","p"].includes(e.key.toLowerCase()))e.preventDefault()
+  if(e.key==="F5"||(e.ctrlKey||e.metaKey)&&["r","p"].includes(e.key.toLowerCase()))e.preventDefault()
 })
 for(const name of ["dragover","drop"])document.addEventListener(name,e=>e.preventDefault())
 window.addEventListener("unhandledrejection",e=>fail(e.reason))

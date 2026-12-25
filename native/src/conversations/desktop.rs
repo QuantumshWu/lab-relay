@@ -100,37 +100,17 @@ fn transfer(rows:&[Entry],reader:&str,cancelled:&dyn Fn()->bool,progress:Option<
     }
 }
 
-// Only the current Windows user can decrypt a confirmed selection. Never put
-// chat sources beside the EXE, in synced knowledge or in a bot volume.
+// Only the current user of this PC can read a confirmed selection. Never put
+// chat sources into the person's own folder, in synced knowledge or in a bot volume.
 fn storage()->Res<PathBuf>{workspace::child(&crate::data()?,"DesktopChats/selected")}
 fn cache_path(entry:&Entry)->Res<PathBuf>{
     workspace::child(&storage()?,&format!("{}.bin",entry.id()))
 }
-const STORAGE_ERR:&str="本机无法保存所选 ChatGPT 对话，请检查当前 Windows 账户的应用数据目录。";
-fn protect(bytes:&[u8],seal:bool)->Res<Vec<u8>>{
-    use windows_sys::Win32::{Foundation::LocalFree,Security::Cryptography::{
-        CryptProtectData,CryptUnprotectData,CRYPT_INTEGER_BLOB,CRYPTPROTECT_UI_FORBIDDEN}};
-    let input=CRYPT_INTEGER_BLOB{cbData:bytes.len().try_into().map_err(|_|STORAGE_ERR)?,pbData:bytes.as_ptr() as *mut u8};
-    let mut output=CRYPT_INTEGER_BLOB{cbData:0,pbData:std::ptr::null_mut()};
-    let null=std::ptr::null();
-    unsafe{
-        let ok=if seal{
-            CryptProtectData(&input,std::ptr::null(),null,std::ptr::null(),std::ptr::null(),CRYPTPROTECT_UI_FORBIDDEN,&mut output)
-        }else{
-            CryptUnprotectData(&input,std::ptr::null_mut(),null,std::ptr::null(),std::ptr::null(),CRYPTPROTECT_UI_FORBIDDEN,&mut output)
-        };
-        if ok==0||output.pbData.is_null(){return Err(STORAGE_ERR.into())}
-        let raw=std::slice::from_raw_parts_mut(output.pbData,output.cbData as usize);
-        let result=raw.to_vec();
-        raw.fill(0);
-        LocalFree(output.pbData.cast());
-        Ok(result)
-    }
-}
+const STORAGE_ERR:&str="本机无法保存所选 ChatGPT 对话，请检查当前账户的应用数据目录。";
 pub(super) fn cached(entry:&Entry)->Option<Value>{
     let path=cache_path(entry).ok()?;
     if !path.is_file()||path.metadata().ok()?.len()>72*1024*1024{return None}
-    let raw=protect(&fs::read(path).ok()?,false).ok()?;
+    let raw=crate::os::protect(&fs::read(path).ok()?,false)?;
     let mut obj:Value=serde_json::from_slice(&raw).ok()?;
     if obj["v"]!=1||obj["key"]!=entry.id()||obj["updated"]!=entry.modified||identity(&obj["chat"])!=entry.identity{return None}
     Some(obj["chat"].take())
@@ -140,7 +120,7 @@ pub(super) fn save(entry:&Entry,chat:&Value)->Res<()>{
     let dir=storage()?;
     crate::knowledge::create(&dir)?;
     let encoded=serde_json::to_vec(&json!({"v":1,"updated":entry.modified,"key":entry.id(),"chat":chat})).map_err(|_|STORAGE_ERR)?;
-    workspace::replace(&dir,&cache_path(entry)?,&protect(&encoded,true)?)
+    workspace::replace(&dir,&cache_path(entry)?,&crate::os::protect(&encoded,true).ok_or(STORAGE_ERR)?)
 }
 pub(super) fn clear_cache()->Res<()>{
     let dir=storage()?;
@@ -187,7 +167,7 @@ pub(crate) fn attach()->Res<Value>{
 fn launch_reader()->Res<Value>{
     let dir=root()?;
     crate::knowledge::create(&dir)?;
-    let script=format!("{}\ntext(await serveLabTwin(tools,{}))\n",include_str!("../../../tools/desktop-codex.js"),std::process::id());
+    let script=format!("{}\ntext(await serveLabTwin(tools,{},{}))\n",include_str!("../../../tools/desktop-codex.js"),std::process::id(),cfg!(target_os="macos"));
     let hash=evidence::digest(script.as_bytes());
     let src=workspace::child(&dir,&format!("reader-{}.js",&hash[..16]))?;
     workspace::replace(&dir,&src,script.as_bytes())?;
@@ -197,10 +177,7 @@ fn launch_reader()->Res<Value>{
         if b.is_ascii_alphanumeric()||b"-_.~".contains(&b){url.push(b as char)}
         else{url.push_str(&format!("%{b:02X}"))}
     }
-    let wide=url.encode_utf16().chain([0]).collect::<Vec<_>>();
-    let opened=unsafe{windows_sys::Win32::UI::Shell::ShellExecuteW(std::ptr::null_mut(),std::ptr::null(),
-        wide.as_ptr(),std::ptr::null(),std::ptr::null(),1) as isize>32};
-    if !opened{return Err("未能打开本机 Codex 桌面应用，当前选择保留。".into())}
+    if !crate::os::launch(&url){return Err("未能打开本机 Codex 桌面应用，当前选择保留。".into())}
     Ok(json!({"connected":false,"launched":true}))
 }
 

@@ -92,7 +92,7 @@ fn last_activity(v:&Value)->Option<u64>{
 }
 fn project(raw:&str)->String{
     let name=raw.trim_end_matches(['\\','/']).rsplit(['\\','/']).next().unwrap_or("");
-    if name.is_empty()||name.starts_with('.')||std::env::var("USERNAME").is_ok_and(|v|name.eq_ignore_ascii_case(&v)){return String::new()}
+    if name.is_empty()||name.starts_with('.')||crate::os::user().is_some_and(|v|name.eq_ignore_ascii_case(&v)){return String::new()}
     title(name)
 }
 
@@ -284,7 +284,7 @@ fn local_entry(path:PathBuf,client:&str,archived:bool,names:&Threads)->Res<Optio
 fn roots(client:&str)->Vec<PathBuf>{
     let mut out=Vec::new();
     if let Some(p)=materials::home(client){out.push(p)}
-    if let Some(home)=std::env::var_os("USERPROFILE").or_else(||std::env::var_os("HOME")){
+    if let Some(home)=crate::os::home(){
         let p=PathBuf::from(home).join(if client=="codex"{".codex"}else{".claude"});
         if !out.iter().any(|x|x.as_os_str().eq_ignore_ascii_case(p.as_os_str())){out.push(p)}
     }
@@ -455,26 +455,7 @@ fn read_export(path:&Path,visit:impl FnMut(usize,&Value)->Res<()>)->Res<()>{
         return objects(fs::File::open(path).map_err(|_|EXPORT)?,visit)
     }
     if !path.extension().is_some_and(|s|s.eq_ignore_ascii_case("zip")){return Err(EXPORT.into())}
-    let script=r#"$ErrorActionPreference='Stop'
-Add-Type -AssemblyName System.IO.Compression.FileSystem
-$z=[IO.Compression.ZipFile]::OpenRead($env:LABTWIN_CHAT_EXPORT)
-try {
-  $out=[Console]::OpenStandardOutput()
-  $size=0L
-  $count=0
-  foreach($entry in $z.Entries){
-    if($entry.Name -notmatch '^conversations(?:[-_]?\d+)?\.json$'){continue}
-    $size+=$entry.Length
-    $count++
-    if($size -gt 2147483648 -or $count -gt 4096){throw 'oversize'}
-    $stream=$entry.Open()
-    try {$stream.CopyTo($out);$out.WriteByte(10)}finally{$stream.Dispose()}
-  }
-  if($count -eq 0){throw 'no conversations'}
-}finally{$z.Dispose()}"#;
-    let mut child=crate::system(r"System32\WindowsPowerShell\v1.0\powershell.exe")
-        .args(["-NoProfile","-NonInteractive","-Command",script])
-        .env("LABTWIN_CHAT_EXPORT",path).stdin(Stdio::null()).stderr(Stdio::null()).stdout(Stdio::piped())
+    let mut child=crate::os::unpack_chats(path).ok_or(EXPORT)?.stdin(Stdio::null()).stderr(Stdio::null()).stdout(Stdio::piped())
         .spawn().map_err(|_|EXPORT)?;
     let outcome=objects(child.stdout.take().ok_or(EXPORT)?,visit);
     if outcome.is_err(){let _=child.kill();}
@@ -588,7 +569,7 @@ impl Drop for Selected{
 }
 impl Selected{
     fn temporary(&mut self,id:&str)->Res<(PathBuf,fs::File)>{
-        let base=std::env::temp_dir();
+        let base=crate::os::temp();
         if !base.is_absolute()||base.ancestors().any(|p|workspace::check_link(p).is_err()){return Err("无法核实临时目录。".into())}
         let t=std::time::SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
         let p=base.join(format!("LabTwin-chat-{}-{t}-{}.md",std::process::id(),&id[..12]));

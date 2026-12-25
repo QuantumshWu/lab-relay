@@ -60,6 +60,7 @@ class Store:
                         "type text not null,first integer not null,newest integer not null)")
                     self.db.execute("create table if not exists marks(name text primary key,at integer not null)")
                     self.db.execute("create table if not exists facts(key text primary key,value text not null,seen real not null)")
+                    self.db.execute("create table if not exists tasks(id text primary key,note text not null)")  # On the PC.
                     self.db.execute("delete from messages where open=0 and seen<?",(time.time()-KEPT,))
                 return
             except Exception:
@@ -160,6 +161,7 @@ class Box:
         self.left=[Row(*r) for r in read("select mid,chat,created,event,asked,card,reaction,answer,tries,quiet from messages where open=1 order by created,rowid")]
         self.open={r.mid:r for r in self.left}
         self.marked=[Row(m,reaction=r) for m,r in read("select mid,reaction from messages where open=0 and reaction<>''")]
+        self.tasks=[json.loads(r[0]) for r in read("select note from tasks order by rowid")]
 
     # --- What is written down ---
 
@@ -486,6 +488,8 @@ class Box:
         self.search(self.talks)
         self.up=int(time.time()*1000)
         self.store.do("insert or replace into marks values('up',?)",self.up)
+        tasks,self.tasks=self.tasks,[]
+        for note in tasks:live.recover(self,note)
         left,self.left=self.left,[]
         if left:log.info("Feishu inbox: %d messages have no answer yet",len(left))
         for row in left:self.resume(row)

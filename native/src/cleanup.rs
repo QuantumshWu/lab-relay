@@ -49,22 +49,6 @@ fn identity(dir:&Path,id:&str)->Res<(Value,String)>{
         "hasBackups":workspace::child(dir,"backups")?.is_dir()}),format!("{:x}",digest.finalize())))
 }
 
-// Docker Desktop represents Linux AF_UNIX sockets as non-traversable
-// Windows reparse points. Verify the tag, not just the file extension.
-#[cfg(windows)]
-fn local_socket(path:&Path)->bool{
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::{Foundation::INVALID_HANDLE_VALUE,
-        Storage::FileSystem::{FindFirstFileW,FindClose,WIN32_FIND_DATAW,FILE_ATTRIBUTE_DIRECTORY}};
-    let wide=path.as_os_str().encode_wide().chain(Some(0)).collect::<Vec<_>>();
-    unsafe {
-        let mut info:WIN32_FIND_DATAW=std::mem::zeroed();
-        let handle=FindFirstFileW(wide.as_ptr(),&mut info);
-        if handle==INVALID_HANDLE_VALUE{return false}
-        FindClose(handle);
-        info.dwReserved0==0x80000023 && info.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY==0
-    }
-}
 fn safe_tree(dir:&Path)->Res<()>{
     // Only allow deletion of a verified, self-contained LabTwin instance.
     let mut todo=vec![dir.to_owned()];
@@ -74,8 +58,7 @@ fn safe_tree(dir:&Path)->Res<()>{
             let file=file.map_err(|_|IO)?;
             let p=file.path();
             if let Err(e)=workspace::check_link(&p){
-                #[cfg(windows)]
-                if p.starts_with(dir.join("state"))&&p.extension().is_some_and(|ext|ext=="sock")&&local_socket(&p){continue}
+                if p.starts_with(dir.join("state"))&&p.extension().is_some_and(|ext|ext=="sock")&&crate::os::socket(&p){continue}
                 return Err(e)
             }
             if parent==dir{
@@ -210,7 +193,7 @@ mod tests{
     fn robots_that_fail_verification_stay_listed_with_the_reason(){
         // The robots folder comes from the environment, so this runs in a process of its own.
         if std::env::var_os("LABTWIN_LIST_TEST").is_none(){
-            let dir=std::env::temp_dir().join(format!("labtwin-list-test-{}",std::process::id()));
+            let dir=crate::os::temp().join(format!("labtwin-list-test-{}",std::process::id()));
             fs::create_dir(&dir).unwrap();
             let run=std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact","cleanup::tests::robots_that_fail_verification_stay_listed_with_the_reason"])
@@ -221,7 +204,7 @@ mod tests{
             return
         }
         let root=workspace::root().unwrap();
-        assert!(root.starts_with(std::env::temp_dir()));
+        assert!(root.starts_with(crate::os::temp()));
         for id in ["fine","edited","headless","env"]{
             workspace::handle("create",&json!({"id":id,"name":"测试","domain":"实验","scope":"测试","notes":"室温"})).unwrap();
         }
@@ -241,7 +224,7 @@ mod tests{
     #[test]
     fn cleanup_snapshot_requires_matching_profile_and_rejects_unmanaged_files(){
         let id="bot-11111111";
-        let base=std::env::temp_dir();
+        let base=crate::os::temp();
         let dir=base.join(format!("labtwin-delete-test-{}-{}",std::process::id(),
             SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
         assert_eq!(dir.parent(),Some(base.as_path()));

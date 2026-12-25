@@ -1,7 +1,7 @@
 //! Codex and Claude Code as open programs, one for each conversation. A tool
 //! request, delegation, private working note or JSON envelope is never a display delta.
 use super::*;
-use std::{os::windows::io::OwnedHandle,process::ChildStdin};
+use std::process::ChildStdin;
 
 const OLD_CODEX:&str="Codex 版本过旧。请在运行 LabTwin 的电脑上更新到 0.179.0 或更新版本。";
 /// Codex before 0.179.0 ignores the isolation and gives every thread the owner's own
@@ -99,7 +99,7 @@ impl Size{
 /// One program with one conversation. It stays open between two steps, so a step sends only what is new, and the model
 /// service still has everything before it in its cache.
 pub(super) struct Client{
-    codex:bool,settings:Value,child:Child,tree:Option<OwnedHandle>,to:ChildStdin,from:mpsc::Receiver<Value>,
+    codex:bool,settings:Value,child:Child,tree:Option<crate::os::Group>,to:ChildStdin,from:mpsc::Receiver<Value>,
     errors:Option<thread::JoinHandle<Vec<u8>>>,thread:String,asked:u64,size:Size,
 }
 impl Client{
@@ -254,7 +254,7 @@ impl Drop for Client{fn drop(&mut self){self.end()}}
 mod tests{
     use super::*;
     #[test]fn the_owners_instructions_need_an_isolated_thread(){
-        let home=env::temp_dir().join(format!("labtwin-codex-home-{}",std::process::id()));
+        let home=crate::os::temp().join(format!("labtwin-codex-home-{}",std::process::id()));
         fs::create_dir(&home).unwrap();
         let old=json!({"thread":{"id":"1"}});
         assert!(!exposed(&old,Some(home.clone())));

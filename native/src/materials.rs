@@ -7,12 +7,12 @@ mod relevance;
 
 fn digest(raw:&str)->String{format!("{:x}",Sha256::digest(raw.as_bytes()))}
 fn local(p:&Path)->bool{
-    p.is_absolute()&&!p.to_string_lossy().starts_with(r"\\")&&p.ancestors().all(|x|check_link(x).is_ok())
+    crate::os::plain(p)&&p.ancestors().all(|x|check_link(x).is_ok())
 }
 pub fn home(kind:&str)->Option<PathBuf>{
     let (key,dir)=if kind=="codex"{("CODEX_HOME",".codex")}else{("CLAUDE_CONFIG_DIR",".claude")};
     env::var_os(key).filter(|v|!v.is_empty()).map(PathBuf::from)
-        .or_else(||env::var_os("USERPROFILE").map(|p|PathBuf::from(p).join(dir))).filter(|p|local(p))
+        .or_else(||crate::os::home().map(|p|p.join(dir))).filter(|p|local(p))
 }
 fn clean(s:&str,n:usize)->String{s.trim().trim_matches(['"','\'','#',' ']).chars().filter(|c|!c.is_control()).take(n).collect()}
 fn topic(text:&str)->&'static str{
@@ -47,12 +47,12 @@ const RESEARCH_ITEMS:usize=10000;
 #[derive(Default)]
 struct Scan{items:Vec<Value>, skipped:usize,limited:usize, bytes:usize, visited:usize, seen:HashSet<String>}
 // Read only the columns requested by fixed, parameter-free queries.
-#[cfg(windows)]
 pub(crate) fn sqlite_rows<const N:usize>(file:&Path,sql:&'static std::ffi::CStr,mut visit:impl FnMut([&str;N]))->bool{
     use std::ffi::{CString,CStr,c_char,c_void};
     use std::ptr::{null,null_mut};
     type Ptr=*mut c_void;
-    #[link(name="winsqlite3",kind="raw-dylib")]
+    #[cfg_attr(windows,link(name="winsqlite3",kind="raw-dylib"))]
+    #[cfg_attr(target_os="macos",link(name="sqlite3"))]
     unsafe extern "C"{
         fn sqlite3_open_v2(filename:*const c_char,db:*mut Ptr,flags:i32,vfs:*const c_char)->i32;
         fn sqlite3_prepare_v2(db:Ptr,sql:*const c_char,n:i32,statement:*mut Ptr,tail:*mut *const c_char)->i32;
@@ -86,7 +86,6 @@ pub(crate) fn sqlite_rows<const N:usize>(file:&Path,sql:&'static std::ffi::CStr,
     success
 }
 
-#[cfg(windows)]
 fn summaries(file:&Path,limited:&mut usize)->Vec<(String,String)>{
     let mut values=vec![];let mut used=0;
     let sql=c"SELECT thread_id,rollout_summary FROM stage1_outputs WHERE length(rollout_summary)>0 ORDER BY generated_at DESC";
@@ -160,7 +159,6 @@ impl Scan{
     fn personal(&mut self,root:&Path,src:&str){
         if src=="Codex"{
             self.tree(root,&root.join("memories"),src,"memory");
-            #[cfg(windows)]
             for (id,body) in summaries(&root.join("memories_1.sqlite"),&mut self.limited){
                 if looks_private(&body)||body.trim().is_empty(){self.skipped+=1;continue}
                 if self.bytes+body.len()>RESEARCH_TOTAL_BYTES||self.items.len()>=RESEARCH_ITEMS{self.limited+=1;continue}
@@ -193,8 +191,7 @@ fn scan_local()->Scan{
     let roots=[(home("codex"),"Codex"),(home("claude"),"Claude Code")];
     for (path,name) in &roots{if let Some(root)=path{scan.personal(root,name)}}
     for (path,name) in &roots{if let Some(root)=path{scan.supporting(root,name)}}
-    if let Some(home)=env::var_os("USERPROFILE"){
-        let root=PathBuf::from(home);
+    if let Some(root)=crate::os::home(){
         if local(&root){scan.tree(&root,&root.join(".agents/skills"),"Codex","skill")}
     }
     scan.items.sort_by(|a,b|a["title"].as_str().cmp(&b["title"].as_str()));
@@ -658,7 +655,7 @@ https://github.com/a/b/blob/4ddf7c2c7ed6d4664e7c17b24f17c20e94225116/x.py"#.line
         assert_eq!(redact("\n一\n\n\n二  \n",400),clean_excerpt("\n一\n\n\n二  \n",400));
     }
     #[test]fn deeply_nested_skills_keep_their_source(){
-        let dir=env::temp_dir().join(format!("nested-skills-{}",std::process::id()));
+        let dir=crate::os::temp().join(format!("nested-skills-{}",std::process::id()));
         let mut folder=dir.join("skills");
         for _ in 0..14{folder.push("sub")}
         fs::create_dir_all(&folder).unwrap();
@@ -669,7 +666,7 @@ https://github.com/a/b/blob/4ddf7c2c7ed6d4664e7c17b24f17c20e94225116/x.py"#.line
         for p in folder.ancestors().take_while(|p|p.starts_with(&dir)){fs::remove_dir(p).unwrap()}
     }
     #[test]fn research_can_read_a_large_note_that_raw_import_cannot_publish(){
-        let dir=env::temp_dir().join(format!("long-note-{}",std::process::id()));
+        let dir=crate::os::temp().join(format!("long-note-{}",std::process::id()));
         fs::create_dir_all(dir.join("memories")).unwrap();
         let path=dir.join("memories/long.md");
         fs::write(&path,format!("{}\nEnd of reviewed note","long note\n".repeat(40000))).unwrap();
@@ -683,7 +680,7 @@ https://github.com/a/b/blob/4ddf7c2c7ed6d4664e7c17b24f17c20e94225116/x.py"#.line
         fs::remove_dir(dir).unwrap()
     }
     #[test] fn discover_and_review(){
-        let dir=env::temp_dir().join(format!("lr-scan-{}",std::process::id()));
+        let dir=crate::os::temp().join(format!("lr-scan-{}",std::process::id()));
         let skill=dir.join("skills/x");let memory=dir.join("projects/p/memory");
         fs::create_dir_all(&skill).unwrap();fs::create_dir_all(&memory).unwrap();
         fs::write(skill.join("SKILL.md"),"---\nname: optics\ndescription: 测量校准\n---\nbody").unwrap();

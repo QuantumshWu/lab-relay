@@ -11,7 +11,7 @@ import {privateTest,recordPrivateReceipt} from "./operations.js"
 import qr from "qrcode-generator"
 import {joinPanel,applicationPanel,type Invitation} from "./feishu.js"
 
-type Agent={kind:string;available:boolean;version:string;path:string;detail:string}
+type Agent={kind:string;available:boolean;version:string;path:string;detail:string;moved?:boolean}
 type Question={organization?:Invitation;organizationName?:string;access?:Access;interview?:boolean;number?:number;limit?:number;preview?:string;nonce:number;type:string;question:string;options?:string[];details?:string[];action?:string;notes?:string;old?:string;title?:string;body?:string;url?:string;users?:string[];feishuName?:string}
 type ScopeCheck={total:number;granted?:number;state:string;message:string;missing?:string[];pending?:string[]}
 type Preview={epoch:number;from:number;next:number;append:string;tail:string}
@@ -46,6 +46,7 @@ function labelled(title:string,control:HTMLInputElement|HTMLTextAreaElement){
 class Client{
   kind="codex"
   custom=""
+  found?:Agent  // The program in use, once the PC has been asked.
   prefs:Preferences
   constructor(readonly role:Role){this.prefs=new Preferences(role)}
   async load(id:string,agents:Agent[]){
@@ -54,8 +55,9 @@ class Client{
     try{stored=localStorage.getItem("labrelay."+this.role+".kind")??""}catch{}
     this.kind=saved?.kind??(agents.find(a=>a.available&&a.kind===stored)??agents.find(a=>a.available))?.kind??"codex"
     this.custom=saved?.custom??""
+    this.found=undefined
   }
-  fork(){const copy=new Client(this.role);copy.kind=this.kind;copy.custom=this.custom;copy.prefs=this.prefs.copy();return copy}
+  fork(){const copy=new Client(this.role);copy.kind=this.kind;copy.custom=this.custom;copy.found=this.found;copy.prefs=this.prefs.copy();return copy}
   value():Saved{
     const settings={...this.prefs.get(this.kind)}
     if(this.role==="robot")settings.access=""
@@ -220,7 +222,7 @@ export class AgentPanel{
     }finally{this.host.inert=false}
   }
   private current(){return this.bots.find(p=>p.id===this.selected)}
-  private available(c:Client){return !!c.custom||this.agents.some(a=>a.kind===c.kind&&a.available)}
+  private available(c:Client){return c.found?c.found.available:!!c.custom||this.agents.some(a=>a.kind===c.kind&&a.available)}
   private get active(){return !!this.snap?.active}
   private get resume(){return !!this.selected&&this.last?.id===this.selected&&this.last.status!=="completed"&&this.last.task==="deploy"}
   private storeDraft(draft?:Draft){
@@ -427,58 +429,83 @@ export class AgentPanel{
     const isGui=role==="operator"
     const dlg=new Dialog(isGui?"配置助手":"机器人模型")
     dlg.content.classList.add("settings-dialog")
-    const detail=wrap("vbox")
-    const clients=new Segmented(v=>{if(c.kind!==v){c.kind=String(v);c.custom="";paint()}}, "客户端")
+    const controls=wrap("vbox"),program=wrap("vbox"),login=wrap("vbox"),probe=wrap("vbox")
+    const clients=new Segmented(v=>{if(c.kind!==v){c.kind=String(v);c.custom="";c.found=undefined;void paint()}}, "客户端")
     clients.setChoices([["codex","Codex"],["claude","Claude Code"]])
     const line=form("narrow")
     line.append(setting("客户端",clients.root))
-    dlg.content.append(note(isGui?"负责这个窗口里的对话和本机操作。":"负责飞书里的回答，由 Hermes 调用。"),line,detail)
-    if(isGui)dlg.addAction("测试连接","test")
+    dlg.content.append(note(isGui?"负责这个窗口里的对话和本机操作。":"负责飞书里的回答，由 Hermes 调用。"),line,program,login,probe,controls)
     dlg.addAction("取消","no")
     const save=dlg.addAction("保存","save","primary")
-    const paint=()=>{
+    let round=0  // Only the last look at the programs counts.
+    const paint=async()=>{
+      const own=++round,name=agentName(c.kind),here=()=>own===round&&dlg.root.open
       clients.setCurrent(c.kind)
-      const agent=this.agents.find(a=>a.kind===c.kind)
-      const found=this.available(c)
-      save.disabled=!found
-      const state=row(),more=note("")
-      more.hidden=true
-      detail.replaceChildren(c.prefs.controls(c.kind),state,more)
-      if(!found){
-        const path=input("","本机 CLI 可执行文件路径",1024)
-        state.append(note(agent?.detail||"未找到本机客户端。"),path,action("使用此路径",async()=>{
+      controls.replaceChildren(c.prefs.controls(c.kind));controls.hidden=false;login.replaceChildren();probe.replaceChildren()
+      if(!c.found){
+        save.disabled=true
+        program.replaceChildren(note("正在查找 "+name+"…"))
+        const found=await api<Agent>("agentLocate",{kind:c.kind,custom:c.custom})
+          .catch((e:Error):Agent=>({kind:c.kind,available:false,version:"",path:"",detail:e.message}))
+        if(own!==round)return
+        c.found=found
+        if(found.moved)c.custom=""
+      }
+      const found=c.found
+      // First whether it works, then its settings.
+      controls.hidden=save.disabled=!found.available
+      const change=()=>{
+        const path=input(found.path,name+" 可执行文件的完整路径",1024)
+        const use=action("使用这个路径",async()=>{
           const custom=path.value.trim().replace(/^"|"$/g,"")
-          await api("agentVerifyEntry",{kind:c.kind,path:custom});c.custom=custom;void find();paint()
-        }))
-      }else if(c.kind==="claude"){
+          const {version}=await api<{version:string}>("agentVerifyEntry",{kind:c.kind,path:custom})
+          if(own!==round)return
+          c.custom=custom;c.found={kind:c.kind,available:true,version,path:custom,detail:""};void find();void paint()
+        })
+        const auto=action("重新自动查找",()=>{c.custom="";c.found=undefined;void find();void paint()},"quiet")
+        return [path,row(use,auto)]
+      }
+      if(!found.available){
+        program.replaceChildren(status(name+" 现在用不了","warning"),words(found.detail,"copy"),...change())
+        return
+      }
+      const result=wrap("vbox")
+      const test=action("测试连接",async()=>{
+        test.disabled=true
+        result.replaceChildren(note("正在向模型问一个很短的问题，一般十几秒。"))
+        const said=await api<{seconds:number}>("agentTest",c.value())
+          .then(r=>[status("连接正常，"+r.seconds+" 秒收到了模型的回答。","running")],(e:Error)=>[status("没有通过","warning"),words(e.message,"copy")])
+        test.disabled=false
+        if(here())result.replaceChildren(...said)
+      })
+      program.replaceChildren(row(status(name+" "+found.version,"running"),space(),test,action("更换路径",()=>{program.replaceChildren(...change());probe.replaceChildren()},"quiet")),
+        words(found.path,"note-long"),...(found.moved?[note("原来填写的路径已经失效，已自动换成这一个。")]:[]))
+      probe.replaceChildren(result)
+      if(c.kind==="claude"){
         const check=async(signing=false)=>{
           const now=await api<{ready:boolean;open:boolean}>("claudeStatus",{custom:c.custom}).catch(()=>undefined)
-          if(!state.isConnected)return
+          if(!here())return
           if(now?.ready){
-            if(signing){await find(true);if(state.isConnected)paint()}
-            else state.replaceChildren(status("Claude Code 已就绪","running"))
+            if(signing){await find(true);if(here())void paint()}
+            else login.replaceChildren(status("已登录","running"))
             return
           }
           if(signing&&now?.open){window.setTimeout(()=>void check(true),2500);return}
-          state.replaceChildren(status(signing?"登录没有完成":"还没有登录","warning"),action("登录 Claude Code",async()=>{
+          login.replaceChildren(row(status(signing?"登录没有完成":"还没有登录","warning"),action("登录 Claude Code",async()=>{
             await api("claudeLogin",{custom:c.custom})
-            state.replaceChildren(note("请在浏览器里确认授权。完成后登录窗口会自动关闭，这里会显示已就绪。"));more.hidden=true
+            login.replaceChildren(note("请在浏览器里确认授权。完成后登录窗口会自动关闭，这里会显示已登录。"))
             void check(true)
-          }))
-          more.textContent=signing?"请检查网络和代理设置，再登录一次。":"这里用的是命令行的 Claude Code，和 Claude 桌面应用分开登录。登录一次就行。"
-          more.hidden=false
+          })),note(signing?"请检查网络和代理设置，再登录一次。":"这里用的是命令行的 Claude Code，和 Claude 桌面应用分开登录。登录一次就行。"))
         }
         void check()
       }
     }
-    paint()
+    void paint()
     if(!isGui)dlg.content.append(row(action("复制飞书权限清单",()=>this.copyScopes())))
-    const decision=await dlg.open()
-    if(decision!=="save"&&decision!=="test")return
+    if(await dlg.open()!=="save")return
     if(!this.available(c))throw Error("未找到该客户端。")
     if(!isGui&&this.selected)await api("saveAssistant",{id:this.selected,...c.value()})
     c.remember();this[role]=c;this.top()
-    if(decision==="test")await this.start(false,true)
   }
   private async selectMemory(offer?:Review,hint=""){
     if(this.active||this.busy)return
@@ -602,22 +629,22 @@ export class AgentPanel{
     }
     await this.start(false)
   }
-  private async start(quick:boolean,test=false){
+  private async start(quick:boolean){
     if(this.active||this.busy)return
     if(!quick&&!this.available(this.operator)){await this.settings("operator");return}
     if(quick&&this.reviewing)await this.reviewing
     if(quick&&!this.available(this.robot)){await this.settings("robot");return}
-    const request=quick||test?"":this.reply.value.trim()
+    const request=quick?"":this.reply.value.trim()
     const history=this.turns.slice(-8).join("\n").slice(-Math.min(2400,4000-request.length))
     const instructions=history&&request?"历史对话（仅供参考）\n"+history+"\n本轮要求\n"+request:request
     const current=this.current()
-    const planning=!current&&!quick&&!test
+    const planning=!current&&!quick
     const draft=!current&&quick?this.formDraft():undefined
     const pending=quick?this.selections.get(this.selected||this.draft.id):undefined
     const replaceRuntime=quick&&current?.runtimeCurrent===false
     if(replaceRuntime&&!await ask("应用新版 · "+current!.name,"镜像准备好后会重启这台机器人，问答会短暂中断。保留知识、配置、工作文件、已安装的包和 Hermes 修改。源码冲突时保留本地稿，先用公共版本。","更新并启动"))return
-    const args={...this.operator.value(),robot:this.robot.value(),operator:!quick,chat:!quick&&!test,replaceRuntime,
-      task:test?"connect":planning?"plan":"deploy",prepare:quick||!!current,new:quick&&!current,resume:this.resume&&!test,
+    const args={...this.operator.value(),robot:this.robot.value(),operator:!quick,chat:!quick,replaceRuntime,
+      task:planning?"plan":"deploy",prepare:quick||!!current,new:quick&&!current,resume:this.resume,
       ...(current?{id:current.id}:draft??this.formDraft()),instructions,
       ...(pending?{materials:pending.items,attachmentIds:pending.attachments,selectionVersion:current?.version}:{}),
       pendingSelection:!quick&&!!this.review?.dirty}
@@ -626,7 +653,7 @@ export class AgentPanel{
       if(planning)this.draft=this.formDraft()
       if(request){this.turns.push("你："+request);this.reply.value=""}
       if(draft){this.draft=draft;this.reply.value=""}
-      this.message("你",request||(test?"测试配置助手连接":draft?"部署飞书机器人 · 已选 "+(pending?.size??0)+" 项":this.deploy.textContent||"部署"))
+      this.message("你",request||(draft?"部署飞书机器人 · 已选 "+(pending?.size??0)+" 项":this.deploy.textContent||"部署"))
       this.apply(j)
     })
     this.poll()
@@ -908,13 +935,11 @@ export class AgentPanel{
         this.idle();return
       }
       if(j.materialsApplied||j.created)this.selections.delete(j.creating?this.draft.id:j.id)
-      if(j.task!=="connect"){
-        this.last=j
-        if(j.id&&(!j.creating||j.created)){
-          if(j.creating)this.storeDraft()
-          this.selected=j.id
-        }else if(j.creating){this.selected="";this.last=undefined}
-      }
+      this.last=j
+      if(j.id&&(!j.creating||j.created)){
+        if(j.creating)this.storeDraft()
+        this.selected=j.id
+      }else if(j.creating){this.selected="";this.last=undefined}
       this.idle()
       void this.work(async()=>{await this.refresh()}).catch(fail)
       return

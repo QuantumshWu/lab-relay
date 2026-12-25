@@ -4,7 +4,7 @@ use super::*;
 struct TestHome(PathBuf);
 impl TestHome {
     fn new() -> Self {
-        let path = std::env::temp_dir().join(format!("labrelay-test-{}-{}",std::process::id(),stamp()));
+        let path = crate::os::temp().join(format!("labrelay-test-{}-{}",std::process::id(),stamp()));
         fs::create_dir(&path).unwrap();
         Self(path)
     }
@@ -17,7 +17,7 @@ impl TestHome {
 }
 impl Drop for TestHome {
     fn drop(&mut self) {
-        if self.0.parent()==Some(std::env::temp_dir().as_path()) && check_link(&self.0).is_ok() {
+        if self.0.parent()==Some(crate::os::temp().as_path()) && check_link(&self.0).is_ok() {
             fs::remove_dir_all(&self.0).unwrap();
         }
     }

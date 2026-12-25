@@ -1,9 +1,13 @@
 #![windows_subsystem="windows"]
-use std::{borrow::Cow,env,fs,path::PathBuf,process::Command,os::windows::process::CommandExt,sync::mpsc,time::{Instant,Duration}};
+use std::{borrow::Cow,env,fs,path::PathBuf,sync::mpsc,time::{Instant,Duration}};
 use serde_json::{json,Value};
 use tao::{dpi::LogicalSize,event::{Event,WindowEvent},event_loop::{ControlFlow,EventLoopBuilder},window::WindowBuilder};
 use wry::{WebContext,WebViewBuilder,http::{Request,Response}};
 mod assets { include!(concat!(env!("OUT_DIR"),"/assets.rs")); }
+/// What each system does in its own way.
+#[cfg(windows)] #[path="windows/mod.rs"] mod os;
+#[cfg(target_os="macos")] #[path="macos/mod.rs"] mod os;
+use os::{frame,prereqs};
 mod workspace;
 mod preferences;
 mod materials;
@@ -17,26 +21,18 @@ mod update;
 mod bridge;
 mod cli;
 mod jobs;
-mod prereqs;
 mod output;
 mod image;
 mod model;
 mod guidance;
-mod frame;
 
 fn data()->Result<PathBuf,String>{
-    let p=PathBuf::from(env::var_os("LOCALAPPDATA").ok_or("缺少本机应用目录")?).join("LabTwin");
+    let p=os::data().ok_or("缺少本机应用目录")?;
     fs::create_dir_all(&p).map_err(|_|"无法建立本机应用目录。")?;
     Ok(p)
 }
-fn system(exe:&str)->Command{
-    let mut cmd=Command::new(PathBuf::from(env::var_os("SystemRoot").unwrap_or_else(||"C:\\Windows".into())).join(exe));
-    cmd.creation_flags(0x08000000);
-    cmd
-}
 fn open(path:&str)->Result<Value,String>{
-    system("explorer.exe").arg(path).spawn().map_err(|_|"无法打开，请使用系统资源管理器。")?;
-    Ok(json!({}))
+    if os::open(path){Ok(json!({}))}else{Err("没有打开。请自行打开对应的文件夹或网页。".into())}
 }
 fn draft()->Value{
     let n=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos() as u32;
@@ -114,7 +110,7 @@ fn run(op:&str,a:&Value)->Result<Value,String>{
       "link" if matches!(a["target"].as_str(),Some("audienceAdmin"|"audienceAuth"|"appOwner"))=>
           open(&workspace::audience_portal(id,a["target"].as_str().unwrap())?),
       "link"=>open(match a["target"].as_str().unwrap_or(""){
-        "docker"=>"https://docs.docker.com/desktop/setup/install/windows-install/",
+        "docker"=>os::docker::PAGE,
         "feishu"=>"https://open.feishu.cn/app",
         "adminApps"=>"https://www.feishu.cn/admin/appCenter/manage",
         "review"=>"https://open.feishu.cn/document/best-practices/intro-to-custom-app-review",
@@ -172,21 +168,14 @@ fn resource(_:wry::WebViewId, req:Request<Vec<u8>>)->Response<Cow<'static,[u8]>>
       .body(Cow::Borrowed(content.map(|e|e.1).unwrap_or_default())).unwrap()
 }
 enum Signal { Reply(String), Exit(i32), Caption(Value), PageReady, Attention }
-/// A window has no terminal. Handles left by whatever started it, such as the empty ones after an update,
-/// would reach the sign-in consoles opened later and end them at once.
-fn drop_terminal(){
-    use windows_sys::Win32::System::Console::{SetStdHandle,STD_ERROR_HANDLE,STD_INPUT_HANDLE,STD_OUTPUT_HANDLE};
-    // SAFETY: no thread runs yet, and the window neither reads nor writes these handles.
-    for h in [STD_INPUT_HANDLE,STD_OUTPUT_HANDLE,STD_ERROR_HANDLE]{unsafe{SetStdHandle(h,std::ptr::null_mut());}}
-}
 fn boot()->Result<(),String>{
     let smoke=env::args().nth(1).as_deref()==Some("--self-test");
     let updated=env::args().nth(1).as_deref()==Some("--updated");
-    if !smoke{drop_terminal();update::clean(updated);model::restore();conversations::connection::start()}
+    if !smoke{os::leave_terminal();os::install::clean(updated);model::restore();conversations::connection::start()}
     let app_dir=if smoke {
-      let p=env::temp_dir().join(format!("labrelay-smoke-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos()));
+      let p=os::temp().join(format!("labrelay-smoke-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos()));
       fs::create_dir(&p).map_err(|_|"无法创建隔离测试目录。")?;
-      // Set once, before any threads or the Windows event loop start.
+      // Set once, before any threads or the event loop start.
       unsafe{env::set_var("LABRELAY_HOME",p.join("robots"))}
       p
     }else{data()?};
@@ -208,7 +197,8 @@ fn boot()->Result<(),String>{
           break;
         }
         if smoke && !matches!(req["op"].as_str(),Some("manual"|"create"|"list"|"skills"|"publish"|"rollback"|"skill"|"backup"|"restore"|"access")){continue}
-        if matches!(req["op"].as_str(),Some("chatCatalog"|"chatSync"|"refreshBotName"|"status"|"probe"|"start"|"stop"|"setup"|"checkUpdate"|"installUpdate"|"updateRobot"|"permissions"|"models"|"claudeStatus")){
+        if matches!(req["op"].as_str(),Some("chatCatalog"|"chatSync"|"refreshBotName"|"status"|"probe"|"start"|"stop"|"setup"|"checkUpdate"|"installUpdate"|"updateRobot"|"permissions"|"models"|"claudeStatus"
+          |"agentDiscover"|"agentLocate"|"agentVerifyEntry"|"agentTest")){
           // ZIP indexing, Docker, GitHub and the clients can take time. Keep window messages responsive.
           let dest=proxy.clone();
           std::thread::spawn(move||{tell(&dest,Signal::Reply(answer(&req)));});
@@ -234,7 +224,7 @@ fn boot()->Result<(),String>{
         tell(&proxy,Signal::Reply(answer(&req)));
       }
     });
-    let url=if smoke{"http://labrelay.localhost/#self-test"}else if updated{"http://labrelay.localhost/#updated"}else{"http://labrelay.localhost/"};
+    let url=format!("{}{}",os::PAGE,if smoke{"#self-test"}else if updated{"#updated"}else{""});
     let ready_proxy=events.create_proxy();
     let _=WINDOW.set(events.create_proxy());
     let view=WebViewBuilder::new_with_web_context(&mut context)
@@ -242,7 +232,7 @@ fn boot()->Result<(),String>{
       .with_on_page_load_handler(move |phase,_|{
           if matches!(phase,wry::PageLoadEvent::Finished){tell(&ready_proxy,Signal::PageReady);}
       })
-      .with_navigation_handler(|s|matches!(s.as_str(),"http://labrelay.localhost/"|"http://labrelay.localhost/#self-test"|"http://labrelay.localhost/#updated"|"labrelay://localhost/"|"labrelay://localhost/#self-test"|"labrelay://localhost/#updated"))
+      .with_navigation_handler(|s|matches!(s.strip_prefix(os::PAGE),Some(""|"#self-test"|"#updated")))
       .with_download_started_handler(|_,_|false)
       .with_new_window_req_handler(|_,_|wry::NewWindowResponse::Deny)
       .with_ipc_handler(move|msg|{
@@ -251,7 +241,7 @@ fn boot()->Result<(),String>{
           }
       })
       .with_devtools(false).with_url(url).build(&window)
-      .map_err(|_|"无法载入 WebView2。请安装 Microsoft Edge WebView2 运行时后重试。")?;
+      .map_err(|_|os::NO_PAGE)?;
     frame::raise(&window);
     let timeout=Instant::now()+Duration::from_secs(35);
     events.run(move |event,_,flow|{
@@ -354,6 +344,7 @@ fn update_draft(id:&str)->Result<Value,String>{
     Ok(json!({"changed":state["runtimeCurrent"]!=true,"id":id,"image":image::TAG,"version":state["knowledgeVersion"]}))
 }
 fn main(){
+    os::prepare();
     if env::args().nth(1).as_deref()==Some("--receive-selected-chats"){
         match conversations::desktop::resume_selection(){
             Ok(n)=>{println!("已接收 {n} 条已勾选对话");return},
@@ -362,7 +353,7 @@ fn main(){
     }
     if matches!(env::args().nth(1).as_deref(),Some("--update-running"|"--update-draft")){
         let args:Vec<_>=env::args().collect();
-        if args.len()!=4||args[3]!="--confirmed"{eprintln!("LabTwin.exe --update-running <id> --confirmed");std::process::exit(2)}
+        if args.len()!=4||args[3]!="--confirmed"{eprintln!("LabTwin --update-running <id> --confirmed");std::process::exit(2)}
         let updated=if args[1]=="--update-draft"{update_draft(&args[2])}else{update_running_instance(&args[2])};
         match updated{
             Ok(result)=>{println!("{result}");return},
@@ -388,7 +379,7 @@ fn main(){
     if env::args().nth(1).as_deref()==Some("--distill-all"){
         let args=env::args().collect::<Vec<_>>();
         if !matches!(args.len(),5|6)||args[4]!="--draft-only"||!matches!(args[3].as_str(),"codex"|"claude"){
-            eprintln!("LabTwin.exe --distill-all <id> codex|claude --draft-only [focus]");std::process::exit(2)
+            eprintln!("LabTwin --distill-all <id> codex|claude --draft-only [focus]");std::process::exit(2)
         }
         let guide=args.get(5).map(String::as_str).unwrap_or("");
         match jobs::whole_library_draft(&args[2],&args[3],guide){
@@ -447,7 +438,7 @@ fn main(){
         println!("{}",cli::discover());return
     }
     if env::args().nth(1).as_deref()==Some("--check-model"){
-        let result=model::check(&env::args().nth(2).unwrap_or_default(),&env::args().nth(3).unwrap_or_default());
+        let result=model::check(&env::args().nth(2).unwrap_or_default(),&env::args().nth(3).unwrap_or_default(),&Value::Null);
         match result{
             Ok(v)=>{println!("{v}");std::process::exit(0)}
             Err(e)=>{println!("{}",json!({"error":e}));std::process::exit(1)}
@@ -489,10 +480,7 @@ fn main(){
     if env::args().nth(1).as_deref()==Some("--stdio-bridge"){std::process::exit(bridge::stdio())}
     if env::args().nth(1).as_deref()==Some("--check-agent"){std::process::exit(jobs::diagnostic(&env::args().nth(2).unwrap_or_default()))}
     if let Err(e)=boot(){
-        if env::args().nth(1).as_deref()!=Some("--self-test"){
-          let message:Vec<u16>=e.encode_utf16().chain([0]).collect();
-          unsafe {windows_sys::Win32::UI::WindowsAndMessaging::MessageBoxW(std::ptr::null_mut(),message.as_ptr(),windows_sys::core::w!("LabTwin"),16);}
-        }
+        if env::args().nth(1).as_deref()!=Some("--self-test"){os::alert(&e)}
         std::process::exit(1);
     }
 }

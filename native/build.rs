@@ -35,7 +35,18 @@ fn main() {
         println!("cargo:rerun-if-changed={}",file.display());
         println!("cargo:rustc-cfg=labtwin_team");
     }
-    icon::emit(&out.join("icon.res"));
+    // The system that the program is made for, which need not be the one that makes it.
+    let windows=env::var("CARGO_CFG_TARGET_OS").as_deref()==Ok("windows");
+    if windows{icon::emit(&out.join("icon.res"));}else{
+        // The model process of a robot is this program without its app. macOS finds the same words in it.
+        println!("cargo:rerun-if-changed=Info.plist");
+        let info=out.join("Info.plist");
+        fs::write(&info,fs::read_to_string("Info.plist").unwrap().replace("{{VERSION}}",env!("CARGO_PKG_VERSION"))).unwrap();
+        println!("cargo:rustc-link-arg=-Wl,-sectcreate,__TEXT,__info_plist,{}",info.display());
+        // tools/mac.mjs makes the icon of the app from this drawing.
+        println!("cargo:rerun-if-env-changed=LABTWIN_ICON");
+        if let Some(file)=env::var_os("LABTWIN_ICON"){icon::png(Path::new(&file));}
+    }
     println!("cargo:rerun-if-changed=icon.rs");
     println!("cargo:rerun-if-changed=../assets/image");
     let mut src=String::new();
@@ -46,6 +57,8 @@ fn main() {
         src.push_str("];\n");
     }
     fs::write(out.join("assets.rs"),src).unwrap();
-    println!("cargo:rustc-link-arg=/ignore:4099");
-    println!("cargo:rustc-link-arg=/debug:none");
+    if windows{
+        println!("cargo:rustc-link-arg=/ignore:4099");
+        println!("cargo:rustc-link-arg=/debug:none");
+    }
 }

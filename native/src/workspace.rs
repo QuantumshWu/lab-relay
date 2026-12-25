@@ -13,7 +13,7 @@ const SOUL: &str = "published/SOUL.md";
 const SECRET: &str = "state/.env";
 const INITIAL: &str = "FEISHU_ALLOW_ALL_USERS=false\nGATEWAY_ALLOW_ALL_USERS=false\n";
 mod grants;
-pub(crate) use grants::{execution,machine_enabled,Role};
+pub(crate) use grants::{execution,machine_enabled,Reach,Role};
 const MAX_FILE: u64 = 16 * 1024 * 1024;
 
 fn io_error(e: io::Error) -> String {
@@ -45,14 +45,7 @@ fn stamp() -> u64 {
 pub(crate) fn check_link(path: &Path) -> Res<()> {
     match fs::symlink_metadata(path) {
         Ok(meta) => {
-            #[cfg(windows)]
-            {
-                use std::os::windows::fs::MetadataExt;
-                if meta.file_attributes() & 0x400 != 0 {
-                    return Err("请使用本地独立目录，不能使用链接或重解析点。".into());
-                }
-            }
-            if meta.is_symlink() { return Err("请使用本地独立目录，不能使用链接。".into()); }
+            if crate::os::link(&meta) { return Err("请使用本地独立目录，不能使用链接。".into()); }
             Ok(())
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -73,12 +66,10 @@ pub(crate) fn child(dir: &Path, relative: &str) -> Res<PathBuf> {
 pub fn root() -> Res<PathBuf> {
     let dir = match std::env::var_os("LABRELAY_HOME").filter(|v| !v.is_empty()) {
         Some(value) => PathBuf::from(value),
-        None => PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or("找不到本机应用数据目录。")?)
-            .join("LabTwin").join("robots"),
+        None => crate::os::data().ok_or("找不到本机应用数据目录。")?.join("robots"),
     };
-    if !dir.is_absolute() || dir.parent().is_none() ||
-        dir.components().any(|c| c == Component::ParentDir) ||
-        dir.to_string_lossy().starts_with(r"\\") {
+    if !crate::os::plain(&dir) || dir.parent().is_none() ||
+        dir.components().any(|c| c == Component::ParentDir) {
         return Err("实例目录应为本机磁盘上的独立文件夹。".into());
     }
     for ancestor in dir.ancestors() { check_link(ancestor)?; }

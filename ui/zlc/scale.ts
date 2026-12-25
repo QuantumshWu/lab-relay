@@ -57,14 +57,14 @@
       // capitals on the control's middle -- floor(h / 2 + capHeight / 2 -
       // ascent + 0.5) -- and its baseline the engine's whole-px ascent below.
       // The font's outline metrics, read at 16x the size for their fractions:
-      context.font = `${16 * fontQt}px "Segoe UI"`;
+      context.font = `${16 * fontQt}px "Segoe UI", system-ui, sans-serif`;
       const outline = context.measureText("H");
       const ascentQt = outline.fontBoundingBoxAscent / 16, capQt = outline.actualBoundingBoxAscent / 16;
       const lineAt = (height: number): number => (Math.floor(height / 2 + capQt / 2 - ascentQt + 0.5) + Math.round(ascentQt)) * qt;
       // This page's line box is Blink's whole CSS-px ascent + descent, centred
       // in its box less the bottom padding --cap-lift: the padding that puts
       // its baseline where v2's is in a control-high box.
-      context.font = `${fontPx}px "Segoe UI"`;
+      context.font = `${fontPx}px "Segoe UI", system-ui, sans-serif`;
       const capital = context.measureText("H");
       const ascent = capital.fontBoundingBoxAscent, line = ascent + capital.fontBoundingBoxDescent;
       const control = Math.max(22, Math.round(30 * fluent));
@@ -92,7 +92,7 @@
       // _STEP_CHIP_SAMPLE, the chip every number width reserves room for: its
       // ink in the chip's font (0.8 of the field's, in the whole px Qt asks
       // for), up to a whole Qt px (_step_chip_metrics).  fluent/ink.ts draws the chips.
-      context.font = `${Math.round(Math.max(8, Math.round(12 * fluent)) * 0.8 * 4 / 3) * qt}px "Segoe UI"`;
+      context.font = `${Math.round(Math.max(8, Math.round(12 * fluent)) * 0.8 * 4 / 3) * qt}px "Segoe UI", system-ui, sans-serif`;
       const chip = context.measureText("±0.0001");
       root.style.setProperty("--chip-sample-ink", `${Math.ceil((chip.actualBoundingBoxLeft + chip.actualBoundingBoxRight) / qt - 1e-6) * qt}px`);
     }

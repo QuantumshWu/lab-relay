@@ -157,11 +157,11 @@ export class SelectionGrid {
       this.gesture = { anchor: [row, column], base: new Set(this.selected), before, add, sweep: true };
       if (add) this.selected.add(name); else this.selected.delete(name);
     } else if (event.shiftKey && this.gesture === null && this.lastAnchor) {
-      this.gesture = { anchor: this.lastAnchor, base: event.ctrlKey ? new Set(this.selected) : new Set(), before, add: true };
+      this.gesture = { anchor: this.lastAnchor, base: (event.ctrlKey || event.metaKey) ? new Set(this.selected) : new Set(), before, add: true };
       this.extend(row, column);
     } else {
-      const add = !(event.ctrlKey && this.selected.has(name));
-      this.gesture = { anchor: [row, column], base: event.ctrlKey ? new Set(this.selected) : new Set(), before, add };
+      const add = !((event.ctrlKey || event.metaKey) && this.selected.has(name));
+      this.gesture = { anchor: [row, column], base: (event.ctrlKey || event.metaKey) ? new Set(this.selected) : new Set(), before, add };
       this.lastAnchor = [row, column];
       this.extend(row, column);
     }
@@ -196,7 +196,7 @@ export class SelectionGrid {
     if (event.button !== 0 || !this.live()) return;
     event.preventDefault();
     const line = [...this.cells.keys()].filter(name => { const [r, c] = name.split(",").map(Number); return row === null ? c === column : r === row; });
-    const before = new Set(this.selected), base = event.ctrlKey ? new Set(this.selected) : new Set<string>();
+    const before = new Set(this.selected), base = (event.ctrlKey || event.metaKey) ? new Set(this.selected) : new Set<string>();
     for (const name of line) base.add(name);
     this.selected = base;
     this.paint();

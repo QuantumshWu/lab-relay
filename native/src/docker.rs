@@ -3,25 +3,20 @@
 pub(crate) mod image_cleanup;
 use crate::{workspace,image,model::Seen};
 use serde_json::{json, Value};
-use std::env;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
-#[cfg(windows)]
-use std::os::windows::process::CommandExt;
+use crate::os::{self,docker::{program as executable,same_dir,DENIED as PIPE_DENIED,MISSING as NOT_INSTALLED,NO_ENGINE}};
 
 type Res<T> = Result<T, String>;
 #[path="tex.rs"] pub(crate) mod tex;
 #[path="runner.rs"] mod runner;
-#[path="machine.rs"] mod machine;
+#[path="machine.rs"] pub(crate) mod machine;
+#[path="computer.rs"] mod computer;
 pub(crate) use runner::run_job;
-const HOST: &str = "npipe:////./pipe/docker_engine";
 const LIMIT: usize = 512 * 1024;
-const NOT_INSTALLED: &str = "未在默认位置找到 Docker Desktop。请安装或检查 Windows 安装位置。";
-const NO_ENGINE: &str = "本机 Docker Desktop 的 Linux 引擎不可用。请启动 Docker Desktop 并切换到 Linux 容器。";
-pub const PIPE_DENIED:&str="此进程无法访问 Docker 管道。请对照窗口检测结果，按客户端策略授权本次 Docker 命令。无需重装。";
 const FOREIGN: &str = "发现同名 Docker 项目或无法核验容器归属。为保护已有实例，已停止操作。请检查项目名和原目录。";
 const SETUP_FIRST: &str = "无法打开设置向导。请先下载固定版本镜像，并检查本机目录访问权限。";
 const LIST_FORMAT: &str = concat!(
@@ -31,32 +26,11 @@ const LIST_FORMAT: &str = concat!(
     "{{.Label \"com.docker.compose.project.config_files\"}}"
 );
 
-fn executable() -> Option<PathBuf> {
-    // Never resolve an executable from the instance directory or the inherited PATH.
-    ["ProgramFiles", "LOCALAPPDATA"].iter().filter_map(|&key| {
-        let base = PathBuf::from(env::var_os(key)?);
-        if !base.is_absolute() || base.to_string_lossy().starts_with(r"\\") { return None; }
-        let product = if key == "ProgramFiles" { "Docker/Docker" } else { "Programs/DockerDesktop" };
-        Some(base.join(product).join("resources/bin/docker.exe"))
-    }).find(|exe| exe.is_file())
-}
-
 fn cli(exe: &Path) -> Command {
     let mut command = Command::new(exe);
-    command.env_clear();
-    // Keep normal Windows profile and Docker Desktop registry login support. No API
-    // keys, arbitrary PATH entries, DOCKER_HOST/CONTEXT, or COMPOSE_FILE overrides.
-    for name in ["SystemRoot", "SystemDrive", "WINDIR", "ProgramFiles", "ProgramFiles(x86)",
-        "ProgramData", "LOCALAPPDATA", "APPDATA", "USERPROFILE", "HOMEDRIVE", "HOMEPATH",
-        "TEMP", "TMP", "PATHEXT", "OS", "PROCESSOR_ARCHITECTURE"] {
-        if let Some(value) = env::var_os(name) { command.env(name, value); }
-    }
     let bin = exe.parent().expect("Docker executable has a parent");
-    let system = PathBuf::from(env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into()));
-    if let Ok(path) = env::join_paths([bin, &system.join("System32"), &system]) {
-        command.env("PATH", path);
-    }
-    command.current_dir(bin).args(["--host",HOST]);
+    os::docker::environment(&mut command,bin);
+    command.current_dir(bin).args(["--host",&os::docker::host()]);
     command
 }
 
@@ -91,9 +65,7 @@ fn hidden(cmd:&mut Command,seconds:u64)->Res<Capture>{captured(cmd,seconds,Stdio
 fn captured(cmd:&mut Command,seconds:u64,stdin:Stdio,cap:usize)->Res<Capture>{watched(cmd,seconds,stdin,cap,&mut||{})}
 /// `look` is called again and again until the program has ended.
 fn watched(cmd:&mut Command,seconds:u64,stdin:Stdio,cap:usize,look:&mut dyn FnMut())->Res<Capture>{
-    #[cfg(windows)]
-    cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
-    let mut child = cmd.stdin(stdin).stdout(Stdio::piped()).stderr(Stdio::piped())
+    let mut child = os::quiet(cmd).stdin(stdin).stdout(Stdio::piped()).stderr(Stdio::piped())
         .spawn().map_err(|_| "无法启动 Docker Desktop 命令行。")?;
     let stdout = child.stdout.take().ok_or("未能建立 Docker 输出通道。")?;
     let stderr = child.stderr.take().ok_or("未能建立 Docker 诊断通道。")?;
@@ -128,7 +100,7 @@ fn watched(cmd:&mut Command,seconds:u64,stdin:Stdio,cap:usize,look:&mut dyn FnMu
 
 fn permission_denied(output:&Capture)->bool{
     let diagnostic=format!("{}\n{}",output.err,output.out).to_ascii_lowercase();
-    !output.success()&&["permission denied","access is denied","access denied","拒绝访问","权限不足"]
+    !output.success()&&["permission denied","operation not permitted","access is denied","access denied","拒绝访问","权限不足"]
         .iter().any(|word|diagnostic.contains(word))
 }
 fn engine(exe:&Path)->Res<()>{
@@ -153,12 +125,6 @@ fn probe() -> Value {
 
 #[derive(Debug)]
 struct Container { id: String, state: String }
-
-fn same_dir(label: &str, path: &Path) -> bool {
-    // Compose on Windows writes absolute paths, sometimes with slash normalization.
-    !label.is_empty() && label.replace('/', "\\").eq_ignore_ascii_case(
-        &path.to_string_lossy().replace('/', "\\"))
-}
 
 #[derive(Default)]
 struct Project{gateway:Option<Container>,work:Option<Container>,extra:bool}
@@ -253,8 +219,8 @@ fn fetch_public<F:FnMut(&str)->Res<()>>(exe:&Path,reference:&str,mut tick:F)->Re
         let mut layers=Layers::default();
         for attempt in 1..=3{
             tick(&layers.status(start.elapsed().as_secs(),attempt))?;
-            let mut child=cli(exe).env("DOCKER_CONFIG",&dir).args(["pull","--platform","linux/amd64",reference])
-                .creation_flags(0x08000000).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped())
+            let mut child=os::quiet(cli(exe).env("DOCKER_CONFIG",&dir).args(["pull","--platform","linux/amd64",reference]))
+                .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped())
                 .spawn().map_err(|_|"无法启动 Docker 下载。")?;
             let (tx,rx)=std::sync::mpsc::channel::<String>();
             for pipe in [Box::new(child.stdout.take().unwrap()) as Box<dyn Read+Send>,
@@ -282,7 +248,7 @@ fn fetch_public<F:FnMut(&str)->Res<()>>(exe:&Path,reference:&str,mut tick:F)->Re
             if status.success(){return Ok(())}
             if attempt!=3{thread::sleep(Duration::from_millis(800*attempt));}
         }
-        Err("公共镜像下载未完成。请检查 Docker 到 ghcr.io 的连接，点「续办」复用已下载的层，或将同版离线包解压至 EXE 旁。无需登录 GitHub。".into())
+        Err(format!("公共镜像下载未完成。请检查 Docker 到 ghcr.io 的连接，点「续办」复用已下载的层，或把同版离线包放在{}。无需登录 GitHub。",os::BESIDE))
     })();
     let _=std::fs::remove_dir(&dir);
     result
@@ -401,8 +367,8 @@ impl Target {
             gateway.is_none_or(|t|t.join().unwrap_or(false))
         });
         if !down{return Err("停止失败，请刷新实例状态。".into())}
-        // The last job may still be saving. A program on this PC is not ended
-        // from here, an instrument could be left half-way.
+        // The last job may still be saving. What it does on this PC itself is
+        // ended by its own process (machine.rs).
         let start=Instant::now();
         let (left,held)=loop{
             let state=(self.end_jobs(),lease.is_none()&&busy(&self.root));
@@ -410,7 +376,7 @@ impl Target {
             thread::sleep(Duration::from_millis(500));
         };
         if project.work.is_some_and(|c|!self.stop(&[c.id],"60",120))||left{return Err("停止失败，请刷新实例状态。".into())}
-        Ok(if held{"已停止该实例，知识与配置已保留。它在这台电脑上启动的程序仍在运行，没有被中断，最多 3 分钟后结束。请核对实验状态。"}
+        Ok(if held{"已停止该实例，知识与配置已保留。它在这台电脑上的任务仍在运行，还没有停下。请核对实验状态。"}
             else{"已停止该实例，知识与配置已保留。"})
     }
 
@@ -419,9 +385,8 @@ impl Target {
         let mut cmd = self.compose();
         cmd.args(["run","--rm","--no-deps","--pull","never","hermes"]);
         cmd.args(["/opt/hermes/.venv/bin/python","/opt/lab/policy/bind_feishu.py"]);
-        #[cfg(windows)]
-        cmd.creation_flags(0x00000010); // CREATE_NEW_CONSOLE; prompts never enter the webview
-        if !cmd.status().map_err(|_| SETUP_FIRST)?.success() {
+        // Prompts never enter the webview.
+        if !os::Terminal::open(cmd,false).ok_or(SETUP_FIRST)?.succeeded() {
             return Err("设置未完成。请检查是否已下载镜像、终端是否被关闭，再重新打开设置。".into());
         }
         Ok(json!({"detail":"设置向导已退出。请完成其他配置并运行自检，真实收发需在飞书中验证。"}))
@@ -647,9 +612,9 @@ pub fn binding(id:&str)->Res<std::process::Child>{
         return Err("请先停止该实例的服务，再修改飞书应用。".into())
     }
     let marker=format!("io.labrelay.binding={id}-{}",std::process::id());
-    target.compose().args(["run","--rm","--label",&marker,"--no-deps","--pull","never","-T","hermes",
-        "/opt/hermes/.venv/bin/python","-B","-u","/opt/lab/policy/bind_feishu.py","--desktop"])
-        .creation_flags(0x08000000).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())
+    os::quiet(target.compose().args(["run","--rm","--label",&marker,"--no-deps","--pull","never","-T","hermes",
+        "/opt/hermes/.venv/bin/python","-B","-u","/opt/lab/policy/bind_feishu.py","--desktop"]))
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())
         .spawn().map_err(|_|"无法打开本机飞书绑定。".into())
 }
 
@@ -670,9 +635,9 @@ pub fn open_pipe(id:&str)->Result<std::process::Child,Seen>{
     let target=Target{exe,root:workspace::path_for(id).map_err(|_|Seen::Changed)?,project:format!("labrelay-{id}")};
     let container=target.containers().map_err(|_|Seen::NoEngine)?.gateway.ok_or(Seen::Missing)?;
     if !matches!(container.state.as_str(),"running"|"restarting"|"created"){return Err(Seen::Stopped)}
-    cli(&target.exe).args(["exec","-i","--user","hermes",&container.id,
-        "/opt/hermes/.venv/bin/python","-I","-B","-u","/opt/lab/policy/provider.py"])
-        .creation_flags(0x08000000).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())
+    os::quiet(cli(&target.exe).args(["exec","-i","--user","hermes",&container.id,
+        "/opt/hermes/.venv/bin/python","-I","-B","-u","/opt/lab/policy/provider.py"]))
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())
         .spawn().map_err(|_|Seen::Refused)
 }
 /// Both containers run. A single docker call for the periodic check in model.rs.
@@ -962,10 +927,11 @@ mod removal {
             assert!(resource_tag("labrelay-b","volume","labrelay-b_workspace",&labels).is_err());
             assert!(resource_tag("labrelay-a","volume","labrelay-a_unknown",&labels).is_err());
             assert!(resource_tag("labrelay-a","volume","labrelay-a_workspace",&json!({})).is_err());
-            let path=Path::new(r"C:\lab\a");
+            let path=&os::temp();
             assert!(!verified_path(&labels,path).unwrap());
-            assert!(verified_path(&json!({"com.docker.compose.project.working_dir":r"C:\lab\b",
-                "com.docker.compose.project.config_files":r"C:\lab\a\compose.yaml"}),path).is_err())
+            let of=|dir:PathBuf|json!({"com.docker.compose.project.working_dir":dir,"com.docker.compose.project.config_files":path.join("compose.yaml")});
+            assert!(verified_path(&of(path.clone()),path).unwrap());
+            assert!(verified_path(&of(path.join("b")),path).is_err())
         }
         #[test]fn block_shared_volume_or_network_before_any_stop(){
             let own="a".repeat(64);
@@ -1083,7 +1049,7 @@ pub fn handle(op:&str, args:&Value) -> Res<Value> {
 mod tests {
     use super::*;
 
-    const ROOT:&str = r"C:\实验室\工作站 A\lin";
+    const ROOT:&str = if cfg!(windows){r"C:\实验室\工作站 A\lin"}else{"/实验室/工作站 A/lin"};
     #[test]
     fn image_accepts_both_docker_stores_and_rejects_swaps() {
         let c = image::channel().unwrap();
@@ -1111,7 +1077,7 @@ mod tests {
         assert_eq!(layers.finished.len(),2);
     }
     fn listing() -> String {
-        format!("{}|running|hermes|False|{ROOT}|{ROOT}\\compose.yaml\r\n","a".repeat(64))
+        format!("{}|running|hermes|False|{ROOT}|{}\r\n","a".repeat(64),Path::new(ROOT).join("compose.yaml").display())
     }
 
     #[test] fn count_gateway_events_only_once_for_the_current_boot(){
@@ -1184,7 +1150,7 @@ mod tests {
     }
 
     fn scratch()->PathBuf{
-        let dir=env::temp_dir().join(format!("labtwin-docker-test-{}-{}",std::process::id(),
+        let dir=os::temp().join(format!("labtwin-docker-test-{}-{}",std::process::id(),
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         std::fs::create_dir(&dir).unwrap();
         dir
@@ -1257,12 +1223,12 @@ mod tests {
             project:"labrelay-lin".into()};
         let cmd=target.compose();
         let argv:Vec<_>=cmd.get_args().map(|s|s.to_string_lossy()).collect();
-        assert_eq!(argv,["--host",HOST,"compose","--project-name","labrelay-lin",
+        assert_eq!(argv,["--host",&os::docker::host(),"compose","--project-name","labrelay-lin",
             "--env-file",".env","-f","compose.yaml"]);
         assert_eq!(cmd.get_current_dir(), Some(Path::new(ROOT)));
         assert!(!cmd.get_envs().any(|(s,_)| {
             let key=s.to_string_lossy();
-            key.starts_with("DOCKER_") || key.starts_with("COMPOSE_")
+            key.starts_with("DOCKER_")&&key!="DOCKER_DEFAULT_PLATFORM" || key.starts_with("COMPOSE_")
         }));
         assert!(handle("exec",&json!({"id":"lin"})).is_err());
         assert!(handle("status",&json!({"id":"../other"})).is_err());

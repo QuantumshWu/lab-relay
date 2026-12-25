@@ -16,7 +16,7 @@ window.deliver=reply=>{
 }
 export function api<T=Result>(op:string,args:object={}):Promise<T>{
   return new Promise((resolve,reject)=>{
-    if(!window.ipc) return reject(new Error('请从 LabTwin.exe 打开，浏览器预览不连接本机。'))
+    if(!window.ipc) return reject(new Error('请从 LabTwin 打开，浏览器预览不连接本机。'))
     const n=++seq
     const message=JSON.stringify({seq:n,op,args})
     if(new TextEncoder().encode(message).length>16000000)return reject(new Error("文件过大，请分开整理再导入。"))

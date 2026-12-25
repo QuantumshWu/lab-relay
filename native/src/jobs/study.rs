@@ -855,7 +855,7 @@ mod tests{
         assert!(!alone.contains("提问工具")&&alone.contains("不要提问"));
     }
     #[test]fn a_question_waits_for_the_owner_and_the_study_goes_on_without_one(){
-        let dir=std::env::temp_dir().join(format!("twin-ask-{}-{}",std::process::id(),stamp()));
+        let dir=crate::os::temp().join(format!("twin-ask-{}-{}",std::process::id(),stamp()));
         fs::create_dir(&dir).unwrap();
         let job=Job::new(json!({"task":"distill","kind":"claude"}));
         let mut study=Study::open(&dir).unwrap();
@@ -908,7 +908,7 @@ mod tests{
         for text in ["","先读原件，没有收获时会答“本轮无新增研究内容”。","本轮无新增研究内容的专题有三个。"]{assert!(!nothing_new(text),"{text}")}
     }
     #[test]fn owner_text_wins_until_he_accepts_a_later_one(){
-        let dir=std::env::temp_dir().join(format!("twin-edit-{}-{}",std::process::id(),stamp()));
+        let dir=crate::os::temp().join(format!("twin-edit-{}-{}",std::process::id(),stamp()));
         fs::create_dir(&dir).unwrap();
         fs::write(dir.join("Twin.md"),"# 冷原子 | 成像\n依据：s1234567890abcdef\n可问：怎样标定？\n## MEMORY\n李同学测得 384230484.4685 MHz。\n## SKILL\n先测背景。\n# **光路**｜对准\n## 方法\n先粗后细。\n# 研究地图\n方向一").unwrap();
         let mut study=Study::open(&dir).unwrap();

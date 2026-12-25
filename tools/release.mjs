@@ -19,13 +19,17 @@ function channel(repo, key) {
     throw Error("仅支持指数 65537 的 RSA-3072 密钥。");
   return {repo, publicKey:jwk.n, auto:false};
 }
+// The program for Windows, or the zipped app for a Mac, each with a description of its own.
+function packageOf(bytes) {
+  const kind={MZ:{file:"LabTwin.exe",feed:"labrelay.json"},PK:{file:"LabTwin-macos.zip",feed:"labrelay-macos.json"}}[bytes.toString("ascii",0,2)];
+  if (!kind || bytes.length > 128*1024*1024) throw Error("只接受不超过 128 MiB 的 Windows 可执行文件或 macOS 应用压缩包。");
+  return kind;
+}
 function makeManifest(repo, version, bytes, privateKey) {
   if (!/^(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})$/.test(version))
     throw Error("发行版本须为标准三段数字。");
-  if (!bytes.length || bytes.length > 128*1024*1024 || bytes.toString("ascii",0,2)!=="MZ")
-    throw Error("只接受不超过 128 MiB 的 Windows 可执行文件。");
-  const sha256=digest(bytes), size=bytes.length;
-  const payload=Buffer.from(["LabTwin-release-v1", repo, version, "LabTwin.exe", size, sha256, ""].join("\n"));
+  const {file}=packageOf(bytes), sha256=digest(bytes), size=bytes.length;
+  const payload=Buffer.from(["LabTwin-release-v1", repo, version, file, size, sha256, ""].join("\n"));
   const signature=sign("sha256",payload,pss(privateKey));
   if(!verify("sha256",payload,pss(createPublicKey(privateKey)),signature)) throw Error("签名自检失败。");
   return {format:"LabTwin-release-v1", repo, version, size, sha256, signature:signature.toString("base64url")};
@@ -64,7 +68,7 @@ function run([op,first,second,third]) {
   if (op==="test-vector") {
     const {publicKey,privateKey}=gen();
     const source=channel("test-owner/synthetic-bot", publicKey);
-    const bytes=Buffer.from("MZ LabTwin inert cross-platform verifier test");
+    const bytes=Buffer.from((process.platform==="darwin"?"PK":"MZ")+" LabTwin inert cross-platform verifier test");
     // Only public data ever leaves this process. No test key is persisted.
     process.stdout.write(serialize({source, body:bytes.toString("base64url"),
       packs:[1,2].map(n=>makeSkills(source.repo,n,privateKey)),
@@ -107,11 +111,12 @@ function run([op,first,second,third]) {
     mkdirSync(out,{recursive:true});
     if (!outside(realpathSync(dir),realpathSync(out)) || readdirSync(out).length || existsSync(join(out,"private.pem")))
       throw Error("发布输出应为密钥目录之外的空目录。");
-    write(join(out,"LabTwin.exe"),image);
-    write(join(out,"labrelay.json"),serialize(manifest));
-    console.log("离线签名完成。请仅向 "+source.repo+" 的 v"+version+" 发布 LabTwin.exe 和 labrelay.json。");
+    const {file,feed}=packageOf(image);
+    write(join(out,file),image);
+    write(join(out,feed),serialize(manifest));
+    console.log("离线签名完成。请仅向 "+source.repo+" 的 v"+version+" 发布 "+file+" 和 "+feed+"。");
     return;
   }
-  throw Error("用法：node tools/release.mjs init owner/repo <密钥目录> 或 sign <密钥目录> [EXE] [输出目录] 或 skills <密钥目录> <正整数修订号> [输出文件]");
+  throw Error("用法：node tools/release.mjs init owner/repo <密钥目录> 或 sign <密钥目录> [EXE 或 ZIP] [输出目录] 或 skills <密钥目录> <正整数修订号> [输出文件]");
 }
 try { run(process.argv.slice(2)); } catch (e) { console.error(e.code || (e instanceof SyntaxError ? "渠道配置格式异常。" : e.message)); process.exitCode=1; }

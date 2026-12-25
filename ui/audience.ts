@@ -8,7 +8,7 @@ type Role="blocked"|"users"|"operators"|"admins"
 const levels:Record<Role,string>={blocked:"不可用",users:"普通",operators:"实验操作",admins:"与 Owner 相同"}
 const roles=Object.keys(levels) as Role[]
 type Selection=Record<Role|"groups",string[]>&{tenant:string;sandbox:boolean;revision:string;primary?:string}
-export type Access=Selection&{base:string[];owner?:string;suggestAll?:boolean;configured?:boolean}
+export type Access=Selection&{base:string[];owner?:string;suggestAll?:boolean;configured?:boolean;computer?:boolean}
 type Scope={known:boolean;direct:number;departments:number;contactGroups:number;includesRoot:boolean;onlyBound:boolean}
 type Directory={tenant:string;organization:string;partial:boolean;scope?:Scope;issues?:{part:string;reason:string}[]}&Record<Kind,Names[]>
 
@@ -129,7 +129,7 @@ function audienceEditor(initial:Access,id:string,name:string,load:(query?:string
   },"全机构访问")
   all.title="开启后，除初始 Owner 外，机构成员统一恢复为普通。关闭后可逐人选择。"
   const isolation=switchButton(on=>{sandbox=on;sync()},"沙盒隔离")
-  isolation.title="开启时，容器可以联网，不能在宿主机执行。关闭后仍按发言人权限检查。"
+  isolation.title="开启时，机器人只在容器里工作，可以联网。关闭后，实验操作和 Owner 级成员可以让它操作这台电脑。"
   const org=words("","metric")
   const tabs=new Segmented(value=>{
     kind=value==="groups"?"groups":"users";tabs.setCurrent(kind)
@@ -149,7 +149,7 @@ function audienceEditor(initial:Access,id:string,name:string,load:(query?:string
   const primaryHint=note(""),summary=note(""),risk=note("")
   const show=action("调整成员",customize,"quiet")
   const programs=action("实验程序目录",()=>api("instrumentFolder",{id}),"quiet")
-  programs.title="放入已验证的实验程序，实验操作和 Owner 级成员可以调用。"
+  programs.title="可选。放在这里的程序，机器人可以按名称直接调用。不放也能使用这台电脑上的程序。"
   const controls=row(tabs.root,space(),reload)
   const finder=row(search,lookup,add)
   const settings=row(all,org,space(),isolation)
@@ -236,8 +236,10 @@ function audienceEditor(initial:Access,id:string,name:string,load:(query?:string
   search.onkeydown=e=>{
     if(e.key==="Enter"&&!e.isComposing){e.preventDefault();if(manual().length)addIds();else void findPeople()}
   }
+  // Saved before the level meant the whole PC: until it is saved again, it means the prepared programs only.
+  const widened=()=>!sandbox&&initial.configured!==false&&!initial.computer&&[...assignments.values()].includes("operators")
   function changed(){
-    return tenant!==initial.tenant||sandbox!==(initial.sandbox!==false)||groups.size!==initial.groups.length||
+    return widened()||tenant!==initial.tenant||sandbox!==(initial.sandbox!==false)||groups.size!==initial.groups.length||
       initial.groups.some(k=>!groups.has(k))||assignments.size!==original.size||
       [...original].some(([k,v])=>assignments.get(k)!==v)||ownerNeeded&&!!primary
   }
@@ -252,7 +254,7 @@ function audienceEditor(initial:Access,id:string,name:string,load:(query?:string
     for(const node of [controls,finder,list,warning])node.hidden=compact
     compactInfo.hidden=!compact
     summary.textContent=loading?"正在核对飞书机构…":tenant?"机构成员可私聊，也可在机器人所在群里使用。":"只有 Owner 可用。"
-    risk.textContent=sandbox?"":"实验操作可运行接入的程序，Owner 级可执行本机命令。"
+    risk.textContent=sandbox?"":widened()?"实验操作成员目前只能运行实验程序目录里的程序。保存后，也可以让机器人操作这台电脑。":"实验操作和 Owner 级成员可以让机器人操作这台电脑。"
     details.hidden=programs.hidden=sandbox
     primaryHint.textContent=ownerNeeded?(primary?"初始 Owner 为 "+display(primary)+"，保存后固定。":"先指定一位初始 Owner，再设置其他成员的权限。"):""
     const allowed=new Set([...base,...assignments.keys()].filter(k=>roleOf(k)!=="blocked"))
@@ -376,8 +378,8 @@ function audienceEditor(initial:Access,id:string,name:string,load:(query?:string
     const removed=initial.groups.filter(g=>!groups.has(g))
     if(removed.length)changes.push("取消 "+removed.length+" 个群的授权。")
     if(values.admins.length)changes.push("与 Owner 同级的成员可使用容器 root 和维护 Hermes，在群里也一样。")
-    if(!sandbox)changes.push("沙盒关闭。实验操作和 Owner 级成员可运行本机实验程序。Owner 级还可使用当前 Windows 账号读写文件、执行命令。")
-    else if(initial.sandbox===false)changes.push("沙盒开启，所有成员都不能操作本机。")
+    if(!sandbox)changes.push("沙盒关闭。实验操作和 Owner 级成员可以让机器人用当前账户操作这台电脑和接在上面的设备，不再逐次确认。")
+    else if(initial.sandbox===false)changes.push("沙盒开启，所有成员都不能操作这台电脑。")
     if(!tenant&&(initial.tenant||!assignments.size))changes.push("普通及以上成员 "+(new Set([...base,...values.users,...values.operators,...values.admins].filter(k=>!values.blocked.includes(k))).size)+" 人。")
     const needsConfirm=!setup||ownerNeeded||!sandbox||values.groups.length||values.admins.length||values.operators.length
     if(!changes.length)changes.push("按当前名单保存。")

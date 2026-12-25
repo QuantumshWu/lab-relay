@@ -125,9 +125,7 @@ def on_admitted(platform="", text="", source=None, **kwargs):
         return {"action":"handled","reply":msg}
     if re.fullmatch(r"(确认|取消)\s+[a-f0-9]{8}",text.strip()):
         from .feishu_actions import confirm
-        reply=confirm(text,source)
-        # No reply means consent to PowerShell. The model gets the message and calls the tool again.
-        return {"action":"handled","reply":reply} if reply else None
+        return {"action":"handled","reply":confirm(text,source)}
     if re.match(r"^!(?:bg|jobs|job|get|share)(?:\s|$)",text):
         from .feishu_actions import workspace_command
         return {"action":"handled","reply":workspace_command(text,source)}
