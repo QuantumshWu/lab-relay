@@ -54,11 +54,15 @@ async def sample():
     async def enqueue(e):events.append(e)
     adapter.get_chat_info=chat_info
     adapter._resolve_sender_profile=profile
-    adapter._enqueue_text_event=enqueue
+    adapter.set_message_handler(enqueue)
     dm=event('p2p',text=quick)
     # What nobody has said to the robot itself is judged by the model: tests/test_room.py and tests/live_talk.py.
     for e in (dm,dm,event('p2p','ou_denied'),event('group',mention=True,text=question),event('group','ou_denied',True)):
         await adapter._handle_message_event_data(e)
+    for _ in range(300):
+        if len(events)==2:break
+        await asyncio.sleep(.1)
+    await asyncio.sleep(1)
     assert len(events)==2,len(events)
     print("PASS: r13 bot-only CLI and official doc skill")
     assert all(e.source.chat_id.endswith(chat_suffix) and e.source.user_id==ok_id for e in events)
