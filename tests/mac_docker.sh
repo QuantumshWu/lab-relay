@@ -35,9 +35,12 @@ docker info 2>&1 | head -40 | grep -E "Server Version|Operating|Architecture|CPU
 docker info >/dev/null 2>&1 || { echo "no engine here"; exit 3; }
 say "where Docker Desktop has them"
 # LabTwin only takes the engine of Docker Desktop, so the stand-in gives that name. Everything else is the real program.
-sudo mkdir -p /Applications/Docker.app/Contents/Resources/bin
+sudo mkdir -p /Applications/Docker.app/Contents/Resources/bin /Applications/Docker.app/Contents/MacOS
 printf '#!/bin/bash\nif [[ " $* " == *" info --format "* ]]; then "%s" "$@" | sed "s/|.*/|Docker Desktop/"; exit "${PIPESTATUS[0]}"; fi\nexec "%s" "$@"\n' "$(command -v docker)" "$(command -v docker)" | sudo tee /Applications/Docker.app/Contents/Resources/bin/docker >/dev/null
 sudo chmod 755 /Applications/Docker.app/Contents/Resources/bin/docker
+# Docker Desktop is open: LabTwin waits for an open one that takes its time.
+printf '#!/bin/bash\nwhile sleep 60; do :; done\n' | sudo tee /Applications/Docker.app/Contents/MacOS/Docker >/dev/null; sudo chmod 755 /Applications/Docker.app/Contents/MacOS/Docker
+/Applications/Docker.app/Contents/MacOS/Docker >/dev/null 2>&1 &
 mkdir -p "$HOME/.docker/run"
 ln -sf "$(docker context inspect --format '{{.Endpoints.docker.Host}}' | sed 's#^unix://##')" "$HOME/.docker/run/docker.sock"; ls -la "$HOME/.docker/run"
 docker context use default >/dev/null
