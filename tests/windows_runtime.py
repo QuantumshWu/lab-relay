@@ -45,11 +45,12 @@ class Instance:
         self.soul.write_text(body,encoding="utf8")
         state=self.root/"state";state.mkdir()
         for test in ["hermes_live.py","binding.py"]:shutil.copyfile(ROOT/"tests"/test,state/test)
-        # Hermes ends after some minutes without Feishu, and these containers are not started again.
-        (state/"config.yaml").write_text("model: {default: local}\ngateway: {on_all_adapters_down: stay_alive}\n")
+        (state/"config.yaml").write_text("model: {default: local}\n")
         self.identity="cli_fixture_"+self.name[-14:]
         self.secrets=state/".env"
-        self.secrets.write_text(f"FEISHU_APP_ID={self.identity}\nFEISHU_APP_SECRET=synthetic_only\nFEISHU_ALLOWED_USERS=ou_permitted_fixture\n")
+        # Hermes ends after some minutes without Feishu, and these containers are not started again.
+        self.secrets.write_text(f"FEISHU_APP_ID={self.identity}\nFEISHU_APP_SECRET=synthetic_only\nFEISHU_ALLOWED_USERS=ou_permitted_fixture\n"
+            "GATEWAY_ON_ALL_ADAPTERS_DOWN=stay_alive\n")
         (state/"local-marker").write_text(self.name)
         cfg=json.loads(self.compose("config","--format","json"))["services"]["hermes"]
         require(cfg["network_mode"]=="none" and cfg["restart"]=="no" and not cfg.get("ports"),"QA network must stay sealed")

@@ -35,7 +35,13 @@ fn connected()->Option<String>{
 }
 struct Order(PathBuf);
 impl Drop for Order{
-    fn drop(&mut self){let _=fs::remove_file(&self.0);}
+    // The reader may have it open at this very moment.
+    fn drop(&mut self){
+        for _ in 0..20{
+            if fs::remove_file(&self.0).is_ok()||!self.0.exists(){return}
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
 }
 // A submitted selection owns the connection attempt. Only interactive study
 // jobs can open the registered desktop handler. Indexing and CLI jobs cannot.

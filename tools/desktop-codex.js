@@ -23,6 +23,7 @@ async function serveLabTwin(tools,windowPid,mac=false) {
   const ok=x=>typeof x==="string"&&/^[a-zA-Z0-9_-]{1,160}$/.test(x)
   const pause=()=>new Promise(r=>setTimeout(r,850))
   const aliveWindow=async()=>await run(step.open)==="open"
+  // A request that the window has just taken back is none.
   async function nextRequest(first){
     return run(step.next(first))
   }
@@ -185,7 +186,7 @@ function windowsSteps(windowPid){
         next:first=>"$until=[DateTime]::UtcNow.AddSeconds(8);while([DateTime]::UtcNow -lt $until){"+active+pulse+
       "$s=Join-Path $root 'sync-request.json';if((Test-Path -LiteralPath $s) -and (Get-Content $s -Raw|ConvertFrom-Json).reader -eq '"+id+"'){Remove-Item -LiteralPath $s;[Console]::Write('sync');exit 0};"+
       (first?"if(!(Test-Path -LiteralPath (Join-Path $root 'index.json'))){[Console]::Write('sync');exit 0};":"")+
-      "foreach($file in (Get-ChildItem -LiteralPath $root -File -Filter 'request-"+windowPid+"-*.json')){if(!$file.Exists){continue};$s=Get-Content -Raw -Encoding utf8 -LiteralPath $file.FullName;$req=$s|ConvertFrom-Json;if($req.reader -eq '"+id+"' -and $file.Name -ceq ('request-'+$req.key+'.json')){[Console]::Write($s);exit 0}};Start-Sleep -Milliseconds 450};exit 0",
+      "foreach($file in (Get-ChildItem -LiteralPath $root -File -Filter 'request-"+windowPid+"-*.json')){$s=Get-Content -Raw -Encoding utf8 -LiteralPath $file.FullName -ErrorAction SilentlyContinue;if(!$s){continue};$req=$s|ConvertFrom-Json;if($req.reader -eq '"+id+"' -and $file.Name -ceq ('request-'+$req.key+'.json')){[Console]::Write($s);exit 0}};Start-Sleep -Milliseconds 450};exit 0",
         catalog:pulse+"Move-Item -LiteralPath (Join-Path $root 'catalog-"+id+".tmp') -Destination (Join-Path $root 'index.json') -Force",
         read:"[IO.File]::WriteAllText((Join-Path $root 'reader.json'),'{\"id\":\""+id+"\",\"pid\":"+windowPid+"}')",
         wanted:key=>pulse+"if(!(Test-Path -LiteralPath (Join-Path $root 'request-"+key+".json'))){throw 'Cancelled'};",
@@ -216,7 +217,7 @@ function macSteps(windowPid){
         next:first=>"n=0;while [ $n -lt 18 ];do n=$((n+1));"+active+pulse+
           "if grep -qF "+mine(id)+" "+at("sync-request.json")+" 2>/dev/null;then rm "+at("sync-request.json")+";printf sync;exit 0;fi;"+
           (first?"[ -f "+at("index.json")+" ]||{ printf sync;exit 0; };":"")+
-          'f="$(find "$root" -maxdepth 1 -name \'request-'+windowPid+"-*.json' -exec grep -lF "+mine(id)+' {} + 2>/dev/null|head -1)";[ -z "$f" ]||{ cat "$f";exit 0; };sleep 0.45;done;exit 0',
+          'f="$(find "$root" -maxdepth 1 -name \'request-'+windowPid+"-*.json' -exec grep -lF "+mine(id)+' {} + 2>/dev/null|head -1)";if [ -n "$f" ]&&cat "$f" 2>/dev/null;then exit 0;fi;sleep 0.45;done;exit 0',
         catalog:pulse+"mv -f "+at("catalog-"+id+".tmp")+" "+at("index.json"),
         read:"printf '{\"id\":\""+id+"\",\"pid\":"+windowPid+"}' > "+at("reader.json"),
         wanted:key=>pulse+"[ -f "+at("request-"+key+".json")+" ]||exit 1;",
