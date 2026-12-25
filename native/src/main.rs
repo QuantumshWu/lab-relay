@@ -164,7 +164,7 @@ fn resource(_:wry::WebViewId, req:Request<Vec<u8>>)->Response<Cow<'static,[u8]>>
     Response::builder().status(if content.is_some(){200}else{404})
       .header("Content-Type",format!("{mime}; charset=utf-8")).header("Cache-Control","no-store")
       .header("X-Content-Type-Options","nosniff")
-      .header("Content-Security-Policy","default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+      .header("Content-Security-Policy","default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
       .body(Cow::Borrowed(content.map(|e|e.1).unwrap_or_default())).unwrap()
 }
 enum Signal { Reply(String), Exit(i32), Caption(Value), PageReady, Attention }

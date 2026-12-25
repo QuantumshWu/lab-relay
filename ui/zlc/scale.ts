@@ -6,6 +6,7 @@
 // Fluent scale is resolve_fluent_auto_scale() of the Qt-logical available
 // screen.  Everything else in tokens.css derives from the two numbers set here,
 // plus the few lengths that only the font itself can answer.
+declare const __MAC__: boolean;
 (() => {
   const root = document.documentElement;
   const AUTO_SCALE_BASIS = [1280, 790], AUTO_SCALE_MARGIN = [48, 88];  // style.py
@@ -13,6 +14,7 @@
   const NUMBER_SAMPLE = "-1234567890.12345678";                       // qt_form._NUMBER_SAMPLE
   const SPIN_HINT_SAMPLE = "-123.456e-12";                              // FluentDoubleSpinBox.sizeHint
   const COUNT_SAMPLE = "10000";                                       // pulse/_layout.py COUNT_SAMPLE
+  const SEGOE_ASCENT = 2210 / 2048, SEGOE_DESCENT = 514 / 2048;         // Segoe UI's own table, in em
 
   const mask = (svg: string): string => `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
 
@@ -59,14 +61,18 @@
       // The font's outline metrics, read at 16x the size for their fractions:
       context.font = `${16 * fontQt}px "Segoe UI", system-ui, sans-serif`;
       const outline = context.measureText("H");
-      const ascentQt = outline.fontBoundingBoxAscent / 16, capQt = outline.actualBoundingBoxAscent / 16;
+      const ascentQt = __MAC__ ? SEGOE_ASCENT * fontQt : outline.fontBoundingBoxAscent / 16, capQt = outline.actualBoundingBoxAscent / 16;
       const lineAt = (height: number): number => (Math.floor(height / 2 + capQt / 2 - ascentQt + 0.5) + Math.round(ascentQt)) * qt;
       // This page's line box is Blink's whole CSS-px ascent + descent, centred
       // in its box less the bottom padding --cap-lift: the padding that puts
       // its baseline where v2's is in a control-high box.
       context.font = `${fontPx}px "Segoe UI", system-ui, sans-serif`;
       const capital = context.measureText("H");
-      const ascent = capital.fontBoundingBoxAscent, line = ascent + capital.fontBoundingBoxDescent;
+      const own = capital.fontBoundingBoxAscent + capital.fontBoundingBoxDescent;
+      // On a Mac another font stands in for Segoe UI (tools/ui.mjs). Its line box is made as high as this one (ui/mac.css).
+      const line = __MAC__ ? Math.round(SEGOE_ASCENT * fontPx) + Math.round(SEGOE_DESCENT * fontPx) : own;
+      const ascent = capital.fontBoundingBoxAscent + (line - own) / 2;
+      if (__MAC__) root.style.setProperty("--line", String(line / fontPx));
       const control = Math.max(22, Math.round(30 * fluent));
       const capLift = Math.max(0, control * qt - line - 2 * (lineAt(control) - ascent));
       root.style.setProperty("--cap-lift", `${capLift}px`);
@@ -77,9 +83,7 @@
       const baseline = Math.round(((labelH - line) / 2 + ascent) * dpr);
       root.style.setProperty("--tab-close-top", `${Math.floor(baseline - capital.actualBoundingBoxAscent * dpr / 2 - disk / 2 + 0.5) / dpr}px`);
       // A line box, rounded up to a whole Qt px as a QTextDocument line is.
-      // On a Mac it is the one that app.css gives to the font there.
-      const row = CSS.supports("appearance", "base-select") ? line : 1.33 * fontPx;
-      root.style.setProperty("--font-line", `${Math.ceil(row / qt - 1e-6) * qt}px`);
+      root.style.setProperty("--font-line", `${Math.ceil(line / qt - 1e-6) * qt}px`);
       // v2 sizes by QFontMetrics.horizontalAdvance: a whole Qt px.
       const advance = (text: string): string => `${Math.round(context.measureText(text).width / qt) * qt}px`;
       root.style.setProperty("--number-text", advance(NUMBER_SAMPLE));
@@ -134,4 +138,6 @@
   }
   let resolution: MediaQueryList | null = null;
   apply();
+  // The font that the page brings itself is there a little later.
+  if (__MAC__) addEventListener("DOMContentLoaded", () => void document.fonts.load('16px "Segoe UI"').then(apply));
 })();

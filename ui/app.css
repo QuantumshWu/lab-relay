@@ -136,12 +136,8 @@ h1.step-title{margin:0;font-size:inherit}
   width:var(--combo-width);background:var(--graphite);mask:var(--chevron-drop) 0 0 / 100% 100% no-repeat
 }
 .field-control:has(>select:only-child:disabled)::after{background:var(--placeholder)}
-/* On a Mac. Its WebKit cannot draw a select freely and would put the arrow of the system beside this one. */
-@supports not (appearance:base-select){
-  .field-control>select:only-child,input[type=search]{appearance:none}
-  /* Its font has a lower line than Segoe UI, and macOS draws it bolder. */
-  body{line-height:1.33;-webkit-font-smoothing:antialiased}
-}
+/* Where a select cannot be drawn freely, as on a Mac, the system would put its own arrow beside this one. */
+@supports not (appearance:base-select){.field-control>select:only-child,input[type=search]{appearance:none}}
 .health{display:flex;align-items:center}
 
 #surface{min-width:0}

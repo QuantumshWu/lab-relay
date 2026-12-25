@@ -2,7 +2,7 @@
 // There is no Apple developer account behind it. The signature is a local one, so a Mac asks before it opens the app for the first time.
 import {execFileSync} from 'node:child_process'
 import {createHash} from 'node:crypto'
-import {mkdirSync,readFileSync,rmSync,writeFileSync} from 'node:fs'
+import {copyFileSync,mkdirSync,readFileSync,rmSync,writeFileSync} from 'node:fs'
 import {homedir} from 'node:os'
 import {dirname,join,resolve} from 'node:path'
 import {fileURLToPath} from 'node:url'
@@ -26,6 +26,7 @@ writeFileSync(join(app,'Contents/Info.plist'),readFileSync('native/Info.plist','
 for(const size of [16,32,128,256,512])for(const scale of [1,2])
   run('sips',['-z',size*scale,size*scale,icon,'--out',join(work,`LabTwin.iconset/icon_${size}x${size}${scale===2?'@2x':''}.png`)].map(String))
 run('iconutil',['-c','icns',join(work,'LabTwin.iconset'),'-o',join(app,'Contents/Resources/LabTwin.icns')])
+copyFileSync('THIRD-PARTY-NOTICES.txt',join(app,'Contents/Resources/THIRD-PARTY-NOTICES.txt'))
 run('xattr',['-cr',app])
 run('codesign',['--force','--sign','-','--identifier','io.github.quantumshwu.labtwin',app])
 run('codesign',['--verify','--strict','--verbose=2',app])
