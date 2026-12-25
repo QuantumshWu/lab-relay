@@ -143,7 +143,7 @@ export class Review {
     const other=new Review()
     other.countsForStudy=this.countsForStudy
     other.saved=new Map(this.saved);other.chosen=new Map(this.chosen);other.originalFiles=new Set(this.originalFiles);other.sources=new Map(this.sources)
-    other.drafts=new Map(this.drafts);other.rewritten=new Map(this.rewritten);other.all=this.all.slice();other.skipped=this.skipped;other.ready=this.ready;other.id=this.id;other.waiting=this.waiting
+    other.drafts=new Map(this.drafts);other.rewritten=new Map(this.rewritten);other.all=this.all.slice();other.skipped=this.skipped;other.beside=this.beside;other.ready=this.ready;other.id=this.id;other.waiting=this.waiting
     return other
   }
   // Chapters the owner has edited and a later run has written again. The robot may hold an edit that the notebook does not know:

@@ -11,7 +11,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 type Res<T> = Result<T, String>;
 const SOUL: &str = "published/SOUL.md";
 const SECRET: &str = "state/.env";
-const INITIAL: &str = "FEISHU_ALLOW_ALL_USERS=false\nGATEWAY_ALLOW_ALL_USERS=false\n";
+/// What the folder `state` holds before the first start. SOUL.md is mounted there, and Docker Desktop for Mac could not make
+/// a place for it from 4.59 to 4.67.
+pub(crate) const FIRST:[(&str,&str);2]=[(".env","FEISHU_ALLOW_ALL_USERS=false\nGATEWAY_ALLOW_ALL_USERS=false\n"),("SOUL.md","")];
 mod grants;
 pub(crate) use grants::{execution,machine_enabled,Reach,Role};
 const MAX_FILE: u64 = 16 * 1024 * 1024;
@@ -155,15 +157,7 @@ fn verify_files(dir: &Path, id: &str) -> Res<()> {
             return Err("运行模板已变更或与向导版本不符，已阻止启动。".into());
         }
     }
-    // Reject unrelated files in both read-only mounts, including Python modules.
-    for sub in ["policy","published"] {
-        for item in fs::read_dir(child(dir,sub)?).map_err(io_error)? {
-            let key = format!("{sub}/{}",item.map_err(io_error)?.file_name().to_string_lossy());
-            if key != SOUL && !RUNTIME.iter().any(|(name,_)| *name == key) {
-                return Err("挂载目录含额外文件，已阻止启动。".into());
-            }
-        }
-    }
+    // Each of these files is mounted by itself. Whatever else lies in their folders does not reach the robot.
     child(dir,SECRET)?;
     Ok(())
 }
@@ -198,6 +192,12 @@ fn recover(dir:&Path,stage:&Path,backups:&Path) -> Res<()> {
 }
 
 const MARK:&str="runtime.json";
+/// What LabTwin itself keeps in the folder of a robot; everything else is the person's. A name that begins with a dot never
+/// is: LabTwin's own notes have one, and so has what the Finder leaves in a folder that was looked at.
+pub(crate) fn ours(name:&str)->bool{
+    name.starts_with('.')||matches!(name,MARK|"compose.yaml"|"assistant.json"|"model.lock"|"model.ready"|"access"|"resources"|
+        "state"|"history"|"policy"|"published"|"instruments"|"machine-work"|"runtime-backups"|"backups")
+}
 /// `from`: the LabTwin whose files this robot runs on, unknown up to 1.7.7. `start`: an update has stopped the robot and has
 /// not started it again. That stays on disk, so that nothing that comes between leaves a robot off that was in use.
 fn mark(dir:&Path)->Value{
@@ -513,9 +513,7 @@ fn create(base:&Path,id:&str,args:&Value,restore:bool) -> Res<Value> {
         }
         write_new(&child(&stage,".env")?,project(id).as_bytes())?;
         set_mark(&stage,"from",json!(env!("CARGO_PKG_VERSION")))?;
-        write_new(&child(&stage,SECRET)?,INITIAL.as_bytes())?;
-        // SOUL.md is mounted into the state folder. Docker Desktop for Mac could not make a place for it from 4.59 to 4.67.
-        write_new(&child(&stage,"state/SOUL.md")?,b"")?;
+        for (name,text) in FIRST{write_new(&child(&stage,&format!("state/{name}"))?,text.as_bytes())?;}
         for p in &revisions {
             let n = p["version"].as_u64().ok_or("无效版本。")?;
             write_new(&child(&stage,&history(n))?,p.to_string().as_bytes())?;
@@ -702,6 +700,7 @@ fn audience_inner(op:&str,args:&Value,setup:bool)->Res<Value>{
         if primary.is_some(){replace(&dir,&child(&dir,SECRET)?,secret.as_bytes())?;}
         return Err(error)
     }
+    if output["sandbox"]==false{crate::os::ask_early()}
     Ok(json!({"saved":true}))
 }
 fn access(dir:&Path,args:&Value) -> Res<()> {
@@ -736,7 +735,7 @@ fn access(dir:&Path,args:&Value) -> Res<()> {
         }
     }
     if !after.is_empty() && !after.ends_with('\n') { after.push('\n'); }
-    after.push_str(INITIAL);
+    after.push_str(FIRST[0].1);
     after.push_str(&format!("FEISHU_ALLOWED_USERS={}\n",users.join(",")));
     if read(&file)? != before { return Err("飞书配置已被其他程序修改，请刷新后重试。".into()); }
     replace(dir,&file,after.as_bytes())

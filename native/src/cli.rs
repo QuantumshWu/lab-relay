@@ -15,7 +15,6 @@ type Res<T> = Result<T, String>;
 const SESSION: &str = "LABRELAY_SESSION";
 
 const BAD_PATH: &str = "请选择本机对应的 CLI 可执行文件或官方 npm 包中的入口脚本。不能使用命令、参数、网络路径或 .cmd 文件。";
-const NOWHERE: &str = "没有找到。请先安装，或者填写它的完整路径。";
 /// The first start of a large program can take long, a virus scanner reads all of it.
 const PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 20 });
 pub(crate) const OLD_CLAUDE: &str = "Claude Code 版本过旧。请在运行 LabTwin 的电脑上更新到 2.1.248 或更新版本。";
@@ -70,7 +69,7 @@ impl Entry {
         if !clients::local(&path) || !path.is_file() { return Err(BAD_PATH.into()); }
         let script = clients::target(&path);
         let run = if npm_entry(kind, &script) {
-            vec![clients::node().ok_or("找到了 npm 入口，但无法找到本机的 Node.js。请检查 Node.js 安装。")?, script]
+            vec![clients::node(&path).ok_or("找到了 npm 入口，但无法找到本机的 Node.js。请检查 Node.js 安装。")?, script]
         } else if clients::native(kind, &path) { vec![path.clone()] } else { return Err(BAD_PATH.into()); };
         Ok(Entry { path, run })
     }
@@ -178,7 +177,7 @@ fn pick(kind: Kind, mut paths: impl Iterator<Item = PathBuf>) -> Res<(Entry, Str
         }
         group = paths.by_ref().collect();
     }
-    old.ok_or_else(|| if tried.is_empty() { NOWHERE.into() } else { format!("找到了文件，但都用不了。\n{}", tried.join("\n")) })
+    old.ok_or_else(|| if tried.is_empty() { clients::nowhere().into() } else { format!("找到了文件，但都用不了。\n{}", tried.join("\n")) })
 }
 
 /// A path somebody has just typed. Only this file counts.
@@ -475,7 +474,7 @@ mod tests {
         let shown=pick(Kind::Codex,paths.clone().into_iter()).err().unwrap();
         for p in &paths{assert!(shown.contains(&p.display().to_string()),"{shown}")}
         assert!(shown.contains("启动不了")&&shown.contains("启动后报错退出（"),"{shown}");
-        assert_eq!(pick(Kind::Codex,std::iter::empty()).err().unwrap(),NOWHERE);
+        assert_eq!(pick(Kind::Codex,std::iter::empty()).err().unwrap(),clients::nowhere());
         // With one that works at the end nothing of this matters. This one is only there with Codex installed.
         if let Ok((entry,version))=resolve(Kind::Codex,""){
             let found=pick(Kind::Codex,paths.into_iter().chain([entry.path.clone()])).unwrap();

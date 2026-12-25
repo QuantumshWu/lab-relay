@@ -54,7 +54,7 @@ fn files(s:&Saved)->Res<BTreeSet<PathBuf>>{
     let mut paths=s.files.clone();
     let dir=folder()?;
     if dir.exists(){
-        for e in fs::read_dir(&dir).map_err(|_|"无法读取 LabTwin 的 ChatGPT 文件夹。")?{
+        for e in fs::read_dir(&dir).map_err(|_|concat!("无法读取",crate::os::beside!(),"的 ChatGPT 文件夹。"))?{
             let p=e.map_err(|_|BAD)?.path();
             if official(&p)&&p.is_file(){paths.insert(p);}
         }

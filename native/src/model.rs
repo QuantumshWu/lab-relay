@@ -1,7 +1,7 @@
 //! Model transport for the running robot. This is separate from the interactive
 //! deployment session. Only the trusted desktop chooses the local CLI. Feishu
 //! text is data on stdin. Linux commands are executed by the Hermes tool in work.
-use crate::{cli,docker,os,workspace};
+use crate::{cli,docker,jobs::Held,os,workspace};
 use serde_json::{json,Value};
 use std::{collections::BTreeMap,env,fs,io::{BufRead,BufReader,Read,Write},path::{Path,PathBuf},
     process::{Child,Command,Stdio},thread,time::{Duration,Instant}};
@@ -71,25 +71,19 @@ fn stream(mut pipe:impl Read+Send+'static)->thread::JoinHandle<Vec<u8>>{
     })
 }
 fn capture(mut cmd:Command,input:Vec<u8>,seconds:u64)->Res<(bool,Vec<u8>,Vec<u8>)>{
-    let mut child=cmd.current_dir(work()?).stdin(Stdio::piped()).stdout(Stdio::piped())
-        .stderr(Stdio::piped()).spawn().map_err(|_|LAUNCH)?;
-    let _owner=match crate::jobs::contain(&child){
-        Ok(o)=>o,Err(_)=>{let _=child.kill();let _=child.wait();return Err(LAUNCH.into())}
-    };
-    let mut to=child.stdin.take().ok_or(INVALID)?;
-    let out=stream(child.stdout.take().ok_or(INVALID)?);
-    let err=stream(child.stderr.take().ok_or(INVALID)?);
+    let mut held=Held::of(cmd.current_dir(work()?).stdin(Stdio::piped()).stdout(Stdio::piped())
+        .stderr(Stdio::piped()).spawn().map_err(|_|LAUNCH)?).map_err(|_|LAUNCH)?;
+    let mut to=held.child.stdin.take().ok_or(INVALID)?;
+    let out=stream(held.child.stdout.take().ok_or(INVALID)?);
+    let err=stream(held.child.stderr.take().ok_or(INVALID)?);
     thread::spawn(move||{let _=to.write_all(&input);});
     let now=Instant::now();
     let code=loop{
-        if let Some(s)=child.try_wait().map_err(|_|INVALID)?{break s}
-        if now.elapsed()>Duration::from_secs(seconds){
-            let _=child.kill();let _=child.wait();
-            return Err(SLOW.into())
-        }
+        if let Some(s)=held.child.try_wait().map_err(|_|INVALID)?{break s}
+        if now.elapsed()>Duration::from_secs(seconds){return Err(SLOW.into())}
         thread::sleep(Duration::from_millis(30));
     };
-    drop(_owner);
+    drop(held);
     let exit=Instant::now();
     while !out.is_finished()||!err.is_finished(){
         if exit.elapsed()>Duration::from_secs(3){return Err(INVALID.into())}
@@ -578,6 +572,7 @@ pub fn broker(id:&str)->Res<()>{
         if online(id)||start.elapsed()>Duration::from_secs(30){return Ok(())}
         thread::sleep(Duration::from_millis(200));
     }
+    if workspace::path_for(id).is_ok_and(|dir|workspace::machine_enabled(&dir)){os::ask_early()}
     let (mut last,mut same,mut down)=(Seen::Served,0,None::<Instant>);
     loop{
         let _=mark(id,false);

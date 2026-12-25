@@ -1,17 +1,14 @@
 //! Use the public app-server MCP client when this installation exposes the
 //! desktop history tools. No turn/start, model request, or configuration changes.
 use super::*;
-use std::{process::{Child,ChildStdin},sync::{mpsc,atomic::{AtomicBool,Ordering}},time::{Duration,Instant}};
+use std::{process::ChildStdin,sync::{mpsc,atomic::{AtomicBool,Ordering}},time::{Duration,Instant}};
 const UNAVAILABLE:&str="当前 Codex 客户端未提供 ChatGPT 历史接口。";
 static CLIENT:Mutex<Option<Client>>=Mutex::new(None);
 static BUSY:AtomicBool=AtomicBool::new(false);
 static READY:AtomicBool=AtomicBool::new(false);
 struct Client{
-    child:Child, _group:crate::os::Group,
+    held:crate::jobs::Held,
     input:ChildStdin, events:mpsc::Receiver<Value>, thread:String, seq:u64, can_list:bool, can_projects:bool
-}
-impl Drop for Client{
-    fn drop(&mut self){let _=self.child.kill();let _=self.child.wait();}
 }
 impl Client{
     fn send(&mut self,v:Value)->Res<()>{
@@ -40,11 +37,10 @@ impl Client{
     fn open()->Res<Self>{
         let home=crate::data()?;
         let mut cmd=crate::cli::history_client()?;
-        let mut child=cmd.current_dir(&home).args(["app-server","--stdio"])
-            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|_|UNAVAILABLE)?;
-        let group=match crate::jobs::contain(&child){Ok(g)=>g,Err(e)=>{let _=child.kill();let _=child.wait();return Err(e)}};
-        let input=child.stdin.take().ok_or(UNAVAILABLE)?;
-        let output=child.stdout.take().ok_or(UNAVAILABLE)?;
+        let mut held=crate::jobs::Held::of(cmd.current_dir(&home).args(["app-server","--stdio"])
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|_|UNAVAILABLE)?)?;
+        let input=held.child.stdin.take().ok_or(UNAVAILABLE)?;
+        let output=held.child.stdout.take().ok_or(UNAVAILABLE)?;
         let (tx,events)=mpsc::sync_channel(24);
         std::thread::spawn(move||{
             let mut reader=BufReader::new(output);
@@ -55,7 +51,7 @@ impl Client{
                 if let Ok(v)=serde_json::from_slice::<Value>(&line)&&v.get("id").is_some()&&tx.send(v).is_err(){break}
             }
         });
-        let mut client=Self{child,_group:group,input,events,thread:String::new(),seq:0,can_list:false,can_projects:false};
+        let mut client=Self{held,input,events,thread:String::new(),seq:0,can_list:false,can_projects:false};
         client.rpc("initialize",json!({"clientInfo":{"name":"labtwin","title":"LabTwin","version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":true}}),5,&||false)?;
         client.send(json!({"method":"initialized","params":{}}))?;
         let v=client.rpc("thread/start",json!({"cwd":home,"ephemeral":true,"sandbox":"read-only","approvalPolicy":"never","dynamicTools":[]}),8,&||false)?;
@@ -131,7 +127,7 @@ pub(crate) fn start(){
 pub(crate) fn ready()->bool{
     if !READY.load(Ordering::Acquire){return false}
     let Ok(mut g)=CLIENT.try_lock()else{return true};
-    if g.as_mut().is_some_and(|c|matches!(c.child.try_wait(),Ok(None))){return true}
+    if g.as_mut().is_some_and(|c|matches!(c.held.child.try_wait(),Ok(None))){return true}
     READY.store(false,Ordering::Release);*g=None;false
 }
 pub(crate) fn connecting()->bool{BUSY.load(Ordering::Acquire)}

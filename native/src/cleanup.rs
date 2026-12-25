@@ -49,7 +49,7 @@ fn identity(dir:&Path,id:&str)->Res<(Value,String)>{
         "hasBackups":workspace::child(dir,"backups")?.is_dir()}),format!("{:x}",digest.finalize())))
 }
 
-fn safe_tree(dir:&Path)->Res<()>{
+pub(crate) fn safe_tree(dir:&Path)->Res<()>{
     // Only allow deletion of a verified, self-contained LabTwin instance.
     let mut todo=vec![dir.to_owned()];
     while let Some(parent)=todo.pop(){
@@ -63,11 +63,8 @@ fn safe_tree(dir:&Path)->Res<()>{
             }
             if parent==dir{
                 let key=file.file_name().to_string_lossy().into_owned();
-                if !matches!(key.as_str(),".env"|".publish.lock"|"compose.yaml"|"assistant.json"|"model.lock"|
-                    "model.ready"|"resources"|".resources.json"|"state"|"history"|"policy"|"published"|
-                    ".labtwin-owner"|".workers.lock"|"access"|"instruments"|"machine-work"|
-                    "runtime-backups"|"backups"|".upgrade"|".docker-removal.json")&&!key.starts_with(".scope-"){
-                    return Err("实例根目录有额外文件，请先移出自存文件后再删除。".into())
+                if !workspace::ours(&key){
+                    return Err(format!("这台机器人的文件夹里有一个不是 LabTwin 写的文件「{key}」。请先移走它，再删除机器人。"))
                 }
             }
             if file.file_type().map_err(|_|IO)?.is_dir(){todo.push(p)}

@@ -21,8 +21,8 @@ impl Facts{
         if self.denied{return ("manual",super::docker::DENIED)}
         if !self.app{return ("manual",super::docker::MISSING)}
         if self.launched{return ("manual","Docker Desktop 已打开。请本人查看首次使用协议或启动提示，等引擎就绪后点「续办」。")}
+        if self.installed&&!self.engine&&(self.compose||self.late){return ("docker_start","可打开现有 Docker Desktop。首次使用协议需本人阅读决定，启动后点「续办」。")}
         if self.late{return ("manual",crate::docker::SLOW)}
-        if self.installed&&self.compose{return ("docker_start","可打开现有 Docker Desktop。首次使用协议需本人阅读决定，启动后点「续办」。")}
         ("manual","Docker Desktop 的命令行或 Compose 不完整。请从 Docker 官网重新下载安装。")
     }
     fn value(&self)->Value{
@@ -68,6 +68,7 @@ fn every_state_of_docker_has_its_next_step(){
     assert_eq!(next(Facts{engine:true,..there()}),"ready");
     assert_eq!(next(Facts{denied:true,..there()}),"manual");
     assert_eq!(next(Facts{compose:false,..there()}),"manual");
-    assert_eq!(Facts{compose:false,late:true,..there()}.next().1,crate::docker::SLOW);
+    assert_eq!(next(Facts{compose:false,late:true,..there()}),"docker_start");
+    assert_eq!(Facts{compose:false,late:true,engine:true,..there()}.next().1,crate::docker::SLOW);
     assert_eq!(Facts{launched:true,..there()}.value()["starting"],true);
 }

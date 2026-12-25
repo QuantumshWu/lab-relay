@@ -251,6 +251,7 @@ pub fn mount(instance:&Path,id:&str,items:&Value)->Res<()>{
     for entry in fs::read_dir(&root).map_err(|_|"无法核对原件。")?{
         let entry=entry.map_err(|_|"无法核对原件。")?;
         let name=entry.file_name().to_string_lossy().to_string();
+        if name.starts_with('.'){continue}  // From the Finder. An original never has such a name.
         let path=workspace::child(&root,&name)?;
         let actual=digest(&fs::read(&path).map_err(|_|"原件目录含有异常文件。")?);
         if wanted[&name]==actual{continue}

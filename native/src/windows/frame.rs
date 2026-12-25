@@ -18,8 +18,10 @@
 use std::sync::OnceLock;
 
 use serde_json::Value;
-use tao::{platform::windows::WindowExtWindows, window::{Window, WindowBuilder}};
+use tao::{platform::windows::WindowExtWindows, window::{UserAttentionType, Window, WindowBuilder}};
 use crate::caption::{Button, Caption, BAR};
+/// A task needs its owner. The button in the taskbar stays marked until LabTwin is in front.
+pub const CALL: UserAttentionType = UserAttentionType::Informational;
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
     Graphics::{Dwm::{DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND}, Gdi::ScreenToClient},

@@ -234,7 +234,7 @@ function audienceEditor(initial:Access,id:string,name:string,load:(query?:string
   }
   search.oninput=()=>{checkedTerm="";searchProblem="";render()}
   search.onkeydown=e=>{
-    if(e.key==="Enter"&&!e.isComposing){e.preventDefault();if(manual().length)addIds();else void findPeople()}
+    if(e.key==="Enter"){e.preventDefault();if(manual().length)addIds();else void findPeople()}
   }
   // Saved before the level meant the whole PC: until it is saved again, it means the prepared programs only.
   const widened=()=>!sandbox&&initial.configured!==false&&!initial.computer&&[...assignments.values()].includes("operators")
