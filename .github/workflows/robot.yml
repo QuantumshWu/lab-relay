@@ -13,8 +13,6 @@ jobs:
       matrix:
         include:
           - {name: whole, first: Codex, short: ""}
-          - {name: codex, first: Codex, short: "yes"}
-          - {name: claude, first: Claude Code, short: "yes"}
     runs-on: macos-15-intel
     timeout-minutes: 90
     steps:
