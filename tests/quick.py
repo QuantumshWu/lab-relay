@@ -144,7 +144,7 @@ def test(method,review=None):
             output=docker("exec","-u","hermes","-e","LABTWIN_PLOT_QA="+("live" if live else "yes" if visual else "no"),"-e","HOME=/opt/data","-e","HERMES_MANAGED_DIR=/opt/lab/managed",
                 "-e","LABRELAY_TEST_ONLY=sealed-fixture",service,PY,"-B","-u","/opt/data/hermes_live.py",timeout=540)
             print("Inference and execution seconds",round(time.monotonic()-started,2),flush=True)
-            assert "PASS: 2 replies" in output
+            assert "PASS: every message has one answer" in output
             if visual:
                 assert (live or server.visual_ok) and "PASS: Rabi plot" in output
                 shutil.copyfile(root/"state/plot-qa.png",ROOT/("build/rabi-"+method+".png"))

@@ -107,7 +107,7 @@ def ask(server,project,name):
         except subprocess.TimeoutExpired:
             waiting(cid);p.wait(60)
     said=sheet.read_text(errors="replace");counts=(server.office,server.identity,server.references,server.command,server.returned,server.other,server.bad_tools,server.visual_ok)
-    if p.returncode or "PASS: 2 replies" not in said or "PASS: Rabi plot" not in said or counts!=(1,True,2,1,1,0,[],True):
+    if p.returncode or "PASS: every message has one answer" not in said or "PASS: Rabi plot" not in said or counts!=(1,True,2,1,1,0,[],True):
         print("\n".join("  "+x[:260] for x in said.splitlines()[-150:]));raise AssertionError(f"exit {p.returncode}, asked the model {counts}")
     print("\n".join("  "+x for x in said.splitlines() if x.startswith("PASS:")))
     print(f"PASS: {name} answers a question from Feishu with Python, its files and a plot, {time.monotonic()-start:.0f} s",flush=True)

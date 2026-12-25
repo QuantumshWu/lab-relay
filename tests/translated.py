@@ -37,7 +37,7 @@ def question(robot):
     r=subprocess.run([str(w.DOCKER),"exec","-u","hermes","-e","LABTWIN_PLOT_QA=yes","-e","HOME=/opt/data","-e","HERMES_MANAGED_DIR=/opt/lab/managed",
         "-e","LABRELAY_TEST_ONLY=sealed-fixture",robot.cid,w.PY,"-B","-u","/opt/data/hermes_live.py"],capture_output=True,text=True,env=w.ENV,timeout=1200)
     said=r.stdout+r.stderr;print("\n".join("  "+x[:240] for x in said.splitlines() if x.startswith("PASS:") or r.returncode),flush=True)
-    w.require(r.returncode==0 and "PASS: 2 replies" in said and "PASS: Rabi plot" in said and (program.command,program.returned,program.other,program.visual_ok)==(1,1,0,True),
+    w.require(r.returncode==0 and "PASS: every message has one answer" in said and "PASS: Rabi plot" in said and (program.command,program.returned,program.other,program.visual_ok)==(1,1,0,True),
         f"exit {r.returncode}, {vars(program)}"[:900])
 
 def step(name,do):
