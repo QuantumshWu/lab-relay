@@ -36,7 +36,9 @@ class Instance:
         require(not docker("ps","-aq","--filter",f"label=com.docker.compose.project={self.name}").strip(),"Unexpected existing project")
         shutil.copytree(ROOT/"assets/runtime",self.root)
         (self.root/".env").write_text("COMPOSE_PROJECT_NAME="+self.name+"\n")
-        (self.root/"sealed.yaml").write_text("services:\n  hermes:\n    network_mode: none\n    restart: 'no'\n  work:\n    network_mode: none\n    restart: 'no'\n")
+        # Should Python itself crash, it says where.
+        sealed="    network_mode: none\n    restart: 'no'\n    environment: {PYTHONFAULTHANDLER: '1'}\n"
+        (self.root/"sealed.yaml").write_text(f"services:\n  hermes:\n{sealed}  work:\n{sealed}")
         (self.root/"resources").mkdir()
         (self.root/"access").mkdir()
         (self.root/"resources/selected.txt").write_text(self.name)

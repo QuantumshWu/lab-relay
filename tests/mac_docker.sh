@@ -29,8 +29,13 @@ tar -xzf "$HOME/engine/lima.tgz" -C "$HOME/engine"
 install -m 755 "$HOME/engine/colima" "$HOME/engine/docker/docker" "$HOME/engine/bin"; install -m 755 "$HOME/engine/compose" "$HOME/.docker/cli-plugins/docker-compose"
 export PATH="$HOME/engine/bin:$PATH"
 sysctl -n kern.hv_support hw.ncpu hw.memsize
-time colima start --cpu 3 --memory 8 --disk 40 --mount-type sshfs --vm-type vz 2>&1 | tail -20
+time colima start --cpu 3 --memory 8 --disk 40 --mount-type virtiofs --vm-type vz 2>&1 | tail -20
 fi
+say "whose files"
+# With Docker Desktop every program in a container is the owner of the files that this Mac shares, and so it is here.
+colima ssh -- sudo sh -c 'command -v bindfs || { apt-get update && apt-get install -y bindfs; } >/dev/null 2>&1
+systemd-run --quiet --unit=whose bindfs -f --mirror="0:10000:$(seq -s : 20000 20031)" --chown-ignore --chgrp-ignore "$1" "$1"
+for i in $(seq 30); do findmnt -n -o FSTYPE "$1" | grep fuse && break; sleep 1; done; findmnt "$1"' sh "$HOME"
 docker info 2>&1 | head -40 | grep -E "Server Version|Operating|Architecture|CPUs|Total Memory|ERROR|rror"
 docker info >/dev/null 2>&1 || { echo "no engine here"; exit 3; }
 say "where Docker Desktop has them"
@@ -48,4 +53,5 @@ time "$bin" --check-host; uptime
 say "a question on its whole way"; npm install --silent --global --prefix "$HOME/own tools" @openai/codex @anthropic-ai/claude-code 2>&1 | tail -3
 python3 -B tests/mac_robot.py "$app" "$out" "$HOME/own tools/bin"; code=$?
 uptime; say "two robots"; python3 -B tests/windows_runtime.py "$bin" || code=1
+say "programs that crashed"; colima ssh -- sudo dmesg --ctime | grep -iE "segfault|general protection|trap |killed process" | cut -c1-260 | tail -20
 echo "done, $code"; exit $code

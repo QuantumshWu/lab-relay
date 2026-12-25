@@ -4,7 +4,7 @@
 
 **第一次打开**　下载 [LabTwin-macos.zip](https://github.com/QuantumshWu/lab-relay/releases/latest/download/LabTwin-macos.zip)，解压后把 LabTwin 拖进「应用程序」再打开。它没有 Apple 开发者签名，macOS 会先拦下来。打开「系统设置 → 隐私与安全性」，在靠下的位置点「仍要打开」，再确认一次。以后直接打开。
 
-**准备**　从 [Docker 官网](https://docs.docker.com/desktop/setup/install/mac-install/)安装 Docker Desktop，打开一次并等它就绪。Mac 不需要 WSL。Codex 或 Claude Code 装好并登录后，LabTwin 会自己找到，也认得终端里设置的路径和代理。
+**准备**　从 [Docker 官网](https://docs.docker.com/desktop/setup/install/mac-install/)安装最新的 Docker Desktop，打开一次并等它就绪。以前装过的请先更新到 4.100 或以上，更早的版本处理共享文件有错误。Mac 不需要 WSL。Codex 或 Claude Code 装好并登录后，LabTwin 会自己找到，也认得终端里设置的路径和代理。
 
 | | Windows | Mac |
 | --- | --- | --- |
@@ -17,7 +17,7 @@
 
 **速度**　运行镜像是 Intel 版。Apple 芯片的 Mac 由 Docker Desktop 转换后运行，机器人在容器里做大计算会慢一些，直接在电脑上运行的程序不受影响。
 
-**关闭**　关掉窗口或退出 LabTwin 后，机器人继续回答。重启 Mac 后先启动 Docker Desktop，再打开一次 LabTwin。
+**关闭**　关掉窗口或退出 LabTwin 后，机器人继续回答。注销或重启 Mac 后，先启动 Docker Desktop，再打开一次 LabTwin。
 
 ## 自己制作
 

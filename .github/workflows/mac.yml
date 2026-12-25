@@ -39,7 +39,7 @@ jobs:
         run: |
           cargo test --manifest-path native/Cargo.toml --locked -- os:: docker::machine:: docker::computer:: cli::tests model::tests:: update::tests \
             compose_is_bound project_names_are authenticated_short_calls shell_values_are discover_and_review deeply_nested cleanup_snapshot \
-            robots_that_fail invalid_ids_and_credentials committed_batch large_history_exports upgrade_repairs_static
+            robots_that_fail a_robot_consists_of invalid_ids_and_credentials committed_batch large_history_exports upgrade_repairs_static
   use:
     needs: app
     strategy:
@@ -85,11 +85,8 @@ jobs:
     needs: app
     runs-on: macos-15-intel
     timeout-minutes: 150
-    concurrency:
-      group: robots
-      cancel-in-progress: false
     env:
-      KEPT: engine-1.0.4-2.0.1-r13-1
+      KEPT: engine-1.0.4-2.0.1-r13-2
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
