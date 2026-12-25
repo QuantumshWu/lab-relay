@@ -1,11 +1,15 @@
-"""Packaged UI layout tests with an in-memory stand-in for Rust. No user mounts."""
+"""Packaged UI layout tests with an in-memory stand-in for Rust. No user mounts.
+LABRELAY_PAGE_ENGINE=webkit draws the pages with the engine of a Mac."""
+import os
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 root=Path(__file__).resolve().parents[1]
 with sync_playwright() as playwright:
     installed=list((Path.home()/"AppData/Local/ms-playwright").glob("chromium_headless_shell-*/**/*headless*shell.exe"))
+    if os.environ.get("LABRELAY_PAGE_ENGINE")=="webkit":browser=playwright.webkit.launch()
     # The window has scroll bars that take room. Without them the layout is another one.
-    browser=playwright.chromium.launch(headless=True,ignore_default_args=["--hide-scrollbars"],executable_path=str(installed[-1]) if installed else None)
+    else:browser=playwright.chromium.launch(headless=True,ignore_default_args=["--hide-scrollbars"],executable_path=str(installed[-1]) if installed else None)
+    print(browser.browser_type.name,browser.version)
     page=browser.new_page(viewport={"width":750,"height":555},screen={"width":1536,"height":960},device_scale_factor=1)
     errors=[]
     page.on("pageerror",lambda e:errors.append(str(e)))

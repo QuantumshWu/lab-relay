@@ -24,6 +24,30 @@ type Open = { popup: HTMLElement; box: Element | null };
 // showPopover's options (Chromium 133+), which TypeScript's DOM library does not know yet.
 declare global { interface HTMLElement { showPopover(options?: { source?: HTMLElement }): void } }
 
+/** WebKit binds a popup to its box only from macOS 26 on, and not with every rule of fluent.css. On a Mac its place is
+ * therefore set here, by the same rules and again in every frame while it is open. */
+const bound = CSS.supports("appearance", "base-select");
+function place({ popup, box }: Open): void {
+  if (!box) return;
+  const at = box.getBoundingClientRect(), css = getComputedStyle(popup), drop = popup.classList.contains("drop");
+  if (drop) popup.style.minWidth = `${at.width}px`;
+  const { width, height } = popup.getBoundingClientRect(), gaps = parseFloat(css.marginTop) + parseFloat(css.marginBottom);
+  const above = at.top - height - gaps, below = at.bottom;
+  const up = drop ? popup.classList.contains("up") : below + height + gaps > innerHeight && above >= 0;
+  // Its left edge on the box's, or both right edges, whichever keeps it in the window.
+  const sides = [at.left, at.right - width];
+  if (popup.classList.contains("tree-combo-list")) sides.reverse();
+  const left = sides.find(x => x >= 0 && x + width <= innerWidth) ?? sides[0]!;
+  popup.style.setProperty("position-area", "none");
+  popup.style.left = `${left}px`;
+  popup.style.top = `${up ? above : below}px`;
+}
+function follow(): void {
+  const open = opened();
+  open.forEach(place);
+  if (open.length) requestAnimationFrame(follow);
+}
+
 const shown: Open[] = [];
 /** A press while a popup is open, until its release: where, the popups it was in (or on whose
  * box), and how far it has gone since. */
@@ -33,7 +57,7 @@ let watching = false;
 const boxes = new ResizeObserver(entries => {
   for (const entry of entries) {
     const box = entry.target;
-    if (box.isConnected && box.checkVisibility()) continue;
+    if (box.isConnected && (box.checkVisibility?.() ?? true)) continue;
     for (const open of opened()) if (open.box === box) hidePopup(open.popup);
   }
 });
@@ -66,6 +90,7 @@ export function showPopup(popup: HTMLElement, box: Element | null): void {
   shown.push({ popup, box });
   if (box) boxes.observe(box);
   if (box instanceof HTMLElement) popup.showPopover({ source: box }); else popup.showPopover();
+  if (!bound && shown.length === 1) follow();
 }
 
 /** Close `popup`, and first the popups that stand in it. */

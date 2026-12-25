@@ -1,0 +1,36 @@
+name: Pages as a Mac draws them
+on:
+  push:
+    branches: [macos]
+permissions:
+  contents: read
+concurrency:
+  group: page
+  cancel-in-progress: true
+jobs:
+  webkit:
+    runs-on: macos-15
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        # The WebKit of macOS 14, of macOS 15, and a new one.
+        playwright: ["1.45.1", "1.50.0", "1.66.1"]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: npm ci && node tools/ui.mjs
+      - name: The layout test in WebKit
+        env:
+          LABRELAY_PAGE_ENGINE: webkit
+          PLAYWRIGHT_HOST_PLATFORM_OVERRIDE: ${{ matrix.playwright == '1.45.1' && 'mac14-arm64' || 'mac15-arm64' }}
+        run: |
+          python3 -m venv "$RUNNER_TEMP/tools" && . "$RUNNER_TEMP/tools/bin/activate"
+          pip install --quiet playwright==${{ matrix.playwright }} && playwright install webkit 2>&1 | tail -2
+          python3 -B tests/render.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: pages-${{ matrix.playwright }}
+          path: build/*.png

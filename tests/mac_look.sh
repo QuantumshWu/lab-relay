@@ -42,6 +42,7 @@ say "menu"; osascript -e 'tell application "System Events" to tell process "LabT
 for page in 配置助手 机器人模型 管理 选择记忆与技能; do
   say "$page"; look click "$page"; shot "03-$page" 4; look tree | head -70; look close; sleep 1
 done
+say "a list"; look click 机器人模型; sleep 3; look click 模型; shot 03-list 1; look tree | sed -n "/PopUpButton  模型/,\$p" | head -24; look click 模型; look close; sleep 1
 say "检查更新"; look click 管理; look click 检查更新; shot 03-update 8; look tree | grep -E "GitHub|版本|更新"; look close; sleep 1
 say "部署"; look click 部署; shot 04-deploy 6; look tree | head -80; look close; sleep 1
 
@@ -51,7 +52,8 @@ look click 对话; printf 'pasted 温度 12 uK' | pbcopy; look key v command; lo
 say "ends: Command+M, the Dock, Command+Q"
 look key m command; sleep 2; echo "minimized: $(osascript -e 'tell application "System Events" to get value of attribute "AXMinimized" of window 1 of process "LabTwin"')"
 start open "$app"; sleep 2; echo "minimized after opening again: $(osascript -e 'tell application "System Events" to get value of attribute "AXMinimized" of window 1 of process "LabTwin"')"
-shot 06-again 1; look key q command; sleep 3; echo "after Command+Q: $(alive)"
+shot 06-again 1; look key q command; sleep 3; echo "after Command+Q, with words not sent: $(alive)"
+shot 07-question 1; look click 关闭; sleep 3; echo "after the answer: $(alive)"
 pkill -f 'LabTwin.app/Contents/MacOS/LabTwin'; sleep 1
 
 say "first opening of a downloaded copy"

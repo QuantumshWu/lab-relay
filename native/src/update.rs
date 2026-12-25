@@ -129,11 +129,11 @@ pub(crate) fn proxy_url(server:&str)->Option<String>{
 // publish personal data. A hard read cap applies even if Content-Length is absent.
 fn fetch(url:&str,limit:u64)->Res<Vec<u8>>{
     let mut command=os::curl().ok_or(NETWORK)?;
-    command.args(["-q","--silent","--fail","--location","--max-redirs","4","--proto","=https",
+    command.args(["-q","--silent","--show-error","--fail","--location","--max-redirs","4","--proto","=https",
             "--proto-redir","=https","--connect-timeout","10","--speed-limit","1000","--speed-time","30","--max-time",
             if limit<=MAX_SKILLS {"25"} else {"600"},"--max-filesize"])
         .arg(limit.to_string()).arg("--url").arg(url)
-        .stdin(Stdio::null()).stderr(Stdio::null()).stdout(Stdio::piped());
+        .stdin(Stdio::null()).stderr(Stdio::piped()).stdout(Stdio::piped());
     let proxies:Vec<_>=["HTTPS_PROXY","ALL_PROXY"].into_iter()
         .filter_map(|key|Some((key,std::env::var(key).ok().filter(|v|!v.is_empty())?))).collect();
     if proxies.is_empty(){command.envs(os::proxy().map(|p|("HTTPS_PROXY",p)));}else{command.envs(proxies);}
@@ -144,9 +144,10 @@ fn fetch(url:&str,limit:u64)->Res<Vec<u8>>{
         let _=process.kill(); let _=process.wait();
         return Err(NETWORK.into());
     }
-    let end=process.wait().map_err(|_|NETWORK)?;
-    // 22: GitHub has answered, and the file is not there.
-    if !end.success(){return Err(if end.code()==Some(22){ABSENT}else{NETWORK}.into())}
+    let mut said=String::new();
+    if let Some(text)=process.stderr.take(){let _=text.take(4096).read_to_string(&mut said);}
+    // The exit code of a missing file is another one with HTTP/2, the words are the same everywhere.
+    if !process.wait().map_err(|_|NETWORK)?.success(){return Err(if said.contains("returned error: 404"){ABSENT}else{NETWORK}.into())}
     Ok(data)
 }
 
