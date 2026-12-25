@@ -1,4 +1,4 @@
-name: Robots on an ARM chip
+name: Robots on both chips
 on:
   push:
     branches: [macos]
@@ -7,12 +7,17 @@ permissions:
   contents: read
 jobs:
   translated:
-    # Robots on a Mac with an Apple chip, as near as GitHub comes to it: the image is made for Intel, this computer translates it.
-    runs-on: ubuntu-24.04-arm
+    strategy:
+      fail-fast: false
+      matrix:
+        # The image is made for Intel, as in a PC. A Mac with an Apple chip translates it, and so does the ARM computer.
+        computer: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.computer }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - run: docker run --privileged --rm tonistiigi/binfmt --install amd64
+      - if: endsWith(matrix.computer, 'arm')
+        run: docker run --privileged --rm tonistiigi/binfmt --install amd64
       - run: python3 -B tests/translated.py
