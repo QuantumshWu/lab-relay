@@ -3,7 +3,7 @@ on:
   push:
     branches: [macos]
     # None of these is part of the program.
-    paths-ignore: [README.md, VERIFICATION.md, tests/translated.py, .github/workflows/translated.yml, .github/workflows/robot.yml]
+    paths-ignore: [README.md, VERIFICATION.md, tests/translated.py, .github/workflows/translated.yml, .github/workflows/robot.yml, .github/workflows/machine.yml]
 permissions:
   contents: read
 jobs:
