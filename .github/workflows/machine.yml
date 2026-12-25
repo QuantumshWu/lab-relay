@@ -25,7 +25,7 @@ jobs:
           real=$(docker run --rm --entrypoint readlink "$image" -f $py); echo "$real"
           # Every switch between two programs empties the cache of addresses then.
           colima ssh -- sudo sh -c 'cat /proc/cmdline; ls /etc/default/grub.d; echo "GRUB_CMDLINE_LINUX_DEFAULT=\"\$GRUB_CMDLINE_LINUX_DEFAULT nopcid\"" > /etc/default/grub.d/99-nopcid.cfg; cat /etc/default/grub.d/99-nopcid.cfg; update-grub 2>&1 | tail -2'
-          colima stop 2>&1 | tail -1; colima start 2>&1 | tail -2; colima ssh -- sh -c 'cat /proc/cmdline; grep -c -w pcid /proc/cpuinfo'
+          colima stop 2>&1 | tail -1; colima start 2>&1 | tail -2; colima ssh -- sh -c 'cat /proc/cmdline; grep -c -w pcid /proc/cpuinfo || true'
           sysctl -n machdep.cpu.brand_string kern.hv_support hw.ncpu; colima ssh -- sh -c 'uname -r; nproc; grep -m1 "model name" /proc/cpuinfo; grep -m1 flags /proc/cpuinfo'
           cat > work.py <<'PY'
           import glob,os,random,subprocess,sys,sysconfig,time
