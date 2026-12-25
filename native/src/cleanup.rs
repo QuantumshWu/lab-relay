@@ -49,25 +49,14 @@ fn identity(dir:&Path,id:&str)->Res<(Value,String)>{
         "hasBackups":workspace::child(dir,"backups")?.is_dir()}),format!("{:x}",digest.finalize())))
 }
 
-pub(crate) fn safe_tree(dir:&Path)->Res<()>{
-    // Only allow deletion of a verified, self-contained LabTwin instance.
-    let mut todo=vec![dir.to_owned()];
-    while let Some(parent)=todo.pop(){
-        workspace::check_link(&parent)?;
-        for file in fs::read_dir(&parent).map_err(|_|IO)?{
-            let file=file.map_err(|_|IO)?;
-            let p=file.path();
-            if let Err(e)=workspace::check_link(&p){
-                if p.starts_with(dir.join("state"))&&p.extension().is_some_and(|ext|ext=="sock")&&crate::os::socket(&p){continue}
-                return Err(e)
-            }
-            if parent==dir{
-                let key=file.file_name().to_string_lossy().into_owned();
-                if !workspace::ours(&key){
-                    return Err(format!("这台机器人的文件夹里有一个不是 LabTwin 写的文件「{key}」。请先移走它，再删除机器人。"))
-                }
-            }
-            if file.file_type().map_err(|_|IO)?.is_dir(){todo.push(p)}
+/// Nothing in the folder of a robot may be a person's own. What the robot has made there goes with it. A link goes as a link,
+/// and what it leads to stays.
+pub(crate) fn only_ours(dir:&Path)->Res<()>{
+    workspace::check_link(dir)?;
+    for file in fs::read_dir(dir).map_err(|_|IO)?{
+        let key=file.map_err(|_|IO)?.file_name().to_string_lossy().into_owned();
+        if !workspace::ours(&key){
+            return Err(format!("这台机器人的文件夹里有一个不是 LabTwin 写的文件「{key}」。请先移走它，再删除机器人。"))
         }
     }
     Ok(())
@@ -107,7 +96,7 @@ fn local_robots()->Res<Value>{
 fn preview(id:&str)->Res<Value>{
     let path=workspace::path_for(id)?;
     let (mut item,signature)=identity(&path,id)?;
-    safe_tree(&path)?;
+    only_ours(&path)?;
     let expected=docker::removal_info(id)?;
     let ticket=format!("{}-{}",std::process::id(),SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos());
     item["ticket"]=json!(ticket);
@@ -136,7 +125,7 @@ fn remove_local(a:&Value)->Res<Value>{
     if dir.parent()!=Some(root.as_path())||dir.file_name()!=Some(std::ffi::OsStr::new(id)){return Err(FOREIGN.into())}
     let publish=exclusive_file(&dir,".publish.lock",Duration::ZERO)?;
     if identity(&dir,id)?.1!=plan.identity{return Err(CHANGED.into())}
-    safe_tree(&dir)?;
+    only_ours(&dir)?;
     docker::remove_instance(id,&plan.docker)?;
     // Let the broker observe the closed Docker pipe. Never kill a system-wide CLI.
     let model=exclusive_file(&dir,"model.lock",Duration::from_secs(12))?;
@@ -147,7 +136,7 @@ fn remove_local(a:&Value)->Res<Value>{
     fs::rename(&dir,&stage).map_err(|_|"Docker 资源已处理，本机目录仍被占用。请关闭占用文件的程序后重试。")?;
     let outcome=(||->Res<()>{
         if identity(&stage,id)?.1!=plan.identity{return Err(CHANGED.into())}
-        safe_tree(&stage)?;
+        only_ours(&stage)?;
         fs::remove_dir_all(&stage).map_err(|_|"部分本机文件仍被占用。请检查实例目录后再试。".to_owned())
     })();
     if let Err(error)=outcome{
@@ -231,13 +220,13 @@ mod tests{
         fs::write(dir.join(".env"),format!("COMPOSE_PROJECT_NAME=labrelay-{id}\n")).unwrap();
         fs::write(dir.join("published/SOUL.md"),"<!-- LabTwin v1 -->\n").unwrap();
         fs::write(dir.join("history/v00000001.json"),json!({"id":id,"name":"测试","version":1}).to_string()).unwrap();
-        assert!(safe_tree(&dir).is_ok());
+        assert!(only_ours(&dir).is_ok());
         let (_,first)=identity(&dir,id).unwrap();
         assert!(identity(&dir,"bot-22222222").is_err());
         fs::write(dir.join("compose.yaml"),"services: {}").unwrap();
         assert_ne!(identity(&dir,id).unwrap().1,first);
         fs::write(dir.join("notes.txt"),"unmanaged").unwrap();
-        assert!(safe_tree(&dir).is_err());
+        assert!(only_ours(&dir).is_err());
         assert!(dir.join("notes.txt").exists());
         fs::remove_dir_all(dir).unwrap();
     }

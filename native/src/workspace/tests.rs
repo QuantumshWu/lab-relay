@@ -234,7 +234,7 @@ fn a_robot_consists_of_what_labtwin_has_written() {
     let t = TestHome::new();
     t.create("a");
     let p = t.0.join("a");
-    let own = |ok:bool| assert_eq!(crate::cleanup::safe_tree(&p).is_ok(),ok);
+    let own = |ok:bool| assert_eq!(crate::cleanup::only_ours(&p).is_ok(),ok);
     own(true);
     assert!(crate::docker::never_started(&p));
     fs::write(p.join("compose.yaml"),"previous").unwrap();
@@ -245,8 +245,18 @@ fn a_robot_consists_of_what_labtwin_has_written() {
     assert!(crate::docker::never_started(&p));
     fs::write(p.join("state/SOUL.md"),"mounted").unwrap();
     assert!(!crate::docker::never_started(&p));
+    // The robot's own work may leave links. They go with the robot, and what they lead to stays.
+    let far = t.0.join("far");
+    let task = p.join("machine-work").join("task");
+    fs::create_dir_all(&task).unwrap();
+    fs::create_dir(&far).unwrap();
+    fs::write(far.join("data.txt"),"mine").unwrap();
+    for link in [p.join("instruments"),task.join("lib")] { crate::os::linked(&link,&far); }
+    own(true);
     fs::write(p.join("notes.txt"),"mine").unwrap();
     own(false);
+    fs::remove_dir_all(&p).unwrap();
+    assert!(!p.exists() && far.join("data.txt").exists());
 }
 
 #[test]
