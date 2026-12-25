@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        what: [python, image]
+        what: [official, copied, noavx, qemu]
     runs-on: macos-15-intel
     timeout-minutes: 45
     steps:
@@ -20,9 +20,18 @@ jobs:
           path: kept
           key: engine-1.0.4-2.0.1-r13-2
       - run: |
-          zstd -dc kept/engine.tar.zst | tar -C "$HOME" -xSf -; export PATH="$HOME/engine/bin:$PATH" DOCKER_HOST="unix://$HOME/.colima/default/docker.sock"; colima start 2>&1 | tail -2
-          sysctl -n machdep.cpu.brand_string kern.hv_support hw.ncpu; colima ssh -- sh -c 'uname -r; nproc; grep -m1 "model name" /proc/cpuinfo'
-          if [ "$WHAT" = python ]; then image=python:3.14-slim; py=python; docker pull -q $image; else image=$(docker images --format '{{.Repository}}:{{.Tag}}' | head -1); py=/opt/hermes/.venv/bin/python; fi
+          zstd -dc kept/engine.tar.zst | tar -C "$HOME" -xSf -; export PATH="$HOME/engine/bin:$PATH" DOCKER_HOST="unix://$HOME/.colima/default/docker.sock"; set -x
+          colima start 2>&1 | tail -2; image=$(docker images --format '{{.Repository}}:{{.Tag}}' | head -1); py=/opt/hermes/.venv/bin/python; more=""
+          real=$(docker run --rm --entrypoint readlink "$image" -f $py); echo "$real"
+          case $WHAT in
+            official) image=python:3.14.9-slim; py=python; docker pull -q $image;;
+            copied) docker create --name from "$image" >/dev/null; mkdir out; docker cp "from:$(dirname "$(dirname "$real")")" out/py; docker pull -q debian:trixie-slim
+              printf 'FROM debian:trixie-slim\nCOPY py /py\n' > out/Dockerfile; docker build -q -t alone out; image=alone; py=/py/bin/python3.14;;
+            noavx) more="-e GLIBC_TUNABLES=glibc.cpu.hwcaps=-AVX2,-AVX,-AVX_Fast_Unaligned_Load,-ERMS,-FSRM";;
+            qemu) docker save "$image" | zstd -T0 -1 -q > image.zst; colima stop; colima delete -f; brew install -q qemu 2>&1 | tail -1
+              colima start --cpu 3 --memory 8 --disk 40 --vm-type qemu 2>&1 | tail -3; zstd -dc image.zst | docker load | tail -1;;
+          esac
+          sysctl -n machdep.cpu.brand_string kern.hv_support hw.ncpu; colima ssh -- sh -c 'uname -r; nproc; grep -m1 "model name" /proc/cpuinfo; grep -m1 flags /proc/cpuinfo'
           cat > work.py <<'PY'
           import glob,os,random,subprocess,sys,sysconfig,time
           if len(sys.argv)>1:
@@ -44,7 +53,7 @@ jobs:
                   if p.returncode:bad.append(p.returncode);print(n,"exit",p.returncode,said[-1500:],flush=True)
           print(f"{n} programs, {len(bad)} crashed {bad}",flush=True)
           PY
-          docker run --rm -i --user 65534 --entrypoint "$py" -e HOME=/tmp -v "$PWD/work.py:/work.py:ro" "$image" --version; docker create --name one --entrypoint "$py" -e HOME=/tmp "$image" /tmp/work.py >/dev/null; docker cp work.py one:/tmp/work.py; docker start -a one
+          docker run --rm --entrypoint "$py" -e HOME=/tmp $more "$image" -c "import sys,sysconfig;print(sys.version,sysconfig.get_config_var('CONFIG_ARGS'))"; docker create --name one --entrypoint "$py" -e HOME=/tmp $more "$image" /tmp/work.py >/dev/null; docker cp work.py one:/tmp/work.py; docker start -a one
           echo "what the Linux says"; colima ssh -- sudo dmesg --ctime | grep -iE "segfault|general protection|trap |mce|rcu|bug" | cut -c1-260 | tail -40
         env:
           WHAT: ${{ matrix.what }}
