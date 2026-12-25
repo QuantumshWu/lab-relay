@@ -38,7 +38,10 @@ def click(text):
 def opened(*args):
     # As the Finder does it: next to nothing in the environment.
     subprocess.run(["open",*(["-n"] if args else []),str(APP),*(["--args",*args] if args else [])],check=True,env=dict({k:os.environ[k] for k in ("HOME","USER","LOGNAME","TMPDIR")},SHELL="/bin/zsh",PATH="/usr/bin:/bin:/usr/sbin:/sbin"))
-    until("The page",lambda:seen("管理"),90)
+    until("The page",lambda:any(map(seen,("管理","正在更新机器人"))),90)
+def quit():
+    look("key","q","command")
+    until("The closed window",lambda:not subprocess.run(["pgrep","-x","LabTwin"],capture_output=True).stdout,60)
 def speed():
     print("  "+subprocess.run(["uptime"],capture_output=True,text=True).stdout.strip())
     for words in (["info","--format","{{.OSType}}"],["compose","version","--short"],["ps","-q"]):
@@ -57,7 +60,7 @@ def material(server,tools):
     with (HOME/".zshrc").open("a") as rc:rc.write("\n"+"".join(f'export {k}="{v}"\n' for k,v in lines.items()))
 
 def deploy():
-    click("机器人模型");click(os.environ.get("FIRST","Codex"));click("保存")
+    click("机器人模型");click("Codex");click("保存")
     click("选择记忆与技能");click("原始资料");click("R81 reference");click("R81 procedure");shot("10-choice");click("确认选择 · 2")
     until("The choice",lambda:seen("已选 2 项"),30)
     subprocess.run(["pbcopy"],input="机器人名称：R81 助手\nSample R81 measured 37 ohm.",text=True,check=True,env=dict(os.environ,LANG="en_US.UTF-8"))
@@ -109,7 +112,8 @@ def ask(server,root,project,name):
             try:p.wait(1200)
             except subprocess.TimeoutExpired:
                 waiting(cid);p.wait(60);break
-        # In the Linux of GitHub's Mac this Python also crashes with nothing of LabTwin in it. The robot has to come back by itself then.
+        # The Linux of GitHub's Mac is a virtual machine in another one. Now and then two programs there get each other's registers,
+        # also with nothing of LabTwin in it, and one crashes. The robot has to come back by itself then.
         if p.returncode not in (137,139):break
         print(f"  a program crashed (exit {p.returncode}: {'this question' if p.returncode==139 else 'the robot'}). Once more.",flush=True);time.sleep(5)
     said=sheet.read_text(errors="replace");counts=(server.office,server.identity,server.references,server.command,server.returned,server.other,server.bad_tools,server.visual_ok)
@@ -153,10 +157,8 @@ if __name__=="__main__":
         start=time.monotonic();click("启动");until("The channel to the model",lambda:(root/"model.ready").is_file(),900)
         print(f"PASS: 启动 in the window, robot ready in {time.monotonic()-start:.0f} s",flush=True)
         time.sleep(8);shot("14-running");print(look("tree")[:2500])
-        if os.environ.get("WINDOW")!="open":look("key","q","command");time.sleep(4)
-        print(len(hosts()),"process for the model")
-        ask(server,root,project,"The first question")
-        if os.environ.get("SHORT"):sys.exit()
+        quit();assert len(hosts())==1,hosts()
+        ask(server,root,project,"Codex, with the window closed,")
         assert (root/"state/state.db").read_bytes()[18:20]==b"\x01\x01" and not (root/"state/state.db-wal").exists(),"write-ahead log"
         print("PASS: the database of Hermes is written without a write-ahead log")
         # The second half of an update. The robot has the files of an earlier version and runs, and nobody clicks anything.
@@ -165,27 +167,28 @@ if __name__=="__main__":
         note=lambda:json.loads((root/"runtime.json").read_text())
         start=time.monotonic();opened("--updated-all")
         until("The renewed robot",lambda:mark not in compose.read_text() and note().get("start") is False and (root/"model.ready").is_file(),1200)
-        time.sleep(3);shot("14-updated");print(look("tree")[:1200])
+        until("The page after the update",lambda:seen("管理"),300);shot("14-updated");print(look("tree")[:1200])
         assert started()!=before
         print(f"PASS: the new version renews the running robot by itself in {time.monotonic()-start:.0f} s",flush=True)
-        look("key","q","command");time.sleep(4)
+        quit()
         # After a restart of the Mac the containers come back by themselves, and the channel with the window.
         subprocess.run(["pkill","-f","--","--model-host"]);until("The end of the channel",lambda:not hosts(),30)
         choice=json.loads((root/"assistant.json").read_text());choice.update(kind="claude",settings={})
         (root/"assistant.json").write_text(json.dumps(choice))
         start=time.monotonic();opened();until("The channel after a restart",lambda:len(hosts())==1 and (root/"model.ready").is_file(),600)
         print(f"PASS: opening the window brings the channel back in {time.monotonic()-start:.0f} s",flush=True)
-        ask(server,root,project,"Claude Code");click("管理");time.sleep(6);shot("15-again");click("停止");shot("16-stop")
-        print(look("tree")[:1500])
-        for service in ("hermes","work"):docker("stop",container(project,service),timeout=300)
-        until("The end of the channel",lambda:not hosts() and not (root/"model.ready").exists(),300)
-        print("PASS: the channel ends with the robot")
+        ask(server,root,project,"Claude Code");click("管理")
+        until("The running robot in the list",lambda:listed("R81 助手","停止"),300);shot("15-again");click("停止")
+        until("The question before the stop",lambda:seen("停止期间不会回复"),120);shot("16-stop");click("停止")
+        until("The end of the channel",lambda:not hosts() and not (root/"model.ready").exists() and not container(project,"hermes"),600)
+        until("The stopped robot in the list",lambda:listed("R81 助手","启动"),300)
+        print("PASS: 停止 in the window, and the channel ends with the robot")
         # Everything of the robot goes with it.
-        click("删除机器人 R81 助手 "+root.name);shot("17-remove");click("确认删除")
+        click("删除机器人 R81 助手 "+root.name);until("The question before it is removed",lambda:seen("确认删除"),300);shot("17-remove");click("确认删除")
         until("The end of the robot",lambda:not root.exists(),600);time.sleep(3);shot("18-removed")
         left=[docker(*words,"--filter","label=com.docker.compose.project="+project).split() for words in (["ps","-aq"],["volume","ls","-q"],["network","ls","-q"])]
         assert left==[[],[],[]],left
         print("PASS: the window removes the robot with its containers, volumes and network")
-        look("key","q","command")
+        quit()
       except BaseException:
         tell();raise

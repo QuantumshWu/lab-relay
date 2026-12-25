@@ -1,4 +1,4 @@
-name: One question, again
+name: The whole way
 on:
   push:
     branches: [macos]
@@ -28,9 +28,6 @@ jobs:
           path: kept
           key: engine-1.0.4-2.0.1-r13-2
       - run: bash tests/mac_docker.sh dist/mac/LabTwin-macos.zip pictures kept
-        env:
-          FIRST: ${{ matrix.first }}
-          SHORT: ${{ matrix.short }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
