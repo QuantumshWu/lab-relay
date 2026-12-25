@@ -11,18 +11,11 @@ fn embed(path:&Path,root:&Path,src:&mut String){
         let ext=p.extension().unwrap_or_default().to_str().unwrap();
         assert!(matches!(ext,"js"|"html"|"css"|"md"|"yaml"|"py"|"sh"|"env"|"whl"|"json"),"unexpected file {rel}");
         let mut file=p.canonicalize().unwrap();
-        let more=match rel.as_str(){
-            // Every version differs here, so an update always renews the robots and their model process.
-            "compose.yaml"=>format!("# LabTwin {}\n",env!("CARGO_PKG_VERSION")),
-            // The robot reaches its folder through the file sharing of Docker Desktop. The usual write-ahead log of a database
-            // loses rows there. Hermes knows the file sharing of Windows by itself, but not the one of a Mac (fakeowner).
-            "policy/config.yaml" if env::var("CARGO_CFG_TARGET_OS").as_deref()==Ok("macos")=>"database:\n  journal_mode: delete\n".into(),
-            _=>String::new()
-        };
-        if !more.is_empty(){
+        // Every version differs here, so an update always renews the robots and their model process.
+        if rel=="compose.yaml" {
             let text=fs::read_to_string(&file).unwrap();
-            file=PathBuf::from(env::var("OUT_DIR").unwrap()).join(p.file_name().unwrap());
-            fs::write(&file,format!("{}\n{more}",text.trim_end())).unwrap();
+            file=PathBuf::from(env::var("OUT_DIR").unwrap()).join("compose.yaml");
+            fs::write(&file,format!("{}\n# LabTwin {}\n",text.trim_end(),env!("CARGO_PKG_VERSION"))).unwrap();
         }
         src.push_str(&format!("({rel:?}, include_bytes!({file:?})),\n"));
     }
