@@ -1,14 +1,17 @@
-//! The page draws the title bar, as on Windows, and macOS lays its three buttons over it. This moves the window. It also adds
-//! the menu, without which neither Command+C and Command+V nor Command+Q would do anything, and the question before the program ends.
-use objc2::{define_class,ffi,msg_send,rc::Retained,runtime::{AnyObject,Imp,Sel},sel,MainThreadMarker,MainThreadOnly};
-use objc2_app_kit::{NSApplication,NSAutoresizingMaskOptions,NSEvent,NSEventModifierFlags,NSMenu,NSMenuItem,NSView,NSWindow,NSWindowButton,NSWindowStyleMask};
-use objc2_foundation::{NSAppleEventDescriptor,NSAppleEventManager,NSPoint,NSRect,NSSize,NSString,NSUserDefaults};
-use serde_json::{Value,json};
+//! The page draws the title bar with its three buttons, as on Windows, and this answers the pointer there. It also adds the
+//! menu, without which neither Command+C and Command+V nor Command+Q would do anything, and the question before the program ends.
+use std::cell::{OnceCell,RefCell};
+use objc2::{define_class,ffi,msg_send,rc::Retained,runtime::{AnyObject,Imp,Sel},sel,AnyThread,DefinedClass,MainThreadMarker,MainThreadOnly};
+use objc2_app_kit::{NSApplication,NSAutoresizingMaskOptions,NSEvent,NSEventModifierFlags,NSMenu,NSMenuItem,NSTrackingArea,
+    NSTrackingAreaOptions,NSView,NSWindow,NSWindowCollectionBehavior,NSWindowDidResizeNotification};
+use objc2_foundation::{NSAppleEventDescriptor,NSAppleEventManager,NSNotification,NSNotificationCenter,NSPoint,NSRect,NSSize,NSString};
+use serde_json::Value;
 use tao::{platform::macos::{WindowBuilderExtMacOS,WindowExtMacOS},window::{Theme,Window,WindowBuilder}};
+use crate::caption::{BAR,Button,Caption};
 
 const NO:&str="无法创建窗口菜单。";
 
-/// The Dock, the menu, and macOS itself when the person logs out, all ask here. The page decides, as it does for the red
+/// The Dock, the menu, and macOS itself when the person logs out, all ask here. The page decides, as it does for its own
 /// button. Logging out waits for it only while something runs. 0: not now, 1: go on.
 extern "C-unwind" fn may_end(_:&AnyObject,_:Sel,app:&NSApplication)->usize{
     let leaving=NSAppleEventManager::sharedAppleEventManager().currentAppleEvent().is_some_and(|e|{
@@ -30,32 +33,66 @@ define_class!(
     #[unsafe(super(NSView))]
     #[thread_kind = MainThreadOnly]
     #[name = "LabTwinBand"]
+    #[ivars = RefCell<Caption>]
     struct Band;
     impl Band{
         #[unsafe(method(acceptsFirstMouse:))]
         fn accepts_first_mouse(&self,_:Option<&NSEvent>)->bool{true}
+        #[unsafe(method(mouseEntered:))]
+        fn mouse_entered(&self,event:&NSEvent){self.over(event)}
+        #[unsafe(method(mouseMoved:))]
+        fn mouse_moved(&self,event:&NSEvent){self.over(event)}
+        #[unsafe(method(mouseDragged:))]
+        fn mouse_dragged(&self,event:&NSEvent){self.over(event)}
+        #[unsafe(method(mouseExited:))]
+        fn mouse_exited(&self,_:&NSEvent){self.ivars().borrow_mut().set(None,None)}
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self,event:&NSEvent){
+            let button=self.button(event);
+            if button.is_some(){return self.ivars().borrow_mut().set(button,button)}
             let Some(window)=self.window()else{return};
-            if event.clickCount()!=2{return window.performWindowDragWithEvent(event)}
-            // The person chooses in the settings of macOS what a double click does.
-            match NSUserDefaults::standardUserDefaults().stringForKey(&NSString::from_str("AppleActionOnDoubleClick")).map(|s|s.to_string()).as_deref(){
-                Some("Minimize")=>window.performMiniaturize(None),
-                Some("None")=>{}
-                _=>window.performZoom(None),
+            if event.clickCount()==2{window.zoom(None)}else{window.performWindowDragWithEvent(event)}
+        }
+        #[unsafe(method(mouseUp:))]
+        fn mouse_up(&self,event:&NSEvent){
+            let done=self.ivars().borrow_mut().release(self.button(event));
+            let Some(window)=self.window()else{return};
+            match done{
+                Some(Button::Minimize)=>window.miniaturize(None),
+                Some(Button::Maximize)=>window.zoom(None),
+                Some(Button::Close)=>window.performClose(None),
+                None=>{}
             }
+        }
+        #[unsafe(method(resized:))]
+        fn resized(&self,_:&NSNotification){
+            if let Some(window)=self.window(){self.ivars().borrow_mut().resized(window.isZoomed())}
         }
     }
 );
-/// The page is light, also where macOS is dark.
+impl Band{
+    fn over(&self,event:&NSEvent){
+        let mut caption=self.ivars().borrow_mut();
+        let pressed=caption.pressed;
+        caption.set(self.button(event),pressed);
+    }
+    fn button(&self,event:&NSEvent)->Option<Button>{
+        let (at,size)=(self.convertPoint_fromView(event.locationInWindow(),None),self.bounds().size);
+        if at.y<0.||at.y>=size.height||at.x<0.||at.x>=size.width{return None}
+        Button::at(at.x as i32,size.width as i32,1)
+    }
+}
+thread_local!{static BAND:OnceCell<Retained<Band>>=const{OnceCell::new()}}
+
+/// The page is light, also where macOS is dark. A window as large as the screen is all there is, as on Windows.
 pub fn shape(window:WindowBuilder)->WindowBuilder{
-    window.with_theme(Some(Theme::Light)).with_titlebar_transparent(true).with_title_hidden(true).with_fullsize_content_view(true)
+    window.with_theme(Some(Theme::Light)).with_titlebar_transparent(true).with_title_hidden(true).with_titlebar_buttons_hidden(true)
+        .with_fullsize_content_view(true)
 }
 // SAFETY: the pointer is the NSWindow of a window that is there.
 fn native(window:&Window)->Option<Retained<NSWindow>>{unsafe{Retained::retain(window.ns_window().cast())}}
-fn height(own:&NSWindow)->f64{own.frame().size.height-own.contentLayoutRect().size.height}
 
-pub fn install(window:&Window,_:impl Fn(Value)+'static)->Result<(),String>{
+pub fn install(window:&Window,notify:impl Fn(Value)+'static)->Result<(),String>{
     let main=MainThreadMarker::new().ok_or(NO)?;
     let app=NSApplication::sharedApplication(main);
     let delegate=app.delegate().ok_or(NO)?;
@@ -96,25 +133,30 @@ pub fn install(window:&Window,_:impl Fn(Value)+'static)->Result<(),String>{
     let own=native(window).ok_or(NO)?;
     // A second tab would hold a window that does not exist.
     let _:()=unsafe{msg_send![&own,setTabbingMode:2isize]};
+    own.setCollectionBehavior(own.collectionBehavior()|NSWindowCollectionBehavior::FullScreenNone);
+    let same=own.clone();
+    let width=move||(same.frame().size.width*same.backingScaleFactor()) as i32;
+    let band=Band::alloc(main).set_ivars(RefCell::new(Caption::new(notify,width)));
+    // SAFETY: views are made this way, the band has the method that it is to hear by, and both live as long as the program.
+    unsafe{
+        let band:Retained<Band>=msg_send![super(band),init];
+        let whole=NSTrackingAreaOptions::MouseEnteredAndExited|NSTrackingAreaOptions::MouseMoved|NSTrackingAreaOptions::ActiveAlways|NSTrackingAreaOptions::InVisibleRect;
+        band.addTrackingArea(&NSTrackingArea::initWithRect_options_owner_userInfo(NSTrackingArea::alloc(),band.bounds(),whole,Some(&band),None));
+        NSNotificationCenter::defaultCenter().addObserver_selector_name_object(&band,sel!(resized:),Some(NSWindowDidResizeNotification),Some(&own));
+        BAND.with(|b|b.set(band)).map_err(|_|NO)?;
+    }
     Ok(())
 }
-/// Once the page is there, the band is laid over it. macOS keeps it in its place from then on.
+/// Keep the band above the page once the page is there. macOS keeps it in its place from then on.
 pub fn raise(window:&Window){
-    let (Some(main),Some(own))=(MainThreadMarker::new(),native(window))else{return};
-    let Some(page)=own.contentView().filter(|p|!p.subviews().is_empty())else{return};
-    if page.subviews().iter().any(|v|v.downcast_ref::<Band>().is_some()){return}
-    let (size,high)=(page.bounds().size,height(&own));
-    let (top,free)=if page.isFlipped(){(0.,NSAutoresizingMaskOptions::ViewMaxYMargin)}else{(size.height-high,NSAutoresizingMaskOptions::ViewMinYMargin)};
-    // SAFETY: this is how every view is made.
-    let band:Retained<Band>=unsafe{msg_send![Band::alloc(main),initWithFrame:NSRect::new(NSPoint::new(0.,top),NSSize::new(size.width,high))]};
-    band.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable|free);
-    page.addSubview(&band);
+    let Some(page)=native(window).and_then(|own|own.contentView())else{return};
+    BAND.with(|b|if let Some(band)=b.get(){
+        let (size,high)=(page.bounds().size,f64::from(BAR));
+        let (top,free)=if page.isFlipped(){(0.,NSAutoresizingMaskOptions::ViewMaxYMargin)}else{(size.height-high,NSAutoresizingMaskOptions::ViewMinYMargin)};
+        band.setFrame(NSRect::new(NSPoint::new(0.,top),NSSize::new(size.width,high)));
+        band.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable|free);
+        page.addSubview(band);
+    });
 }
-/// How high macOS makes a title bar, and where its buttons end. In full screen it puts both away.
-pub fn caption(window:&Window)->Option<Value>{
-    let own=native(window)?;
-    if own.styleMask().contains(NSWindowStyleMask::FullScreen){return Some(json!({"height":0,"buttons":0}))}
-    let last=own.standardWindowButton(NSWindowButton::ZoomButton)?;
-    let place=last.convertRect_toView(last.bounds(),None);
-    Some(json!({"height":height(&own),"buttons":place.origin.x+place.size.width}))
-}
+/// The title bar's state for a page that has just loaded.
+pub fn caption(_:&Window)->Option<Value>{BAND.with(|b|b.get().map(|band|band.ivars().borrow().message()))}

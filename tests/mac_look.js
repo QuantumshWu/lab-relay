@@ -1,4 +1,4 @@
-// Eyes and a hand for the tests on a Mac: osascript -l JavaScript mac_look.js tree | bounds | front | click <text> | drag <right> <down> | double | close | deny | key <letter> [command] | type <text>
+// Eyes and a hand for the tests on a Mac: osascript -l JavaScript mac_look.js tree | bounds | front | click <text> | drag <right> <down> | double | bar <minimize|maximize|close|over> | close | deny | key <letter> [command] | type <text>
 ObjC.import("CoreGraphics")
 function run(args){
   const events=Application("System Events"),app=events.processes.byName("LabTwin")
@@ -16,13 +16,17 @@ function run(args){
     }
   }
   const [what,...rest]=args
-  // The middle of the title bar.
-  if(what==="drag"||what==="double"){
+  // The middle of the title bar, or one of its buttons.
+  if(what==="drag"||what==="double"||what==="bar"){
     app.frontmost=true;delay(0.5)
-    const w=window(),[x,y]=w.position(),at=[x+w.size()[0]*0.6,y+14]
+    const w=window(),[x,y]=w.position(),at=[what==="bar"?x+w.size()[0]-{minimize:115,maximize:69,close:23,over:23}[rest[0]]:x+w.size()[0]*0.6,y+16]
     const send=(kind,px,py,count)=>{const e=$.CGEventCreateMouseEvent($(),kind,$.CGPointMake(px,py),$.kCGMouseButtonLeft);if(count)$.CGEventSetIntegerValueField(e,$.kCGMouseEventClickState,count);$.CGEventPost($.kCGHIDEventTap,e);delay(0.05)}
     send($.kCGEventMouseMoved,...at)
-    if(what==="double")for(const n of [1,2]){send($.kCGEventLeftMouseDown,...at,n);send($.kCGEventLeftMouseUp,...at,n)}
+    if(what==="bar"){
+      send($.kCGEventMouseMoved,at[0]+1,at[1])
+      if(rest[0]!=="over"){delay(0.2);send($.kCGEventLeftMouseDown,...at,1);delay(0.1);send($.kCGEventLeftMouseUp,...at,1)}
+      if(rest[0]==="minimize")return "pressed"
+    }else if(what==="double")for(const n of [1,2]){send($.kCGEventLeftMouseDown,...at,n);send($.kCGEventLeftMouseUp,...at,n)}
     else{
       const by=rest.map(Number);send($.kCGEventLeftMouseDown,...at,1)
       for(let n=1;n<=10;n++)send($.kCGEventLeftMouseDragged,at[0]+by[0]*n/10,at[1]+by[1]*n/10,1)

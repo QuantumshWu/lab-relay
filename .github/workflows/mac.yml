@@ -4,9 +4,6 @@ on:
     branches: [macos]
 permissions:
   contents: read
-concurrency:
-  group: mac
-  cancel-in-progress: false
 jobs:
   app:
     runs-on: macos-26
@@ -70,6 +67,9 @@ jobs:
     needs: app
     runs-on: macos-15-intel
     timeout-minutes: 100
+    concurrency:
+      group: robots
+      cancel-in-progress: false
     env:
       KEPT: engine-1.0.4-2.0.1-r13-1
     steps:

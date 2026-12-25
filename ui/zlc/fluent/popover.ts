@@ -26,7 +26,7 @@ function place({ popup, box }: Open): void {
   if (drop) popup.style.minWidth = `${at.width}px`;
   const { width, height } = popup.getBoundingClientRect(), gaps = parseFloat(css.marginTop) + parseFloat(css.marginBottom);
   const above = at.top - height - gaps, below = at.bottom;
-  const up = drop ? popup.classList.contains("up") : below + height + gaps > innerHeight && above >= 0;
+  const up = drop ? popup.classList.contains("up") : below + height + gaps > innerHeight && above >= token("--title-bar-h");
   // Its left edge on the box's, or both right edges, whichever keeps it in the window. A tree combo's ends on the right one.
   const sides = [at.left, at.right - width];
   if (popup.classList.contains("tree-combo-list")) sides.reverse();

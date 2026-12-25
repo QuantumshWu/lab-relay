@@ -13,12 +13,13 @@
 //! v2's three 46 Qt px buttons (HTMAXBUTTON, so Windows 11 offers its snap
 //! layouts there) and the caption between. Moves, sizes, double clicks and the
 //! system menu are the frame's own; a button's hover and press are told to the
-//! page (`{type: "caption", hover, pressed, maximized}`), which paints them as
+//! page (caption.rs), which paints them as
 //! v2's TitleBarButton does.
 use std::sync::OnceLock;
 
-use serde_json::{json, Value};
+use serde_json::Value;
 use tao::{platform::windows::WindowExtWindows, window::{Window, WindowBuilder}};
+use crate::caption::{Button, Caption, BAR};
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
     Graphics::{Dwm::{DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND}, Gdi::ScreenToClient},
@@ -32,45 +33,20 @@ use windows_sys::Win32::{
     },
 };
 
-/// TitleBarBase.setFixedHeight(32) and TitleBarButton.setFixedSize(46, 32), in Qt px.
-const BAR_QT: i32 = 32;
-const BUTTON_QT: i32 = 46;
 /// WindowsFramelessWindow.BORDER_WIDTH: device px, compared as v2 compares them.
 const BORDER: i32 = 5;
 const SUBCLASS: usize = 0x5a4c43;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Button { Minimize, Maximize, Close }
-
-impl Button {
-    fn of(hit: usize) -> Option<Button> {
-        match hit as u32 { HTMINBUTTON => Some(Button::Minimize), HTMAXBUTTON => Some(Button::Maximize), HTCLOSE => Some(Button::Close), _ => None }
-    }
-    fn word(self) -> &'static str { match self { Button::Minimize => "minimize", Button::Maximize => "maximize", Button::Close => "close" } }
+fn button_of(hit: usize) -> Option<Button> {
+    match hit as u32 { HTMINBUTTON => Some(Button::Minimize), HTMAXBUTTON => Some(Button::Maximize), HTCLOSE => Some(Button::Close), _ => None }
 }
 
 /// The window's hit windows: the title band, then the left, right and bottom borders.
 struct Frame {
     parent: HWND,
     hits: [HWND; 4],
-    notify: Box<dyn Fn(Value)>,
-    hover: Option<Button>,
-    pressed: Option<Button>,
-    maximized: bool,
+    caption: Caption,
     tracking: bool,
-}
-
-impl Frame {
-    fn message(&self) -> Value {
-        // The client's width: the page's own can be a device pixel or two wider (Chromium ceils it
-        // to whole CSS px), and v2's buttons stand at the window's right edge.
-        json!({"type": "caption", "hover": self.hover.map(Button::word), "pressed": self.pressed.map(Button::word), "maximized": self.maximized,
-               "width": client(self.parent).0})
-    }
-    fn tell(&self) { (self.notify)(self.message()); }
-    fn set(&mut self, hover: Option<Button>, pressed: Option<Button>) {
-        if (hover, pressed) != (self.hover, self.pressed) { (self.hover, self.pressed) = (hover, pressed); self.tell(); }
-    }
 }
 
 /// Qt 5's device ratio for the window's monitor (round half up), the unit of v2's Qt px.
@@ -95,7 +71,7 @@ fn client(hwnd: HWND) -> (i32, i32) {
 /// The hit windows over the band and the borders, above the page; none on a maximized window's borders.
 fn place(frame: &Frame) {
     let (width, height) = client(frame.parent);
-    let bar = BAR_QT * qt_ratio(frame.parent);
+    let bar = BAR * qt_ratio(frame.parent);
     let edges = !zoomed(frame.parent);
     let rects = [(0, 0, width, bar), (0, bar, BORDER, height - bar), (width - BORDER + 1, bar, BORDER - 1, height - bar), (0, height - BORDER + 1, width, BORDER - 1)];
     for (index, (&hwnd, (x, y, w, h))) in frame.hits.iter().zip(rects).enumerate() {
@@ -123,7 +99,7 @@ pub fn install(window: &Window, notify: impl Fn(Value) + 'static) -> Result<(), 
         };
         if hit.is_null() { return Err(format!("Cannot make the window's frame: {}", std::io::Error::last_os_error())); }
     }
-    let frame = Box::into_raw(Box::new(Frame { parent, hits, notify: Box::new(notify), hover: None, pressed: None, maximized: false, tracking: false }));
+    let frame = Box::into_raw(Box::new(Frame { parent, hits, caption: Caption::new(notify, move || client(parent).0), tracking: false }));
     // SAFETY: the frame lives until the parent's WM_NCDESTROY frees it (parent_proc); the hit windows die with the parent.
     unsafe {
         for &hit in &(*frame).hits {
@@ -162,7 +138,7 @@ fn frame_of(window: &Window) -> Option<&Frame> {
 pub fn raise(window: &Window) { if let Some(frame) = frame_of(window) { place(frame); } }
 
 /// The title bar's state for a page that has just loaded.
-pub fn caption(window: &Window) -> Option<Value> { frame_of(window).map(Frame::message) }
+pub fn caption(window: &Window) -> Option<Value> { frame_of(window).map(|frame| frame.caption.message()) }
 
 fn hit_class() -> *const u16 {
     static CLASS: OnceLock<Vec<u16>> = OnceLock::new();
@@ -201,10 +177,7 @@ unsafe extern "system" fn parent_proc(hwnd: HWND, message: u32, wparam: WPARAM, 
             let frame = unsafe { &mut *frame };
             place(frame);
             if wparam as u32 != SIZE_MINIMIZED {
-                let maximized = wparam as u32 == SIZE_MAXIMIZED;
-                // MaximizeButton.setMaxState: a new glyph starts in its normal face.
-                if maximized != frame.maximized { (frame.maximized, frame.hover, frame.pressed) = (maximized, None, None); }
-                frame.tell();
+                frame.caption.resized(wparam as u32 == SIZE_MAXIMIZED);
             }
         }
         WM_NCDESTROY => {
@@ -242,9 +215,8 @@ fn hit_client(point:POINT,width:i32,height:i32,ratio:i32,maximized:bool)->u32 {
         (_, true, _, _) => return HTRIGHT,
         _ => {}
     }
-    if point.y >= BAR_QT * ratio { return HTCLIENT; }
-    let button = BUTTON_QT * ratio;
-    if point.x >= width - button { HTCLOSE } else if point.x >= width - 2 * button { HTMAXBUTTON } else if point.x >= width - 3 * button { HTMINBUTTON } else { HTCAPTION }
+    if point.y >= BAR * ratio { return HTCLIENT; }
+    match Button::at(point.x, width, ratio) { Some(Button::Close) => HTCLOSE, Some(Button::Maximize) => HTMAXBUTTON, Some(Button::Minimize) => HTMINBUTTON, None => HTCAPTION }
 }
 
 unsafe extern "system" fn hit_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -259,19 +231,17 @@ unsafe extern "system" fn hit_proc(hwnd: HWND, message: u32, wparam: WPARAM, lpa
                 let mut track = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE | TME_NONCLIENT, hwndTrack: hwnd, dwHoverTime: 0 };
                 frame.tracking = unsafe { TrackMouseEvent(&mut track) } != 0;
             }
-            frame.set(Button::of(wparam), frame.pressed);
+            frame.caption.set(button_of(wparam), frame.caption.pressed);
             return 0;
         }
-        WM_NCMOUSELEAVE => { frame.tracking = false; frame.set(None, None); return 0; }
-        WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK => match Button::of(wparam) {
-            Some(button) => { frame.set(Some(button), Some(button)); return 0; }
+        WM_NCMOUSELEAVE => { frame.tracking = false; frame.caption.set(None, None); return 0; }
+        WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK => match button_of(wparam) {
+            Some(button) => { frame.caption.set(Some(button), Some(button)); return 0; }
             // The caption and the borders are the frame's: move, size, double-click maximize.
             None => return unsafe { SendMessageW(frame.parent, message, wparam, lparam) },
         },
         WM_NCLBUTTONUP => {
-            let (button, pressed) = (Button::of(wparam), frame.pressed);
-            frame.set(button, None);
-            if let Some(button) = button.filter(|button| Some(*button) == pressed) {
+            if let Some(button) = frame.caption.release(button_of(wparam)) {
                 // SAFETY: the parent is live; each is what the system's own caption button does.
                 unsafe {
                     match button {
@@ -284,7 +254,7 @@ unsafe extern "system" fn hit_proc(hwnd: HWND, message: u32, wparam: WPARAM, lpa
             return 0;
         }
         // The system menu on the caption, as on any window's.
-        WM_NCRBUTTONDOWN | WM_NCRBUTTONUP | WM_NCRBUTTONDBLCLK if Button::of(wparam).is_none() => return unsafe { SendMessageW(frame.parent, message, wparam, lparam) },
+        WM_NCRBUTTONDOWN | WM_NCRBUTTONUP | WM_NCRBUTTONDBLCLK if button_of(wparam).is_none() => return unsafe { SendMessageW(frame.parent, message, wparam, lparam) },
         _ => {}
     }
     unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }

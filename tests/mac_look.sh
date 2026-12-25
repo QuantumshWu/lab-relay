@@ -38,7 +38,9 @@ for n in $(seq 40); do case "$(look bounds)" in *,*) break;; esac; sleep 0.5; do
 shot 01-first 4; look tree | head -60
 screencapture -x "$out/02-desktop.png"
 say "title bar"; look drag 60 40; look double; shot 02-large 1; look double
-for v in true false; do osascript -e 'tell application "System Events" to tell process "LabTwin" to set value of attribute "AXFullScreen" of window 1 to '$v; sleep 4; screencapture -x "$out/02-screen-$v.png"; done
+minimized(){ osascript -e 'tell application "System Events" to get value of attribute "AXMinimized" of window 1 of process "LabTwin"'; }
+look bar maximize; shot 02-maximized 1; look bar maximize; look bar over; shot 02-over 0
+look bar minimize; sleep 2; echo "minimized: $(minimized)"; open "$app"; sleep 2; echo "after opening again: $(minimized)"
 say "menu"; osascript -e 'tell application "System Events" to tell process "LabTwin" to get name of every menu item of every menu of (menu bar items 2 thru -1 of menu bar 1)'
 
 for page in 配置助手 机器人模型 管理 选择记忆与技能; do
@@ -51,9 +53,10 @@ say "部署"; look click 部署; shot 04-deploy 6; look tree | head -80; look cl
 say "typing, copying and pasting with Command"
 look click 对话; printf 'pasted 温度 12 uK' | pbcopy; look key v command; look type " typed"; shot 05-paste 1; look key a command; look key c command; sleep 1; pbpaste; echo
 
-say "ends: Command+M, the Dock, Command+Q"
-look key m command; sleep 2; echo "minimized: $(osascript -e 'tell application "System Events" to get value of attribute "AXMinimized" of window 1 of process "LabTwin"')"
-start open "$app"; sleep 2; echo "minimized after opening again: $(osascript -e 'tell application "System Events" to get value of attribute "AXMinimized" of window 1 of process "LabTwin"')"
+say "ends: the button of the title bar, Command+M, the Dock, Command+Q"
+look bar close; shot 05-bar-close 1; look close; sleep 1; echo "after the answer no: $(alive)"
+look key m command; sleep 2; echo "minimized: $(minimized)"
+start open "$app"; sleep 2; echo "minimized after opening again: $(minimized)"
 shot 06-again 1; look key q command; sleep 3; echo "after Command+Q, with words not sent: $(alive)"
 shot 07-question 1; look click 关闭; sleep 3; echo "after the answer: $(alive)"
 pkill -f 'LabTwin.app/Contents/MacOS/LabTwin'; sleep 1

@@ -1,4 +1,4 @@
-import { assign, element, type Value } from "./dom.js";
+import { assign, element, token, type Value } from "./dom.js";
 import { hidePopup, isShown, showPopup } from "./popover.js";
 
 export type Choice = {
@@ -58,12 +58,12 @@ const windowHeight = (): number => document.documentElement.clientHeight;
 const px = (value: string): number => parseFloat(value) || 0;
 
 /** The room the window leaves an open `list` (a .drop popup, its CSS margins its popup gaps)
- * above `box` (`up`) or below it, where the box stands now. */
+ * above `box` (`up`) or below it, where the box stands now. The title bar is the system's to answer: no list reaches there. */
 export function dropRoom(list: HTMLElement, box: Element, up: boolean): number {
   const css = getComputedStyle(list);
   const margins = px(css.marginTop) + px(css.marginBottom);
   const rect = box.getBoundingClientRect();
-  return up ? rect.top - margins : windowHeight() - rect.bottom - margins;
+  return up ? rect.top - token("--title-bar-h") - margins : windowHeight() - rect.bottom - margins;
 }
 
 /** Which side of `box` an open `list` (a .drop popup bound to its box: fluent.css places it)

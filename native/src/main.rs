@@ -8,6 +8,7 @@ mod assets { include!(concat!(env!("OUT_DIR"),"/assets.rs")); }
 #[cfg(windows)] #[path="windows/mod.rs"] mod os;
 #[cfg(target_os="macos")] #[path="macos/mod.rs"] mod os;
 use os::{frame,prereqs};
+mod caption;
 mod workspace;
 mod preferences;
 mod materials;
@@ -244,9 +245,6 @@ fn boot()->Result<(),String>{
       .map_err(|_|os::NO_PAGE)?;
     frame::raise(&window);
     let timeout=Instant::now()+Duration::from_secs(35);
-    let caption=|window:&tao::window::Window,view:&wry::WebView|if let Some(s)=frame::caption(window){
-        let _=view.evaluate_script(&format!("window.receiveCaption?.({s})"));
-    };
     events.run(move |event,_,flow|{
         let _keep_alive=(&window,&context);
         *flow=if smoke {ControlFlow::WaitUntil(timeout)} else {ControlFlow::Wait};
@@ -254,13 +252,14 @@ fn boot()->Result<(),String>{
         match event {
             Event::UserEvent(Signal::PageReady)=>{
                 frame::raise(&window);
-                caption(&window,&view);
+                if let Some(s)=frame::caption(&window){
+                    let _=view.evaluate_script(&format!("window.receiveCaption?.({s})"));
+                }
                 if !smoke{window.set_visible(true);}
             }
             Event::UserEvent(Signal::Caption(s))=>{
                 let _=view.evaluate_script(&format!("window.receiveCaption?.({s})"));
             }
-            Event::WindowEvent{event:WindowEvent::Resized(_),..} if cfg!(target_os="macos")=>caption(&window,&view),
             Event::WindowEvent{event:WindowEvent::ScaleFactorChanged{..},..}=>{
                 frame::raise(&window);
             }
