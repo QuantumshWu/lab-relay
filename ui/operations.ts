@@ -76,7 +76,7 @@ function messageToCopy(value:string,label:string){
       const selection=window.getSelection()
       selection?.removeAllRanges()
       selection?.addRange(range)
-      hint.textContent="请按 Ctrl+C 复制，再到飞书私聊发送。"
+      hint.textContent="请复制选中的文字，再到飞书私聊发送。"
     }
     hint.hidden=false
   })

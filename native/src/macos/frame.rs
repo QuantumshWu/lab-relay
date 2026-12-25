@@ -78,7 +78,8 @@ impl Band{
     }
     fn button(&self,event:&NSEvent)->Option<Button>{
         let (at,size)=(self.convertPoint_fromView(event.locationInWindow(),None),self.bounds().size);
-        if at.y<0.||at.y>=size.height||at.x<0.||at.x>=size.width{return None}
+        // The topmost row of a view that is not flipped is its height, the lowest 1.
+        if at.y<=0.||at.y>size.height||at.x<0.||at.x>=size.width{return None}
         Button::at(at.x as i32,size.width as i32,1)
     }
 }
