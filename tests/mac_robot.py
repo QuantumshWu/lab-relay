@@ -57,7 +57,7 @@ def material(server,tools):
     with (HOME/".zshrc").open("a") as rc:rc.write("\n"+"".join(f'export {k}="{v}"\n' for k,v in lines.items()))
 
 def deploy():
-    click("机器人模型");click(os.environ.get("FIRST","Codex"));click("保存")
+    click("机器人模型");click("Codex");click("保存")
     click("选择记忆与技能");click("原始资料");click("R81 reference");click("R81 procedure");shot("10-choice");click("确认选择 · 2")
     until("The choice",lambda:seen("已选 2 项"),30)
     subprocess.run(["pbcopy"],input="机器人名称：R81 助手\nSample R81 measured 37 ohm.",text=True,check=True,env=dict(os.environ,LANG="en_US.UTF-8"))
@@ -109,7 +109,8 @@ def ask(server,root,project,name):
             try:p.wait(1200)
             except subprocess.TimeoutExpired:
                 waiting(cid);p.wait(60);break
-        # In the Linux of GitHub's Mac this Python also crashes with nothing of LabTwin in it. The robot has to come back by itself then.
+        # The Linux of GitHub's Mac is a virtual machine in another one. Now and then two programs there get each other's registers,
+        # also with nothing of LabTwin in it, and one crashes. The robot has to come back by itself then.
         if p.returncode not in (137,139):break
         print(f"  a program crashed (exit {p.returncode}: {'this question' if p.returncode==139 else 'the robot'}). Once more.",flush=True);time.sleep(5)
     said=sheet.read_text(errors="replace");counts=(server.office,server.identity,server.references,server.command,server.returned,server.other,server.bad_tools,server.visual_ok)
@@ -153,10 +154,8 @@ if __name__=="__main__":
         start=time.monotonic();click("启动");until("The channel to the model",lambda:(root/"model.ready").is_file(),900)
         print(f"PASS: 启动 in the window, robot ready in {time.monotonic()-start:.0f} s",flush=True)
         time.sleep(8);shot("14-running");print(look("tree")[:2500])
-        if os.environ.get("WINDOW")!="open":look("key","q","command");time.sleep(4)
-        print(len(hosts()),"process for the model")
-        ask(server,root,project,"The first question")
-        if os.environ.get("SHORT"):sys.exit()
+        look("key","q","command");time.sleep(4);assert len(hosts())==1,hosts()
+        ask(server,root,project,"Codex, with the window closed,")
         assert (root/"state/state.db").read_bytes()[18:20]==b"\x01\x01" and not (root/"state/state.db-wal").exists(),"write-ahead log"
         print("PASS: the database of Hermes is written without a write-ahead log")
         # The second half of an update. The robot has the files of an earlier version and runs, and nobody clicks anything.
