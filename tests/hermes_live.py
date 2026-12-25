@@ -108,21 +108,22 @@ def words(content):
 def answers(mid):return [x for x in F.sent.values() if x["to"]==mid]
 async def done(limit):
     """Until every message has its whole answer."""
-    began,calm=time.monotonic(),0
+    began,calm,own=time.monotonic(),0,len(starts())
     while calm<8:
+        assert len(starts())==own,"The robot's own gateway has started again"
         busy=[n for n,on in (("a conversation",adapter._active_sessions),("a card",delivery.TURNS),("the inbox",inbox.BOX.open),("a mark",any(F.marks.values()))) if on]
         assert time.monotonic()-began<limit,(busy,[(x["kind"],words(x["content"])[:300]) for x in F.sent.values()])
         calm=0 if busy else calm+1
         await asyncio.sleep(.25)
 
-def started():
-    """The robot's own gateway. While it starts it would take the records away from this one."""
-    log=home/"logs/gateway.log"
-    return "Gateway housekeeping started" in (log.read_text("utf8","replace") if log.exists() else "").rpartition("Starting Hermes Gateway")[2]
+def starts():
+    """What the robot's own gateway has written at each of its starts."""
+    log=home/"logs/gateway.log";return (log.read_text("utf8","replace") if log.exists() else "").split("Starting Hermes Gateway")[1:]
 
 async def main():
+    # While it starts it takes the records away from this one.
     now=time.monotonic()
-    while not started():
+    while "Gateway housekeeping started" not in "".join(starts()[-1:]):
         assert time.monotonic()-now<600,"The robot's own gateway has not started"
         await asyncio.sleep(1)
     print(f"PASS: the robot's own gateway has started, {time.monotonic()-now:.0f} s more")

@@ -114,8 +114,8 @@ def ask(server,root,project,name):
                 waiting(cid);p.wait(60);break
         # The Linux of GitHub's Mac is a virtual machine in another one. Its cache of addresses is not always emptied between two programs,
         # so one reads the memory of the other and crashes, also with nothing of LabTwin in it. The robot has to come back by itself then.
-        if p.returncode not in (137,139):break
-        print(f"  a program crashed (exit {p.returncode}: {'this question' if p.returncode==139 else 'the robot'}). Once more.",flush=True);time.sleep(5)
+        if p.returncode not in (137,139) and "own gateway has started again" not in sheet.read_text(errors="replace"):break
+        print(f"  a program crashed, {'this question' if p.returncode==139 else 'the robot'} (exit {p.returncode}). Once more.",flush=True);time.sleep(5)
     said=sheet.read_text(errors="replace");counts=(server.office,server.identity,server.references,server.command,server.returned,server.other,server.bad_tools,server.visual_ok)
     if p.returncode or "PASS: every message has one answer" not in said or "PASS: Rabi plot" not in said or counts!=(1,True,2,1,1,0,[],True):
         print("\n".join("  "+x[:260] for x in said.splitlines()[-150:]));raise AssertionError(f"exit {p.returncode}, asked the model {counts}")
