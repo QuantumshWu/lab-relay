@@ -6,6 +6,9 @@ const BAD:&str="成员权限配置无效，请重新核对。";
 
 #[derive(Clone,Copy,PartialEq,Eq,Debug)]
 pub(crate) enum Role {Blocked,Member,Operator,Admin}
+/// What somebody may use on this PC: nothing, the prepared programs, or everything as if sitting in front of it.
+#[derive(Clone,Copy,PartialEq,Eq,PartialOrd,Ord,Debug)]
+pub(crate) enum Reach {Nothing,Programs,All}
 
 pub(super) fn prepare(dir:&Path)->Res<()>{
     fs::create_dir_all(child(dir,"access")?).map_err(io_error)?;
@@ -24,7 +27,7 @@ pub(super) fn prepare(dir:&Path)->Res<()>{
 
 pub(super) fn editor(data:&Value,base:&[String],owner:Option<String>,revision:String,configured:bool)->Res<Value>{
     let mut v=json!({"base":base,"owner":owner,"revision":revision,"tenant":data["tenant"],
-        "sandbox":data["sandbox"]!=false,"configured":configured});
+        "sandbox":data["sandbox"]!=false,"computer":data["computer"]==true,"configured":configured});
     for k in ["users","groups","operators","admins","blocked"]{
         v[k]=if data[k].is_null(){json!([])}else if data[k].is_array(){data[k].clone()}else{return Err(BAD.into())};
     }
@@ -46,6 +49,8 @@ pub(super) fn validate(out:&mut Value,args:&Value,owner:Option<&str>,app:&str)->
     if out["tenant"]!=""&&!seen.is_empty(){return Err("全机构访问会统一设为普通，请先核对个人名单。".into())}
     if owner.is_none() && (!sandbox||elevated){return Err("请先确认机器人所有者。".into())}
     out["sandbox"]=json!(sandbox);
+    // The owner has seen what the level for experiments means since 1.7.8. Before, it was the prepared programs only.
+    out["computer"]=json!(true);
     if let Some(uid)=owner{out["issuer"]=json!(principal_key(app,uid));}
     Ok(())
 }
@@ -53,32 +58,37 @@ pub(super) fn validate(out:&mut Value,args:&Value,owner:Option<&str>,app:&str)->
 // The desktop reads the authoritative file on *each* command. Neither
 // private chats, group IDs nor strings an LLM puts in a tool call confer
 // privileges. The application and original local owner must still match.
-fn classify(v:&Value,app:&str,pin:&str,actor:&str)->(Role,bool){
+fn classify(v:&Value,app:&str,pin:&str,actor:&str)->(Role,Reach){
     let original=actor==pin;
     let base=if original{Role::Admin}else{Role::Member};
-    if pin.is_empty()||v["issuer"]!=pin{return (base,false)}
+    if pin.is_empty()||v["issuer"]!=pin{return (base,Reach::Nothing)}
     let matches=|k:&str| v[k].as_array().is_some_and(|list|list.iter()
         .filter_map(Value::as_str).any(|u|user_id(u)&&principal_key(app,u)==actor));
-    if !original&&matches("blocked"){return (Role::Blocked,false)}
+    if !original&&matches("blocked"){return (Role::Blocked,Reach::Nothing)}
     let role=if original||matches("admins"){Role::Admin}
         else if matches("operators"){Role::Operator}else{Role::Member};
-    (role,v["sandbox"]==false&&matches!(role,Role::Operator|Role::Admin))
+    let reach=if v["sandbox"]!=false{Reach::Nothing}else{match role{
+        Role::Admin=>Reach::All,
+        Role::Operator=>if v["computer"]==true{Reach::All}else{Reach::Programs},
+        _=>Reach::Nothing
+    }};
+    (role,reach)
 }
 
-pub(crate) fn execution(dir:&Path,actor:&str)->Res<(Role,bool,Option<String>)>{
-    let Some(pin)=owner_key(dir)?else{return Ok((Role::Member,false,None))};
+pub(crate) fn execution(dir:&Path,actor:&str)->Res<(Role,Reach,Option<String>)>{
+    let Some(pin)=owner_key(dir)?else{return Ok((Role::Member,Reach::Nothing,None))};
     let path=child(dir,FILE)?;
     let v:Value=if path.try_exists().map_err(io_error)?{
         serde_json::from_str(&read(&path)?).map_err(|_|BAD)?
     }else{Value::Null};
     let env=read(&child(dir,SECRET)?)?;
     let app=env.lines().filter_map(assignment).find(|(k,_)|*k=="FEISHU_APP_ID").map(|(_,v)|v).ok_or(BAD)?;
-    let (role,machine)=classify(&v,app,&pin,actor);
-    Ok((role,machine,Some(pin)))
+    let (role,reach)=classify(&v,app,&pin,actor);
+    Ok((role,reach,Some(pin)))
 }
 
 pub(crate) fn machine_enabled(dir:&Path)->bool{
-    owner_key(dir).ok().flatten().is_some_and(|key|execution(dir,&key).is_ok_and(|(_,allow,_)|allow))
+    owner_key(dir).ok().flatten().is_some_and(|key|execution(dir,&key).is_ok_and(|(_,reach,_)|reach>Reach::Nothing))
 }
 
 #[cfg(test)]
@@ -90,15 +100,19 @@ mod tests{
         let mut v=json!({"admins":["ou_admin"],"operators":["ou_exp"],"users":["ou_student"],
             "blocked":["ou_disabled"],"groups":["oc_room"],"tenant":""});
         validate(&mut v,&json!({"sandbox":false}),Some("ou_root"),"cli_lab").unwrap();
-        for (who,role,machine) in [("ou_root",Role::Admin,true),("ou_admin",Role::Admin,true),
-            ("ou_exp",Role::Operator,true),("ou_student",Role::Member,false),
-            ("ou_disabled",Role::Blocked,false),("ou_other",Role::Member,false)]{
-            assert_eq!(classify(&v,"cli_lab",&root,&key(who)),(role,machine));
+        for (who,role,reach) in [("ou_root",Role::Admin,Reach::All),("ou_admin",Role::Admin,Reach::All),
+            ("ou_exp",Role::Operator,Reach::All),("ou_student",Role::Member,Reach::Nothing),
+            ("ou_disabled",Role::Blocked,Reach::Nothing),("ou_other",Role::Member,Reach::Nothing)]{
+            assert_eq!(classify(&v,"cli_lab",&root,&key(who)),(role,reach));
             let mut locked=v.clone();locked["sandbox"]=json!(true);
-            assert_eq!(classify(&locked,"cli_lab",&root,&key(who)),(role,false));
+            assert_eq!(classify(&locked,"cli_lab",&root,&key(who)),(role,Reach::Nothing));
         }
-        assert_eq!(classify(&v,"cli_lab",&key("ou_next"),&key("ou_admin")),(Role::Member,false));
-        assert_eq!(classify(&Value::Null,"cli_lab",&root,&root),(Role::Admin,false));
+        // A list that was saved before 1.7.8 gives no more than it did then.
+        let mut earlier=v.clone();earlier.as_object_mut().unwrap().remove("computer");
+        assert_eq!(classify(&earlier,"cli_lab",&root,&key("ou_exp")),(Role::Operator,Reach::Programs));
+        assert_eq!(classify(&earlier,"cli_lab",&root,&root),(Role::Admin,Reach::All));
+        assert_eq!(classify(&v,"cli_lab",&key("ou_next"),&key("ou_admin")),(Role::Member,Reach::Nothing));
+        assert_eq!(classify(&Value::Null,"cli_lab",&root,&root),(Role::Admin,Reach::Nothing));
         v["blocked"]=json!(["ou_root"]);
         assert!(validate(&mut v,&json!({"sandbox":true}),Some("ou_root"),"cli_lab").is_err());
         v["blocked"]=json!(["ou_exp"]);

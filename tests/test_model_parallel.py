@@ -88,19 +88,56 @@ class Multiplex(unittest.TestCase):
             for sock in pair: sock.close()
 
     def test_only_advertised_tools_can_be_called(self):
-        for action, field in (("report", "source"), ("host", "command"),("instrument","request")):
-            with patch.object(p, "exchange", return_value={"action": action, "value": "单独任务"}):
+        live=p.Live();self.addCleanup(setattr,p.ACTIVE,"current",None)
+        for action, field in (("report", "source"), ("computer", "task"), ("host", "command"),("instrument","request")):
+            with patch.object(p, "exchange", return_value={"action": action, "value": "单独任务"}) as asked:
                 body = message("测试", ["lab_" + action])
-                reply, finish = p.completion(body)
+                # On the PC only for whom the owner has allowed it.
+                for reach in ("","programs","all"):
+                    p.ACTIVE.current=live;live.reach=reach
+                    allowed=action=="report" or reach=="all" or reach=="programs" and action=="instrument"
+                    if allowed:reply, finish = p.completion(body)
+                    else:
+                        with self.assertRaises(ValueError):p.completion(body)
+                    self.assertEqual(asked.call_args.args[0][action],allowed)
                 call = reply["tool_calls"][0]["function"]
                 self.assertEqual(finish, "tool_calls")
                 self.assertEqual(call["name"], "lab_" + action)
-                self.assertEqual(json.loads(call["arguments"]), {field: "单独任务"})
+                self.assertEqual(json.loads(call["arguments"]), {field: "单独任务",**({"files":[]} if action=="computer" else {})})
                 body["tool_choice"] = "none"
                 with self.assertRaises(ValueError):
                     p.completion(body)
                 with self.assertRaises(ValueError):
                     p.completion(message("子任务", ["lab_shell"]))
+
+    def test_a_task_on_the_pc_waits_for_nobody_and_shows_what_it_does(self):
+        bridge=p.Bridge(1)
+        here,there=socket.socketpair();self.addCleanup(there.close)
+        def ask(op,caller=None):
+            p.ACTIVE.caller=caller
+            return bridge.exchange({"type":"job","target":"computer","op":op,"task":"a"*12,"command":"x","timeout":0})
+        with ThreadPoolExecutor(4) as pool:
+            for _ in range(4):bridge.pending[str(_)]=("job",None)  # All places for calculations are taken.
+            run=pool.submit(ask,"run",here)
+            first=bridge.outgoing.get(timeout=2)
+            self.assertTrue(first["live"])
+            bridge.accept({"request_id":first["request_id"],"event":"preview","shown":{"words":["现在是 5 MHz。"],"doing":""}})
+            with patch.object(p,"bridge",bridge,create=True):self.assertEqual(p.flow("0"*32,"pc")["pc"]["a"*12]["words"],["现在是 5 MHz。"])
+            told=pool.submit(ask,"tell")
+            second=bridge.outgoing.get(timeout=2)
+            bridge.accept({"request_id":second["request_id"],"told":True})
+            self.assertEqual(told.result(2)["told"],True)
+            # Nobody waits any more. The PC is not told to stop anything.
+            here.close()
+            with self.assertRaises(ConnectionError):run.result(3)
+            self.assertTrue(bridge.outgoing.empty())
+            self.assertEqual((bridge.tasks,bridge.shown),({},{}))
+            # It goes on there. Who asks for it again sees it like the first one.
+            again=pool.submit(ask,"wait")
+            third=bridge.outgoing.get(timeout=2)
+            self.assertEqual((third["op"],third["live"],list(bridge.tasks.values())),("wait",True,["a"*12]))
+            bridge.accept({"request_id":third["request_id"],"report":"fertig"})
+            self.assertEqual(again.result(2)["report"],"fertig")
 
     def test_selected_tool_is_preserved_and_a_child_cannot_delegate(self):
         for agent in ("codex","claude"):

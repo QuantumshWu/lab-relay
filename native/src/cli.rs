@@ -7,7 +7,7 @@ use std::io::Read;
 use std::os::windows::process::CommandExt;
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::process::{Child, Command, Stdio};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -16,7 +16,9 @@ const SESSION: &str = "LABRELAY_SESSION";
 const NO_WINDOW: u32 = 0x08000000;
 
 const BAD_PATH: &str = "请选择本机对应的 CLI 可执行文件或官方 npm 包中的入口脚本。不能使用命令、参数、网络路径或 .cmd 文件。";
-const BAD_VERSION: &str = "找到文件，但无法确认 CLI 版本。请在本机检查安装，或重新选择可运行的 CLI。";
+const NOWHERE: &str = "没有找到。请先安装，或者填写它的完整路径。";
+/// The first start of a large program can take long, a virus scanner reads all of it.
+const PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 20 });
 pub(crate) const OLD_CLAUDE: &str = "Claude Code 版本过旧。请在运行 LabTwin 的电脑上更新到 2.1.248 或更新版本。";
 
 #[derive(Clone, Copy, Eq, PartialEq, Debug)]
@@ -140,17 +142,27 @@ fn roots() -> Vec<PathBuf> {
     roots
 }
 
+fn normal(path:&Path)->bool{
+    local(path) && path.ancestors().all(|p|crate::workspace::check_link(p).is_ok())
+}
+fn dirs(path:&Path)->Vec<PathBuf>{
+    if !normal(path){return vec![]}
+    fs::read_dir(path).into_iter().flatten().flatten().take(256).map(|e|e.path())
+        .filter(|p|normal(p)&&p.is_dir()).collect()
+}
+
+// The Codex desktop app works with a CLI of its own, in a folder that gets another name with every version.
+fn bundled_codex(local_data:&Path)->Vec<PathBuf>{
+    let bin=local_data.join("OpenAI").join("Codex").join("bin");
+    let mut found:Vec<_>=dirs(&bin).into_iter().chain([bin]).map(|dir|dir.join("codex.exe"))
+        .filter(|p|normal(p)&&p.is_file()).map(|p|(fs::metadata(&p).and_then(|m|m.modified()).ok(),p)).collect();
+    found.sort_by(|a,b|b.0.cmp(&a.0));
+    found.into_iter().map(|x|x.1).collect()
+}
+
 // Windows Claude Desktop downloads a distinct CLI under Claude-Data. The
 // WindowsApps/app/claude.exe launcher is the GUI, never probe it as a CLI.
 fn bundled_claude(local_data:&Path,roaming:Option<&Path>)->Vec<PathBuf>{
-    fn normal(path:&Path)->bool{
-        local(path) && path.ancestors().all(|p|crate::workspace::check_link(p).is_ok())
-    }
-    fn dirs(path:&Path)->Vec<PathBuf>{
-        if !normal(path){return vec![]}
-        fs::read_dir(path).into_iter().flatten().flatten().take(256).map(|e|e.path())
-            .filter(|p|normal(p)&&p.is_dir()).collect()
-    }
     let mut roots=vec![local_data.join("Claude/claude-code")];
     if let Some(appdata)=roaming{roots.push(appdata.join("Claude/claude-code"));}
     for package in dirs(&local_data.join("Claude-Data")){
@@ -178,7 +190,11 @@ fn bundled_claude(local_data:&Path,roaming:Option<&Path>)->Vec<PathBuf>{
 }
 
 fn candidates(kind: Kind) -> Vec<PathBuf> {
-    let mut paths = if kind == Kind::Codex { store_codex() } else { Vec::new() };
+    let mut paths = Vec::new();
+    if kind == Kind::Codex {
+        if let Some(local) = env::var_os("LOCALAPPDATA") { paths.extend(bundled_codex(Path::new(&local))); }
+        paths.extend(store_codex());
+    }
     let archs = if cfg!(target_arch = "aarch64") { [("arm64","aarch64"),("x64","x86_64")] }
         else { [("x64","x86_64"),("arm64","aarch64")] };
     for root in roots() {
@@ -242,22 +258,52 @@ impl Entry {
         cmd
     }
 
-    fn version(&self, kind: Kind) -> Option<String> {
+    /// The version, or in plain words why the program did not say one.
+    fn version(&self, kind: Kind) -> Res<String> {
         let mut child = self.command().arg("--version")
-            .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+            .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()
+            .map_err(|e| format!("启动不了：{e}"))?;
+        let (out, err) = (Heard::from(child.stdout.take()), Heard::from(child.stderr.take()));
         let begin = Instant::now();
-        let success = loop {
+        let status = loop {
             match child.try_wait() {
-                Ok(Some(status)) => break status.success(),
-                Ok(None) if begin.elapsed() < Duration::from_secs(5) =>
-                    thread::sleep(Duration::from_millis(35)),
-                _ => { let _ = child.kill(); let _ = child.wait(); return None; }
+                Ok(Some(status)) => break status,
+                Ok(None) if begin.elapsed() < PATIENCE => thread::sleep(Duration::from_millis(35)),
+                _ => {
+                    let _ = child.kill(); let _ = child.wait();
+                    return Err(format!("启动后 {} 秒没有反应", PATIENCE.as_secs()));
+                }
             }
         };
-        if !success { return None; }
-        let mut text = String::new();
-        child.stdout.take()?.take(2048).read_to_string(&mut text).ok()?;
-        parse_version(kind, &text)
+        let (text, errors) = (out.text(), err.text());
+        let first = |s: &str| s.lines().map(str::trim).find(|l| !l.is_empty()).map(|l| crate::output::clean(l).chars().take(160).collect::<String>());
+        if !status.success() {
+            let code = status.code().map(|c| format!("（{c}）")).unwrap_or_default();
+            return Err(format!("启动后报错退出{code}{}", first(&errors).or(first(&text)).map(|s| format!("：{s}")).unwrap_or_default()));
+        }
+        parse_version(kind, &text).ok_or_else(|| format!("没有返回认得出的版本号{}", first(&text).map(|s| format!("：{s}")).unwrap_or_default()))
+    }
+}
+
+/// The beginning of what a program writes. Something it has started can hold the pipe open, so nobody waits for its end.
+struct Heard(Arc<Mutex<Vec<u8>>>, thread::JoinHandle<()>);
+impl Heard {
+    fn from(pipe: Option<impl Read + Send + 'static>) -> Self {
+        let kept = Arc::new(Mutex::new(Vec::new()));
+        let into = kept.clone();
+        Self(kept, thread::spawn(move || {
+            let (Some(mut pipe), mut buf) = (pipe, [0; 2048]) else { return; };
+            while let Ok(n) = pipe.read(&mut buf) {
+                if n == 0 { break; }
+                let mut to = into.lock().unwrap();
+                if to.len() < 2048 { to.extend_from_slice(&buf[..n]); }
+            }
+        }))
+    }
+    fn text(&self) -> String {
+        let begin = Instant::now();
+        while !self.1.is_finished() && begin.elapsed() < Duration::from_secs(1) { thread::sleep(Duration::from_millis(10)); }
+        String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
     }
 }
 
@@ -286,45 +332,56 @@ fn parse_version(kind: Kind, text: &str) -> Option<String> {
     None
 }
 
+/// The first program that works: the one set by hand, then the usual places. A path set by hand ends with an update
+/// that moves the program, so it is a wish and not a condition. If nothing works, every file is named with its reason.
 fn resolve(kind: Kind, custom: &str) -> Res<(Entry, String)> {
-    if !custom.is_empty() {
-        let entry = Entry::validate(kind, PathBuf::from(custom))?;
-        let version = entry.version(kind).ok_or(BAD_VERSION)?;
-        return Ok((entry, version));
+    let custom = (!custom.is_empty()).then(|| PathBuf::from(custom));
+    pick(kind, custom.iter().cloned().chain(candidates(kind).into_iter()
+        .filter(|p| custom.as_ref() != Some(p) && local(p) && p.is_file()).take(8)))
+}
+fn pick(kind: Kind, mut paths: impl Iterator<Item = PathBuf>) -> Res<(Entry, String)> {
+    let (mut old, mut tried) = (None, Vec::new());
+    // The first one nearly always works. Each of the others may take its time, so they are asked side by side.
+    let mut group: Vec<_> = paths.next().into_iter().collect();
+    while !group.is_empty() {
+        let asked: Vec<_> = group.into_iter().map(|path| thread::spawn(move || (path.display().to_string(),
+            Entry::validate(kind, path).and_then(|entry| { let version = entry.version(kind)?; Ok((entry, version)) })))).collect();
+        for (name, found) in asked.into_iter().filter_map(|t| t.join().ok()) {
+            match found {
+                Ok((entry, version)) if compatible(kind, &version) => return Ok((entry, version)),
+                Ok(found) => { old.get_or_insert(found); }
+                Err(reason) => tried.push(format!("{name}\n{reason}")),
+            }
+        }
+        group = paths.by_ref().collect();
     }
-    let mut old = None;
-    let mut detail = "未找到本机 CLI。请安装后重新打开 LabTwin，也可以在「机器人模型」或「配置助手」中指定 CLI 的完整路径。".to_string();
-    for path in candidates(kind).into_iter().filter(|p| local(p) && p.is_file()).take(8) {
-        let entry = match Entry::validate(kind, path) {
-            Ok(entry) => entry,
-            Err(reason) => { detail = reason; continue; }
-        };
-        let Some(version) = entry.version(kind) else { detail = BAD_VERSION.into(); continue; };
-        if compatible(kind, &version) { return Ok((entry,version)); }
-        old.get_or_insert((entry,version));
-    }
-    old.ok_or(detail)
+    old.ok_or_else(|| if tried.is_empty() { NOWHERE.into() } else { format!("找到了文件，但都用不了。\n{}", tried.join("\n")) })
 }
 
+/// A path somebody has just typed. Only this file counts.
 pub fn verify_entry(args:&Value)->Res<Value>{
     let kind=Kind::parse(args["kind"].as_str().unwrap_or_default())?;
     let custom=args["path"].as_str().filter(|s| !s.trim().is_empty()).ok_or(BAD_PATH)?;
-    let (_,version)=resolve(kind,custom)?;
+    let version=Entry::validate(kind,PathBuf::from(custom))?.version(kind)?;
     if !compatible(kind,&version){return Err(OLD_CLAUDE.into())}
     Ok(json!({"version":version}))
 }
 
-pub fn discover() -> Value {
-    Value::Array([Kind::Codex, Kind::Claude].into_iter().map(|kind| {
-        match resolve(kind,"") {
-            Ok((entry,version)) => {
-                let ok = compatible(kind, &version);
-                let detail = if ok { "已确认 CLI 版本。登录状态以实际调用为准。" } else { OLD_CLAUDE };
-                json!({"kind":kind.name(),"path":entry.path,"version":version,"available":ok,"detail":detail})
-            },
-            Err(detail) => json!({"kind":kind.name(),"path":"","version":"","available":false,"detail":detail}),
+/// What the window shows about a client: the program in use, or why there is none.
+pub fn locate(kind:&str,custom:&str)->Res<Value>{
+    let kind=Kind::parse(kind)?;
+    Ok(match resolve(kind,custom){
+        Ok((entry,version))=>{
+            let ok=compatible(kind,&version);
+            let moved=!custom.is_empty()&&entry.path!=Path::new(custom);
+            json!({"kind":kind.name(),"path":entry.path,"version":version,"available":ok,"moved":moved,"detail":if ok{""}else{OLD_CLAUDE}})
         }
-    }).collect())
+        Err(detail)=>json!({"kind":kind.name(),"path":"","version":"","available":false,"moved":false,"detail":detail}),
+    })
+}
+pub fn discover() -> Value {
+    let found=thread::scope(|s|["codex","claude"].map(|kind|s.spawn(move||locate(kind,""))).map(|t|t.join()));
+    Value::Array(found.into_iter().filter_map(|v|v.ok()?.ok()).collect())
 }
 
 /// Return a command for the already selected, validated local client. Callers
@@ -613,6 +670,51 @@ mod tests {
     }
 
     #[test]
+    fn codex_desktop_moves_its_program_with_every_version(){
+        let base=env::temp_dir().join(format!("labtwin-codex-{}",std::process::id()));
+        let bin=base.join("OpenAI").join("Codex").join("bin");
+        for (n,folder) in ["1111aaaa","2222bbbb","3333cccc"].iter().enumerate(){
+            fs::create_dir_all(bin.join(folder)).unwrap();
+            if n==2{fs::write(bin.join(folder).join("rg.exe"),b"MZ").unwrap();continue}
+            let file=bin.join(folder).join("codex.exe");
+            fs::write(&file,b"MZ").unwrap();
+            fs::File::options().write(true).open(&file).unwrap()
+                .set_modified(std::time::SystemTime::now()-Duration::from_secs(if n==0{60}else{7200})).unwrap();
+        }
+        let paths=bundled_codex(&base);
+        assert!(paths.len()==2&&paths[0].ends_with("1111aaaa/codex.exe")&&paths[1].ends_with("2222bbbb/codex.exe"));
+        fs::remove_dir_all(base).unwrap();
+        assert!(bundled_codex(Path::new(r"C:\no such folder")).is_empty());
+    }
+
+    #[test]
+    fn a_program_that_does_not_work_is_named_and_the_next_one_is_used(){
+        let dir=env::temp_dir().join(format!("labtwin-pick-{}",std::process::id()));
+        let place=|name:&str,program:&str|{
+            let file=dir.join(name).join("codex.exe");
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            if program.is_empty(){fs::write(&file,b"MZ").unwrap()}else{fs::copy(crate::system(program).get_program(),&file).unwrap();}
+            file
+        };
+        // No program at all, one that fails, one that answers something else. A path that has gone comes first.
+        let gone=dir.join("gone").join("codex.exe");
+        let paths=vec![gone.clone(),place("broken",""),place("fails",r"System32\where.exe"),place("other",r"System32\whoami.exe")];
+        let shown=pick(Kind::Codex,paths.clone().into_iter()).err().unwrap();
+        for p in &paths{assert!(shown.contains(&p.display().to_string()),"{shown}")}
+        assert!(shown.contains("启动不了")&&shown.contains("启动后报错退出（"),"{shown}");
+        assert_eq!(pick(Kind::Codex,std::iter::empty()).err().unwrap(),NOWHERE);
+        // With one that works at the end nothing of this matters. This one is only there with Codex installed.
+        if let Ok((entry,version))=resolve(Kind::Codex,""){
+            let found=pick(Kind::Codex,paths.into_iter().chain([entry.path.clone()])).unwrap();
+            assert!(found.0.path==entry.path&&found.1==version);
+            let found=locate("codex",gone.to_str().unwrap()).unwrap();
+            assert!(found["available"]==true&&found["moved"]==true&&found["path"]==json!(entry.path));
+            assert!(verify_entry(&json!({"kind":"codex","path":gone})).is_err());
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn cli_names_and_absolute_paths_only() {
         for bad in [r"codex.exe",r"\\fileserver\folder\codex.exe",r"C:codex.exe",
             r"C:\bin\..\codex.exe",r"C:\bin\codex.exe:stream",r#"C:\tool\"codex.exe""#] {
@@ -630,7 +732,9 @@ mod tests {
 
     #[test]
     fn version_contains_only_a_cli_version() {
-        assert_eq!(parse_version(Kind::Codex,"codex-cli 0.178.0-alpha.5\r\n").as_deref(),Some("0.178.0-alpha.5"));
+        for version in ["0.178.0-alpha.5","0.180.0-alpha.5.1","0.181.0"]{
+            assert_eq!(parse_version(Kind::Codex,&format!("codex-cli {version}\r\n")).as_deref(),Some(version));
+        }
         assert_eq!(parse_version(Kind::Claude,"2.1.232 (Claude Code)").as_deref(),Some("2.1.232"));
         assert!(parse_version(Kind::Claude,"codex-cli 0.178.0").is_none());
         assert!(parse_version(Kind::Codex,"codex-cli 1.2.3 token=other").is_none());
@@ -715,6 +819,6 @@ mod tests {
     fn installed_msix_version_only() {
         let paths = store_codex();
         assert!(paths.into_iter().any(|path| Entry::validate(Kind::Codex,path)
-            .is_ok_and(|entry| entry.version(Kind::Codex).is_some())));
+            .is_ok_and(|entry| entry.version(Kind::Codex).is_ok())));
     }
 }

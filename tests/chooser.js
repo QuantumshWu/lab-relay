@@ -1,8 +1,10 @@
   try{
     await until("installed",()=>find("配置助手"),22000)
     const pick=async(label,want,shot)=>{
-      const control=document.querySelector('select[aria-label="'+label+'"]')
-      if(!control||control.disabled)throw Error("combo")
+      const control=await until("combo",()=>{
+        const c=document.querySelector('select[aria-label="'+label+'"]')
+        return c&&!c.disabled&&visible(c.parentElement)?c:null
+      },20000)
       control.dispatchEvent(new MouseEvent("mousedown",{button:0,bubbles:true,cancelable:true}))
       const rows=await until("list",()=>{
         const items=[...document.querySelectorAll(".select-list .select-row")].filter(visible)
@@ -20,20 +22,17 @@
     await pick("推理强度",null,"effortchoices")
     await click("Claude Code")
 
-    await pick("模型","opus")
+    await pick("模型",null)
     await pick("推理强度","high")
     await pick("本机权限","Auto")
     await pick("速度","标准")
     await trace("claudechoices")
     await click("测试连接")
-    await until("auth",()=>{
-       if(document.querySelector(".native-preview"))throw Error("approval")
-       if(document.body.innerText.includes("助手未能完成任务"))throw Error("client")
-       return find("已收到")
-    },45000)
-    await click("已收到")
-
-    await until("done",()=>find("详情")&&find("部署"),25000)
+    await until("connected",()=>{
+       const text=document.body.innerText
+       if(text.includes("没有通过"))throw Error("client")
+       return /连接正常，\d+ 秒收到了模型的回答/.test(text)
+    },60000)
     await trace("claudeautosuccess")
     marker("pass")
   }catch(e){marker("failure-"+e.message)}

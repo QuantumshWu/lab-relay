@@ -15,7 +15,8 @@ use std::os::windows::process::CommandExt;
 type Res<T> = Result<T, String>;
 #[path="tex.rs"] pub(crate) mod tex;
 #[path="runner.rs"] mod runner;
-#[path="machine.rs"] mod machine;
+#[path="machine.rs"] pub(crate) mod machine;
+#[path="computer.rs"] mod computer;
 pub(crate) use runner::run_job;
 const HOST: &str = "npipe:////./pipe/docker_engine";
 const LIMIT: usize = 512 * 1024;
@@ -401,8 +402,8 @@ impl Target {
             gateway.is_none_or(|t|t.join().unwrap_or(false))
         });
         if !down{return Err("停止失败，请刷新实例状态。".into())}
-        // The last job may still be saving. A program on this PC is not ended
-        // from here, an instrument could be left half-way.
+        // The last job may still be saving. What it does on this PC itself is
+        // ended by its own process (machine.rs).
         let start=Instant::now();
         let (left,held)=loop{
             let state=(self.end_jobs(),lease.is_none()&&busy(&self.root));
@@ -410,7 +411,7 @@ impl Target {
             thread::sleep(Duration::from_millis(500));
         };
         if project.work.is_some_and(|c|!self.stop(&[c.id],"60",120))||left{return Err("停止失败，请刷新实例状态。".into())}
-        Ok(if held{"已停止该实例，知识与配置已保留。它在这台电脑上启动的程序仍在运行，没有被中断，最多 3 分钟后结束。请核对实验状态。"}
+        Ok(if held{"已停止该实例，知识与配置已保留。它在这台电脑上的任务仍在运行，还没有停下。请核对实验状态。"}
             else{"已停止该实例，知识与配置已保留。"})
     }
 

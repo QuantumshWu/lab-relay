@@ -1,12 +1,14 @@
-"""Consent to PowerShell, messages sent while a task runs, long output. No model, account, network or container."""
+"""Work on the PC itself, messages sent while a task runs, long output. No model, account, network or container."""
 import asyncio
 import importlib.util
+import itertools
 import json
 import os
 from pathlib import Path
 import re
 import socket
 import sys
+import tempfile
 import threading
 import time
 from types import SimpleNamespace as N
@@ -18,129 +20,183 @@ spec=importlib.util.spec_from_file_location("lab_shell",POLICY/"lab_shell.py",su
 plugin=importlib.util.module_from_spec(spec)
 sys.modules[spec.name]=plugin
 spec.loader.exec_module(plugin)
-from lab_shell import audience,delivery,feishu_actions as office,live,research
+from lab_shell import audience,delivery,feishu_actions as office,inbox,live,research
+
+FOLDER=tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+
+
+def store(case):
+    """An inbox of its own."""
+    box=inbox.Store(Path(FOLDER.name)/(case.id()+".sqlite3"))
+    p=patch.object(inbox,"STORE",box);p.start();case.addCleanup(p.stop);case.addCleanup(lambda:(box.pool.shutdown(),box.db.close()))
+    return box
+
 
 ASK={"platform":"feishu","user_id":"ou_admin","user_name":"林","chat_id":"oc_lab","chat_type":"group","thread_id":"omt_a","message_id":"om_ask"}
-SCRIPT="Get-ChildItem D:\\data -Filter *.h5 |\r\n  Select-Object Name # <at user_id='all'></at> [x](https://example.invalid)"
 
 
-class HostConsent(unittest.TestCase):
+class OnThePC(unittest.TestCase):
+    """What a person may let the robot do on the PC itself. The PC decides again. Nothing has to be confirmed in the chat."""
     def setUp(self):
-        self.policy={"users":["ou_member"],"groups":[],"operators":["ou_operator"],"admins":["ou_admin","ou_second"],"blocked":[],"sandbox":False}
-        office.PENDING.clear();getattr(office,"WINDOW",{}).clear();delivery.TURNS.clear()
-        self.addCleanup(delivery.TURNS.clear)
+        self.policy={"users":["ou_member"],"groups":[],"operators":["ou_operator"],"admins":["ou_admin"],"blocked":[],"sandbox":False}
+        office.JOBS.clear();delivery.TURNS.clear();self.addCleanup(delivery.TURNS.clear);self.addCleanup(office.JOBS.clear)
+        self.store=store(self)
+        self.sent=[];self.reply={"status":0,"output":"done"};self.files={"数据/run 1.csv":b"1,2","RUN 1.csv":b"3"}
+        def post(path,data,timeout,token=None):
+            self.sent.append((data,timeout))
+            return json.loads(json.dumps(self.reply))
+        def work(name,data=None,*,ctx=None,**more):
+            if data is not None:self.files[name]=data
+            elif name not in self.files:raise office.Problem("工作文件不可用。")
+            return self.files[name]
         self.ctx=dict(ASK)
-        for p in (patch.dict(os.environ,FEISHU_APP_ID="cli_lab",FEISHU_ALLOWED_USERS="ou_owner",LABTWIN_OWNER_KEY=""),
-                  patch.object(audience,"policy",lambda:self.policy),patch.object(office,"identity",lambda:self.ctx)):
-            p.start();self.addCleanup(p.stop)
-        self.api=patch.object(office,"api",return_value={"message_id":"om_card"}).start()
-        self.job=patch.object(research,"post",return_value={"status":0,"output":"done"}).start()
-        self.addCleanup(patch.stopall)
+        for q in (patch.dict(os.environ,FEISHU_APP_ID="cli_lab",FEISHU_ALLOWED_USERS="ou_owner",LABTWIN_OWNER_KEY=""),
+                  patch.object(audience,"policy",lambda:self.policy),patch.object(office,"identity",lambda:self.ctx),
+                  patch.object(research,"post",post),patch.object(office,"work_file",work)):
+            q.start();self.addCleanup(q.stop)
         os.environ["LABTWIN_OWNER_KEY"]=plugin.caller({"user_id":"ou_owner"})[0]
+        self.turn=delivery.begin(N(message_id="om_ask",text="把失谐设到 5 MHz",source=N(**ASK)))
 
-    def call(self,command=SCRIPT,tool="host",**who):
-        self.ctx={**ASK,**who}
-        delivery.TURNS.clear()
-        delivery.begin(N(message_id=self.ctx["message_id"],text="",source=N(**self.ctx)))
-        field="command" if tool=="host" else "request"
-        return json.loads(getattr(research,tool)({field:command}))
+    def call(self,kind,**args):
+        job=live.Job(self.ctx,kind,None,self.turn,m=self.turn.first)
+        return json.loads(getattr(research,kind.removeprefix("lab_"))(args,job=job)),job
 
-    def say(self,word,code,**who):
-        return plugin.on_admitted(platform="feishu",text=word+" "+code,source={**ASK,"message_id":"om_answer",**who})
+    def test_who_may_use_the_pc_follows_the_list_of_the_owner(self):
+        for uid,reach in (("ou_owner","all"),("ou_admin","all"),("ou_operator","programs"),("ou_member",""),("ou_other","")):
+            self.assertEqual(live.reach(self.turn,{**ASK,"user_id":uid}),reach,uid)
+        self.policy["computer"]=True  # Saved since the level means the whole PC.
+        self.assertEqual(live.reach(self.turn,{**ASK,"user_id":"ou_operator"}),"all")
+        self.assertEqual(live.reach(self.turn,{**ASK,"user_id":"ou_owner","is_bot":True}),"")
+        self.turn.first.quiet=True  # Nobody has asked the robot for anything.
+        self.assertEqual(live.reach(self.turn,ASK),"")
+        self.assertIn("没有让你做事",self.call("lab_computer",task="x")[0]["error"])
+        self.turn.first.quiet=False
+        for rules in ({},{**self.policy,"sandbox":True}):
+            with patch.object(audience,"policy",lambda:rules):self.assertEqual(live.reach(self.turn,{**ASK,"user_id":"ou_owner"}),"")
+        self.assertEqual(self.sent,[])
 
-    def shown(self):
-        body=self.api.call_args.kwargs["body"]
-        text,=json.loads(body["content"])["body"]["elements"]
-        self.assertEqual((body["msg_type"],text["text"]["tag"]),("interactive","plain_text"))
-        return text["text"]["content"]
+    def test_a_task_goes_to_the_pc_with_its_files_and_without_a_question(self):
+        self.reply={"report":"现在是 5 MHz","agent":"Codex","files":{"图.png":"cG5n"}}
+        said,job=self.call("lab_computer",task='{"folder":"D:/lab/control","task":"把失谐设到 5 MHz"}',files=["数据/run 1.csv","RUN 1.csv","RUN 1.csv"])
+        (order,limit),=self.sent
+        self.assertEqual({k:order[k] for k in ("target","op","task","command","folder","timeout","files")},{"target":"computer","op":"run","task":job.id,
+            "command":"把失谐设到 5 MHz","folder":"D:/lab/control","timeout":0,"files":{"run 1.csv":"MSwy","_RUN 1.csv":"Mw=="}})
+        self.assertIsNone(limit)
+        self.assertEqual((said["report"],self.files[said["files"][0]]),("现在是 5 MHz",b"png"))
+        self.assertRegex(said["files"][0],r"^windows-[0-9a-f]{8}/图\.png$")
+        self.assertEqual(self.call("lab_computer",task="看看串口")[0]["agent"],"Codex")
+        self.assertEqual((self.sent[-1][0]["folder"],self.sent[-1][0]["command"]),("","看看串口"))
+        self.reply={"status":0,"output":"done"}
+        self.assertEqual(self.call("lab_host",command="Get-Date")[0],{"status":0,"output":"done","files":[]})
+        self.call("lab_instrument",request='{"op":"list"}')
+        self.assertEqual([d["target"] for d,_ in self.sent],["computer","computer","windows","instrument"])
+        # Whether something may be running decides about the next step.
+        self.assertIn("没有开始",self.call("lab_computer",task="x",files=["fehlt.csv"])[0]["error"])
+        self.assertEqual(len(self.sent),4)
+        # A long name keeps its end, and the PC takes it.
+        self.files["长"*90+".csv"]=b"5"
+        self.call("lab_computer",task="x",files=["长"*90+".csv"])
+        name,=self.sent[-1][0]["files"]
+        self.assertTrue(name.endswith("长.csv") and 100<len(name.encode())<=160)
 
-    def code(self):
-        return re.search("回复「确认 ([0-9a-f]{8})」",self.shown())[1]
+    def test_a_break_costs_time_and_no_result(self):
+        """The PC goes on by itself and keeps the result. The robot asks for it again and never sends the task twice."""
+        broken=[ConnectionResetError(),research.urllib.error.HTTPError("x",502,"",{},None)]
+        def post(path,data,timeout,token=None):
+            self.sent.append(data)
+            if broken:raise broken.pop()
+            return {"report":"扫完了","files":{"a.csv":"MQ==","b.csv":"Mg=="},"folder":"D:/out"}
+        kept=research.office.work_file
+        def full(name,data=None,**more):
+            if name.endswith("b.csv"):raise office.Problem("工作文件不可用。")
+            return kept(name,data,**more)
+        with patch.object(research,"post",post),patch.object(research.time,"sleep"),patch.object(office,"work_file",full):
+            said,job=self.call("lab_computer",task="扫一遍")
+        self.assertEqual([(d["op"],d["task"]) for d in self.sent],[("run",job.id),("wait",job.id),("wait",job.id)])
+        # One file that finds no place takes nothing else with it.
+        self.assertEqual((said["report"],[f[-5:] for f in said["files"]],said["not_received"]),("扫完了",["a.csv"],["b.csv"]))
+        job.result=said
+        self.assertIn("这些文件没有收下，还在这台电脑的 D:/out：b.csv",job.view()["output"])
 
-    def test_gateway_shows_the_exact_command_and_sends_nothing(self):
-        result=self.call()
-        self.job.assert_not_called()
-        self.assertEqual(self.api.call_args.args,("POST","im/v1/messages/om_ask/reply"))
-        text=self.shown()
-        self.assertIn("以下 PowerShell：\n\n"+SCRIPT.replace("\r\n","\n")+"\n\n回复「确认 ",text)
-        self.assertIn("群里需 @ 机器人",text)
-        # The model learns that it has to wait, not the code.
-        self.assertTrue(result["waiting_for_user"])
-        self.assertNotIn(self.code(),json.dumps(result))
-        self.call()
-        self.assertEqual(self.api.call_count,1)
-        self.call(message_id="om_later")
-        self.assertEqual((self.api.call_count,self.api.call_args.args[1]),(2,"im/v1/messages/om_later/reply"))
-        self.call("Get-Date\rRemove-Item x",chat_type="p2p",chat_id="oc_private")
-        self.assertIn("Get-Date\nRemove-Item x",self.shown())
-        self.assertNotIn("群里",self.shown())
-        self.job.assert_not_called()
+    def test_the_next_run_of_the_robot_finds_its_tasks_again(self):
+        self.reply={"report":"扫完了，共 5 点"}
+        def notes():return [json.loads(r[0]) for r in self.store.do("select note from tasks").result()]
+        def begin(mid,text):
+            self.ctx={**ASK,"message_id":mid}
+            turn=delivery.begin(N(message_id=mid,text=text,source=N(**self.ctx)))
+            job=live.Job(self.ctx,"lab_computer",None,turn,m=turn.first)
+            job.target=(None,None,"oc_lab",mid,{},self.ctx)
+            research.computer({"task":text},job=job)
+            return job.id
+        open_,answered=begin("om_open","把失谐扫一遍"),begin("om_answered","扫完告诉我")
+        self.assertEqual([n["id"] for n in notes()],[open_,answered])
+        # The robot starts anew. One question has its answer already, the other one is asked again.
+        office.JOBS.clear();delivery.TURNS.clear();self.sent.clear();self.ctx=dict(ASK)
+        box=N(adapter="bot",open={"om_open":N(answer="")});told=[]
+        async def start():
+            for note in notes():live.recover(box,note)
+        with patch.object(delivery,"send_background",side_effect=lambda target,text,*a:told.append((target[1:4],text)) or True):
+            asyncio.run(start())
+            jobs=list(office.JOBS.values())
+            for j in jobs:j.done.wait(3)
+            until=time.monotonic()+3
+            while len(notes())>1 and time.monotonic()<until:time.sleep(.02)
+        self.assertEqual({(d["op"],d["task"]) for d,_ in self.sent},{("wait",open_),("wait",answered)})
+        self.assertEqual([t for t,_ in told],[("bot","oc_lab","om_answered")]);self.assertIn("扫完了，共 5 点",told[0][1])
+        self.assertEqual([n["id"] for n in notes()],[open_])
+        # The model reads which task is there and takes its result.
+        turn=delivery.begin(N(message_id="om_open",text="把失谐扫一遍",source=N(**{**ASK,"message_id":"om_open"})))
+        note=live.take_over(turn)
+        self.assertTrue(open_ in note and "已经结束" in note and "把失谐扫一遍" in note and answered not in note,note)
+        self.assertEqual(live.take_over(turn),"")
+        with patch.object(live,"control",return_value={"to":0}):
+            self.assertEqual(live.ask_job("wait",{**ASK,"message_id":"om_open"},open_)["report"],"扫完了，共 5 点")
+            live.close(turn)
+        self.assertEqual(notes(),[])
 
-    def test_only_the_author_in_the_same_place_opens_the_window(self):
-        foreign={"action":"handled","reply":"该确认已过期或不属于当前用户和会话。"}
-        self.call();code=self.code()
-        for who in ({"user_id":"ou_second"},{"chat_id":"oc_other"},{"thread_id":"omt_b"},{"thread_id":""},{"is_bot":True}):
-            with self.subTest(who):self.assertEqual(self.say("确认",code,**who),foreign)
-        self.assertEqual(self.say("确认","0"*8),foreign)
-        self.assertTrue(self.call()["waiting_for_user"])
-        self.job.assert_not_called()
-        # The message reaches the model, which repeats the call. The confirmation itself runs nothing.
-        self.assertIsNone(self.say("确认",code))
-        self.job.assert_not_called()
-        self.assertEqual(self.say("确认",code),foreign)
-        for command in (SCRIPT,"Get-Date"):self.assertEqual(self.call(command,message_id="om_answer")["output"],"done")
-        sent=[c.args[1] for c in self.job.call_args_list]
-        self.assertEqual([(s["target"],s["command"]) for s in sent],[("windows",SCRIPT),("windows","Get-Date")])
-        self.assertEqual(self.api.call_count,1)
-        for who in ({"user_id":"ou_second"},{"chat_id":"oc_other"},{"thread_id":"omt_b"}):
-            with self.subTest(who):self.assertTrue(self.call(message_id="om_more",**who)["waiting_for_user"])
-        self.assertEqual(self.job.call_count,2)
+    def test_further_words_and_a_stop_reach_the_task(self):
+        gate=threading.Event();self.reply={"told":True}
+        job=live.Job(ASK,"lab_computer",lambda job:gate.wait(5) and '{"stopped":true,"report":"只扫了一半"}',self.turn,m=self.turn.first)
+        job.start()
+        with patch.object(live,"control",return_value={"to":0}),patch.object(office,"authorized",return_value=True):
+            # Words that were not meant for the robot change nothing there.
+            self.turn.first.quiet=True
+            for op in ("tell","drop"):
+                with self.assertRaisesRegex(office.Problem,"没有让你做事"):live.ask_job(op,ASK,job.id,"停在 7 就行")
+            self.assertEqual(self.sent,[]);self.turn.first.quiet=False
+            self.assertEqual(live.ask_job("tell",ASK,job.id,"改成 7 MHz")["told"],job.id)
+            self.assertEqual((self.sent[-1][0]["op"],self.sent[-1][0]["task"],self.sent[-1][0]["command"]),("tell",job.id,"改成 7 MHz"))
+            self.reply={"error":"这个任务已经结束，没有收到补充。"}
+            with self.assertRaisesRegex(office.Problem,"没有收到补充"):live.ask_job("tell",ASK,job.id,"x")
+            threading.Timer(.3,gate.set).start()
+            self.assertEqual(live.ask_job("drop",ASK,job.id),{"ended":job.id,"stopped":True,"report":"只扫了一半"})
+        self.assertEqual((self.sent[-1][0]["op"],job.state),("stop","已结束"))
 
-    def test_code_and_window_expire(self):
-        now=time.monotonic()
-        def at(seconds):return patch.object(time,"monotonic",return_value=now+seconds)
-        with at(0):self.call()
-        code=self.code()
-        with at(601):
-            self.assertIn("已过期",self.say("确认",code)["reply"])
-            self.call()
-        self.assertEqual(self.api.call_count,2)
-        with at(602):self.assertIsNone(self.say("确认",self.code()))
-        with at(2400):self.assertEqual(self.call()["output"],"done")
-        with at(2403):self.assertTrue(self.call()["waiting_for_user"])
-        self.assertEqual((self.api.call_count,self.job.call_count),(3,1))
-        self.assertEqual(self.say("取消",self.code()),{"action":"handled","reply":"已取消。"})
-        self.assertFalse(office.PENDING)
+    def test_a_second_task_does_not_wait_in_silence_behind_the_first(self):
+        gate=threading.Event();self.addCleanup(gate.set)
+        first=live.Job(ASK,"lab_computer",lambda job:gate.wait(5) and "{}",self.turn,m=self.turn.first);first.about="扫 9 个点";first.start()
+        said,_=self.call("lab_computer",task="只扫 3 个点")
+        self.assertEqual((said["busy"],self.sent),([{"task":first.id,"about":"扫 9 个点"}],[]))
+        self.assertIn("没有开始",said["note"])
+        self.assertEqual(self.call("lab_host",command="Get-Date")[0]["output"],"done")  # Beside it.
+        self.ctx={**ASK,"user_id":"ou_owner"}  # Another person has a client of their own.
+        self.assertNotIn("busy",self.call("lab_computer",task="x")[0])
+        self.ctx=dict(ASK);gate.set();first.done.wait(3)
+        self.assertNotIn("busy",self.call("lab_computer",task="x")[0])
 
-    def test_nothing_is_run_or_left_open_without_a_complete_post(self):
-        self.api.side_effect=office.Problem("飞书请求中断。")
-        self.assertEqual(self.call()["error"],"命令没有执行，也未能发给本人确认。飞书请求中断。")
-        self.api.reset_mock(side_effect=True)
-        for bad in ("#"*3501,"Get-Date \u202etxt.exe","Get-Date\x1b[8m; hidden","Get\u200b-Date"):
-            with self.subTest(bad[:20]):self.assertIn("无法完整展示",self.call(bad)["error"])
-        self.api.assert_not_called()
-        self.job.assert_not_called()
-        self.assertFalse(office.PENDING)
-
-    def test_the_host_still_refuses_and_programs_are_not_asked_about(self):
-        self.assertEqual(self.call('{"op":"list"}',"instrument")["output"],"done")
-        for who in ("ou_operator","ou_member"):self.assertEqual(self.call(user_id=who)["output"],"done")
-        self.policy["sandbox"]=True
-        self.assertEqual(self.call()["output"],"done")
-        self.api.assert_not_called()
-        self.assertEqual([c.args[1]["target"] for c in self.job.call_args_list],["instrument"]+["windows"]*3)
-        # The owner is asked as well, and so is everybody while the policy cannot be read.
-        self.policy["sandbox"]=False
-        self.assertTrue(self.call(user_id="ou_owner")["waiting_for_user"])
-        self.policy={}
-        self.assertTrue(self.call(user_id="ou_owner",thread_id="omt_c")["waiting_for_user"])
-        self.assertEqual(self.job.call_count,4)
+    def test_the_card_shows_what_happens_there(self):
+        job=live.Job(ASK,"lab_computer",None,self.turn,m=self.turn.first);job.state="运行中"
+        self.turn.began=True;self.turn.first.seen=True
+        def card(pc):return live.view(self.turn,self.turn.first,{"step":{},"to":0,"say":{"0":"我先看激光器现在的失谐。"},"pc":{job.id:pc}})[0].split(" · 已用")[0].removesuffix("…")
+        self.assertEqual(card({}),"我先看激光器现在的失谐。\n\n正在电脑上操作")
+        self.assertEqual(card({"words":["现在是 7.5 MHz。","准备改成 5 MHz。"],"doing":"lab · set_detuning"}),"现在是 7.5 MHz。\n准备改成 5 MHz。\n\n正在电脑上操作（lab · set_detuning）")
+        self.assertEqual(card({"words":["password: abc"],"doing":""}),"我先看激光器现在的失谐。\n\n正在电脑上操作")
 
 
 class Added(unittest.IsolatedAsyncioTestCase):
     """Whatever is written during a task reaches the model or gets an answer of its own. No wording decides about it."""
     def setUp(self):
-        delivery.TURNS.clear();office.JOBS.clear()
+        delivery.TURNS.clear();office.JOBS.clear();store(self)
         self.addCleanup(delivery.TURNS.clear);self.addCleanup(office.JOBS.clear)
         self.state={"step":{},"to":0,"say":{}}
         for p in (patch.dict(os.environ,FEISHU_APP_ID="cli_lab"),patch.object(office,"authorized",return_value=True),patch.object(office,"identity",return_value=ASK),
@@ -215,6 +271,24 @@ class Added(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((self.cards[event.message_id],[m.seen for m in runs.added]),("正在停止…",[False,True]))
         self.assertFalse((await self.write("算别的"))[0])  # It is a new question.
 
+    async def test_the_stop_command_reaches_the_pc_after_the_answer_as_well(self):
+        gate=threading.Event();told=[]
+        def tell(job,op,text="-"):
+            told.append((op,job.id))
+            if len(told)>1:gate.set()  # The first one gets lost.
+        turn=self.turn()
+        job=live.Job(ASK,"lab_computer",lambda job:gate.wait(9) and '{"stopped":true}',turn,m=turn.first);job.start()
+        other=live.Job({**ASK,"user_id":"ou_second"},"lab_computer",lambda job:gate.wait(9) and "{}");other.start()
+        live.close(turn);delivery.TURNS.clear()  # The answer is out: it goes on and reports by itself.
+        async def render(adapter,m,text,files):self.cards[m.mid]=text
+        with patch.object(research,"tell_pc",tell),patch.object(delivery,"render",render),patch.object(job.done,"wait",side_effect=lambda t=None:time.sleep(.05)):
+            taken,event=await self.write("/stop")
+        self.assertTrue(taken and job.done.is_set() and job.taken and {i for _,i in told}=={job.id})
+        self.assertEqual(self.cards[event.message_id],"已停止。已经完成的操作不会自动撤销。")
+        self.assertFalse((await self.write("/stop"))[0])  # Nothing is left that could stop.
+        with patch.object(live.time,"monotonic",side_effect=itertools.count(0,7)):
+            self.assertIn("还没有确认",await live.stopped([N(done=threading.Event())]))
+
     async def test_a_card_only_shows_the_work_on_its_own_message(self):
         turn=self.turn();self.step(turn)
         def seen(**state):
@@ -258,25 +332,25 @@ class Added(unittest.IsolatedAsyncioTestCase):
                 gate.set()
 
     async def test_the_model_can_really_end_what_runs(self):
-        """Its request hangs up. provider.py then tells the computer, which removes the container and answers. Only then has it ended."""
+        """The computer answers when it has really ended. Only then has it ended for the model."""
         turn=self.turn();self.step(turn);gate=threading.Event()
-        for kind,ends in (("lab_shell",True),("lab_delegate",True),("lab_host",False),("lab_instrument",False)):
+        for kind,pc in (("lab_shell",False),("lab_delegate",False),("lab_computer",True),("lab_host",True),("lab_instrument",True)):
             with self.subTest(kind):
                 here,there=socket.socketpair();self.addCleanup(here.close);self.addCleanup(there.close);there.settimeout(.3)
                 def work(job):
                     job.line=here
-                    if ends:
-                        there.settimeout(5);there.recv(1);time.sleep(.5);return '{"error":"ended"}'
-                    gate.wait(5);return "{}"
+                    if pc:gate.wait(5);return '{"stopped":true}'
+                    there.settimeout(5);there.recv(1);time.sleep(.5);return '{"error":"ended"}'
                 gate.clear()
                 job=live.Job(ASK,kind,work,turn,m=turn.first);job.start()
                 while not job.line:await asyncio.sleep(.02)
-                said=await asyncio.to_thread(live.ask_job,"drop",ASK,job.id)
-                self.assertEqual((said.get("ended"),job.done.is_set()),(job.id,True) if ends else (None,False))
-                if not ends:
+                # On the PC it does not hang on the connection. It is told.
+                with patch.object(research,"tell_pc",side_effect=lambda *a:gate.set()) as told:
+                    said=await asyncio.to_thread(live.ask_job,"drop",ASK,job.id)
+                    self.assertEqual([c.args[1] for c in told.call_args_list],["stop"] if pc else [])
+                self.assertEqual((said["ended"],job.done.is_set(),job.state,job.taken,said.get("stopped",False)),(job.id,True,"已结束",True,pc))
+                if pc:
                     with self.assertRaises(TimeoutError):there.recv(1)
-                gate.set();await asyncio.to_thread(job.done.wait,3)
-                self.assertEqual((job.state,job.taken),("已结束",True) if ends else ("已完成",False))
         # What still waits for its place does not start any more.
         ran=[];job=live.Job(ASK,"background",lambda job:ran.append(1) or "{}",slots=threading.BoundedSemaphore(1))
         job.slots.acquire();job.start();live.ask_job("drop",ASK,job.id);job.slots.release()

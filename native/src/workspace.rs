@@ -13,7 +13,7 @@ const SOUL: &str = "published/SOUL.md";
 const SECRET: &str = "state/.env";
 const INITIAL: &str = "FEISHU_ALLOW_ALL_USERS=false\nGATEWAY_ALLOW_ALL_USERS=false\n";
 mod grants;
-pub(crate) use grants::{execution,machine_enabled,Role};
+pub(crate) use grants::{execution,machine_enabled,Reach,Role};
 const MAX_FILE: u64 = 16 * 1024 * 1024;
 
 fn io_error(e: io::Error) -> String {

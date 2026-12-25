@@ -68,7 +68,7 @@ class WorkspaceAPI(unittest.IsolatedAsyncioTestCase):
             with patch.object(research,"current",return_value=ALICE),patch.object(actions,"work_file",work),patch.object(research,"run",run), \
                  patch.object(research,"caller",return_value=("a"*64,False)),patch.object(research,"post",return_value={"status":0,"files":{"out 1.csv":"MSwy"}}):
                 made=json.loads(research.report({"source":source}))
-                pc=json.loads(research.local_task({"request":"{}"},"instrument","request"))
+                pc=json.loads(research.instrument({"request":"{}"},job=types.SimpleNamespace(kind="lab_instrument",id="a"*12,ctx=ALICE,m=None)))
         finally:delivery.TURNS.clear()
         self.assertRegex(made["files"][0],r"^report-[0-9a-f]{8}/T1 拟合\.pdf$")
         with research.zipfile.ZipFile(research.io.BytesIO(files[made["source_zip"]])) as z:

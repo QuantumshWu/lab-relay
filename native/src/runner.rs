@@ -2,7 +2,7 @@
 //! image, UID, mounts, network and command. User programs travel on stdin.
 use super::{cli,executable,watched,hidden,inspect_runtime,image,workspace,Target,Res,NOT_INSTALLED,FOREIGN};
 use serde_json::{Value,json};
-use std::{io::Write,process::Stdio,sync::atomic::{AtomicBool,Ordering},thread,time::{Duration,Instant}};
+use std::{io::Write,path::PathBuf,process::Stdio,sync::atomic::{AtomicBool,Ordering},thread,time::{Duration,Instant}};
 
 fn key(input:&Value)->Option<&str>{
     input.as_str().filter(|s|s.len()==64 && s.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)))
@@ -16,23 +16,34 @@ fn volume(project:&str,role:&str,sub:&str,dest:&str,read_only:bool)->String{
     format!("type=volume,source={project}_{role},destination={dest},volume-subpath={sub},volume-nocopy{flag}")
 }
 
-/// `given_up`: nobody waits for the result any more. The container is removed. What runs on this computer or an instrument
-/// is never cut off halfway.
-pub(crate) fn run_job(id:&str,req:&Value,given_up:&AtomicBool)->Res<Value>{
+/// A job that does not go into a container. `client` is the Codex or Claude Code of this robot.
+pub(crate) fn on_this_pc(root:PathBuf,client:(String,String,Value),lease:std::fs::File,req:&Value,given_up:&AtomicBool,preview:&dyn Fn(Value))->Res<Value>{
+    let own=|k:&str|req[k].as_str().unwrap_or("").to_owned();
+    let text=|k:&str|key(&req[k]).map(str::to_owned).ok_or("工作请求无效。");
+    let target=own("target");
+    if !matches!(target.as_str(),"computer"|"windows"|"instrument"){return Err(FOREIGN.into())}
+    // A robot that has not been renewed yet has no names for its tasks.
+    let task=if req["task"].is_null(){own("request_id")}else{own("task")};
+    let order=super::machine::Order{root,scope:text("scope")?,actor:text("actor")?,target,task,text:own("command"),folder:own("folder").trim().into(),
+        files:req["files"].clone(),seconds:req["timeout"].as_u64().unwrap_or(180),client};
+    super::machine::handle(order,req["op"].as_str().unwrap_or("run"),lease,given_up,preview)
+}
+/// `given_up`: nobody waits for the result any more. The container is removed. What runs on this PC itself goes on (machine.rs).
+pub(crate) fn run_job(id:&str,req:&Value,given_up:&AtomicBool,preview:&dyn Fn(Value))->Res<Value>{
     let scope=key(&req["scope"]).ok_or("工作目录编号无效。")?;
-    let seconds=req["timeout"].as_u64().filter(|n|(1..=3600).contains(n)).ok_or("超时参数错误。")?;
+    // What runs on this PC itself can be without a limit.
+    let seconds=req["timeout"].as_u64().filter(|n|(1..=3600).contains(n)||*n==0&&!req["target"].is_null()).ok_or("超时参数错误。")?;
     let program=req["command"].as_str().filter(|s|!s.trim().is_empty()&&s.len()<=262144&&!s.contains('\0'))
         .ok_or("请输入不超过 256 KB 的命令。")?;
     workspace::verify_runtime(id).map_err(|_|"机器人的运行文件正在更新或已变化，这次没有执行。请在 LabTwin 中核对这台机器人。")?;
     let target=Target{root:workspace::path_for(id)?,exe:executable().ok_or(NOT_INSTALLED)?,project:format!("labrelay-{id}")};
-    let _lease=super::job_lease(&target.root,false)?;
+    let lease=super::job_lease(&target.root,false)?;
     let actor=key(&req["actor"]).ok_or("缺少飞书发言人身份。")?;
-    let (role,machine,pin)=workspace::execution(&target.root,actor)?;
+    let (role,_,pin)=workspace::execution(&target.root,actor)?;
     if role==workspace::Role::Blocked{return Err("此账号已停用。".into())}
     let privileged=role==workspace::Role::Admin;
     if !req["target"].is_null(){
-        if !machine{return Err("沙盒隔离已开启，或当前发言者没有实验操作权限。".into())}
-        return super::machine::execute(&target.root,scope,actor,&req["target"],program,privileged,seconds)
+        return on_this_pc(target.root,crate::model::link(id)?,lease,req,given_up,preview)
     }
     let uid=member(req)?;
     let image_id=inspect_runtime(&target.exe,image::TAG)?.ok_or("缺少运行镜像，这次没有执行。请在 LabTwin 中重新部署这台机器人。")?;

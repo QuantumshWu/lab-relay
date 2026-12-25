@@ -208,7 +208,8 @@ fn boot()->Result<(),String>{
           break;
         }
         if smoke && !matches!(req["op"].as_str(),Some("manual"|"create"|"list"|"skills"|"publish"|"rollback"|"skill"|"backup"|"restore"|"access")){continue}
-        if matches!(req["op"].as_str(),Some("chatCatalog"|"chatSync"|"refreshBotName"|"status"|"probe"|"start"|"stop"|"setup"|"checkUpdate"|"installUpdate"|"updateRobot"|"permissions"|"models"|"claudeStatus")){
+        if matches!(req["op"].as_str(),Some("chatCatalog"|"chatSync"|"refreshBotName"|"status"|"probe"|"start"|"stop"|"setup"|"checkUpdate"|"installUpdate"|"updateRobot"|"permissions"|"models"|"claudeStatus"
+          |"agentDiscover"|"agentLocate"|"agentVerifyEntry"|"agentTest")){
           // ZIP indexing, Docker, GitHub and the clients can take time. Keep window messages responsive.
           let dest=proxy.clone();
           std::thread::spawn(move||{tell(&dest,Signal::Reply(answer(&req)));});
@@ -447,7 +448,7 @@ fn main(){
         println!("{}",cli::discover());return
     }
     if env::args().nth(1).as_deref()==Some("--check-model"){
-        let result=model::check(&env::args().nth(2).unwrap_or_default(),&env::args().nth(3).unwrap_or_default());
+        let result=model::check(&env::args().nth(2).unwrap_or_default(),&env::args().nth(3).unwrap_or_default(),&Value::Null);
         match result{
             Ok(v)=>{println!("{v}");std::process::exit(0)}
             Err(e)=>{println!("{}",json!({"error":e}));std::process::exit(1)}

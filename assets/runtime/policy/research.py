@@ -3,21 +3,21 @@ Only selected context is passed to a child. It can request Bash in the work
 directory of the conversation, never tools for messaging or delegation.
 """
 import base64
+import contextlib
 import http.client
 import io
 import json
 import os
-from pathlib import Path
+from pathlib import Path,PurePosixPath
 import re
 import secrets
 import shlex
 import time
-import unicodedata
 import urllib.error
 import urllib.request
 import zipfile
 
-from . import attachments, audience, cards, delivery, feishu_actions as office, run, caller, clip
+from . import attachments, delivery, feishu_actions as office, run, caller, clip
 
 SHELL={"type":"function","function":{"name":"lab_shell","description":
     "Execute a complete Bash program in the work directory of the conversation. Return status and output.",
@@ -42,12 +42,11 @@ a concise Chinese handoff including assumptions, units, numerical checks, plot e
 file names. Aim for fewer than 1200 Chinese characters. Do not paste full code, TeX or arrays
 of sampled points into the handoff. The parent agent typesets the report from your verified results.
 If the task is underspecified, identify missing inputs; do not claim experimental verification."""
-WAITING={"waiting_for_user":True,"instruction":"命令尚未执行。网关已把完整命令和确认方法发给本人。请结束本轮，只说明正在等待本人确认，不要代为确认，也不要换一种写法再试。本人确认后会有新消息，届时再调用一次。"}
 
 def post(path,data,timeout,token=None):
     """A question to provider.py. What it never got, for want of the computer behind it, is sent when that is back."""
     from . import live
-    until=time.monotonic()+(0 if path=="live" else timeout)
+    until=time.monotonic()+(0 if path=="live" else timeout or 1380)
     while True:
         try:return send(path,data,timeout,token)
         except urllib.error.URLError as e:
@@ -60,7 +59,7 @@ class Line(http.client.HTTPConnection):
         super().connect()
         from . import live
         job=live.WORK.get()
-        if job:
+        if job and job.kind not in live.OUTSIDE:
             job.line=self.sock
             if job.over:raise ConnectionAbortedError("the job has ended")
 
@@ -73,7 +72,7 @@ def send(path,data,timeout,token=None):
     req=urllib.request.Request("http://127.0.0.1:18761/v1/"+path,
         data=json.dumps(data,ensure_ascii=False).encode(),headers=headers)
     with urllib.request.build_opener(urllib.request.ProxyHandler({}),Lines()).open(req,timeout=timeout) as res:
-        return json.loads(res.read(4_200_000))
+        return json.loads(res.read())
 
 def current():
     ctx=office.identity()
@@ -86,56 +85,81 @@ def encode(obj):
     return json.dumps(obj,ensure_ascii=False,separators=(",",":"))
 
 
-def host(args,**kwargs):
-    return local_task(args,"windows","command")
+def computer(args,job=None,**kwargs):
+    """A Codex or Claude Code of the owner that works on the PC itself, with everything that is set up there."""
+    task,folder=args.get("task"),""
+    with contextlib.suppress(ValueError,TypeError):
+        given=json.loads(task)
+        if isinstance(given,dict) and isinstance(given.get("task"),str):task,folder=given["task"],str(given.get("folder") or "")
+    return on_pc("lab_computer",task,job,folder,args.get("files"))
 
 
-def consent(ctx,actor,private,command):
-    """A document the model has read must not be able to start PowerShell on the owner's computer. The gateway
-    itself shows the command to its author, who agrees once per session. None means that the job may be sent."""
-    rules=audience.policy()
-    owner=actor==os.getenv("LABTWIN_OWNER_KEY") or ctx["user_id"] in rules.get("admins",[])
-    # The host refuses these with its own sentence. An unreadable policy says nothing about the host, so ask.
-    if rules and (rules.get("sandbox") is not False or not owner) or office.window(ctx):return None
-    if len(command)>3500 or any(unicodedata.category(c) in ("Cc","Cf") and c not in "\t\r\n" for c in command):
-        return {"error":"脚本过长或含不可见字符，无法完整展示给本人确认。请改用更短的脚本。"}
-    asked=(ctx["user_id"],ctx["chat_id"],command,ctx.get("thread_id") or "",ctx["message_id"])
-    with office.LOCK:
-        if any(v[0]>time.monotonic() and v[1:]==asked for v in office.PENDING.values()):return WAITING
-    code=""
-    try:
-        code=office.issue(command,ctx)
-        text=("将在这台电脑上执行以下 PowerShell：\n\n"+"\n".join(command.splitlines())+"\n\n回复「确认 "+code+"」后，接下来 30 分钟内你在本会话要求的本机命令不再逐条询问。"
-              "回复「取消 "+code+"」放弃。"+("" if private else "群里需 @ 机器人，")+"十分钟内有效。")
-        # A plain-text card shows the command literally. A text message would interpret tags and links in it.
-        office.api("POST","im/v1/messages/"+office.ident(ctx["message_id"],"om_")+"/reply",
-            body={"msg_type":"interactive","content":encode(cards.card(cards.bare(text))),"uuid":secrets.token_hex(16)})
-        return WAITING
-    except Exception as e:
-        office.PENDING.pop(code,None)
-        return {"error":"命令没有执行，也未能发给本人确认。"+(str(e) if isinstance(e,office.Problem) else "")}
+def host(args,job=None,**kwargs):return on_pc("lab_host",args.get("command"),job)
 
 
-def instrument(args,**kwargs):
-    return local_task(args,"instrument","request")
+def instrument(args,job=None,**kwargs):return on_pc("lab_instrument",args.get("request"),job)
 
 
-def local_task(args,target,field):
-    """Only the parent Hermes turn can request Windows, never a child tool."""
+def order(job,op,text="-",folder="",files=None):
+    """A task on the PC, or a word to one that runs. The PC itself looks up what this person may do there."""
+    actor,private=caller(job.ctx)
+    return {"target":{"lab_computer":"computer","lab_host":"windows","lab_instrument":"instrument"}[job.kind],"op":op,"task":job.id,
+        "actor":actor,"private":private,"scope":office.workspace_id(job.ctx),"timeout":0,"command":text,"folder":folder,"files":files or {}}
+
+
+def on_pc(kind,text,job,folder="",names=None):
+    from . import live
     try:
         ctx=current()
-        actor,private=caller(ctx)
-        if set(args)!={field} or not isinstance(args[field],str) or not 0<len(args[field].strip())<=32768:
-            raise ValueError()
-        if target=="windows" and (answer:=consent(ctx,actor,private,args[field])):return encode(answer)
-        result=post("job",{"target":target,"actor":actor,"private":private,
-            "scope":office.workspace_id(ctx),"timeout":180,"command":args[field]},1380)
-        files=result.pop("files",None) or {}
-        folder="windows-"+secrets.token_hex(4)
-        for name,data in files.items():office.work_file(folder+"/"+name,base64.b64decode(data,validate=True),ctx=ctx)
-        return encode({**result,"files":[folder+"/"+name for name in files]})
-    except Exception:
-        return encode({"error":"未能确认本机操作结果。请先核对当前状态，不要自动重复执行。"})
+        if not job or job.kind!=kind:raise office.Problem("当前会话不能使用这台电脑。")
+        if job.m and job.m.quiet:raise office.Problem("这条消息没有让你做事，不能为它使用这台电脑。")
+        if not isinstance(text,str) or not text.strip() or len(text.encode())>200_000:raise office.Problem("请写明任务，不超过 200 KB。")
+        # One client works for a conversation, like one window on that computer.
+        others=[j for j in live.at_work(ctx) if j is not job and j.kind==kind=="lab_computer"]
+        if others:return encode({"busy":[{"task":j.id,"about":j.about} for j in others],"note":"这个任务没有开始。电脑上的 Codex 或 Claude Code 还在为这个会话做上面的任务，"
+            "一次只做一件。要给它补充或改要求，用 tell。不用它做完了，先用 drop。要等它做完，用 wait。与它无关、可以同时做的事，用 host。"})
+        files={}
+        for path in dict.fromkeys(n for n in names or [] if isinstance(n,str)):
+            leaf=re.sub(r'[<>:"/\\|?*\x00-\x1f]',"_",PurePosixPath(path).name).strip(". ") or "file"
+            while len(leaf.encode())>140:leaf=leaf[1:]  # The end of a name says what it is.
+            while leaf.lower() in {n.lower() for n in files}:leaf="_"+leaf
+            files[leaf]=base64.b64encode(office.work_file(path,ctx=ctx)).decode()
+        if sum(map(len,files.values()))>37_400_000:raise office.Problem("要带过去的文件合计不能超过 28 MB。")
+        request=order(job,"run",text,folder,files)
+        live.remember(job,text)
+    except office.Problem as e:return encode({"error":str(e)+"任务没有开始。"})
+    except Exception:return encode({"error":"任务没有开始。请核对内容后再试。"})
+    return result_of(job,request)
+
+
+def again(job):
+    """A task that the last run of the robot has left on the PC."""
+    return result_of(job,order(job,"wait"))
+
+
+def result_of(job,request):
+    """What works on the PC itself has no limit of time. It does not end with a connection, and the PC keeps its result.
+    So after a break the robot only asks for it again."""
+    while True:
+        try:
+            result=post("job",request,None)
+            break
+        except urllib.error.HTTPError as e:
+            if e.code<500:return encode({"error":"这台电脑没有接受这个任务，它没有开始。"})
+        except Exception:pass
+        time.sleep(1)
+        request=order(job,"wait")
+    place="windows-"+secrets.token_hex(4);got=[];lost=[]
+    for name,data in (result.pop("files",None) or {}).items():
+        try:office.work_file(place+"/"+name,base64.b64decode(data,validate=True),ctx=job.ctx);got.append(place+"/"+name)
+        except Exception:lost.append(name)
+    if lost:result["not_received"]=lost[:20]
+    return encode({**result,"files":got})
+
+
+def tell_pc(job,op,text="-"):
+    """Further words for a task on the PC, or its end."""
+    return post("job",order(job,op,text),30)
 
 
 def delegate(args,job=None,**kwargs):
@@ -254,9 +278,14 @@ def register(ctx):
         "parameters":{"type":"object","properties":{"agent":{"type":"string","enum":["codex","claude"]},
         "task":{"type":"string"}},"required":["agent","task"],"additionalProperties":False}},
         handler=live.patient("lab_delegate",delegate),check_fn=lambda:True,default_platforms=("feishu",))
+    ctx.register_tool(name="lab_computer",toolset="lab_shell",schema={"name":"lab_computer",
+        "description":"Give a task to a Codex or Claude Code that works on the computer this robot was set up on, with everything that is set up there. files are workspace files it needs.",
+        "parameters":{"type":"object","properties":{"task":{"type":"string"},"files":{"type":"array","items":{"type":"string"}}},
+        "required":["task"],"additionalProperties":False}},
+        handler=live.patient("lab_computer",computer),check_fn=lambda:True,default_platforms=("feishu",))
     for name,field,desc,func in [
-        ("lab_host","command","Windows PowerShell on the designated computer. Only for an explicit request by an Owner-level person with isolation off. The gateway asks that person once per session. If the result says so, end the turn and call again after the confirmation. Never delegate hardware control to a coding tool.",host),
-        ("lab_instrument","request",'Lab program registered on this machine. Isolation must be off. Use JSON {"op":"list"} first, then {"op":"run","program":"id","input":{}}. Honor hardware limits. Do not repeat side effects.',instrument),
+        ("lab_host","command","Windows PowerShell on the computer this robot was set up on.",host),
+        ("lab_instrument","request",'A program that the owner of that computer has prepared. Use JSON {"op":"list"} first, then {"op":"run","program":"id","input":{}}.',instrument),
         ("lab_report","source",r"Typeset a complete self-contained XeLaTeX document. Default to article with \usepackage[short]{labtwin} or book with \usepackage{labtwin}. Follow a requested alternative template. Use pgfplots or TikZ for inline figures. Returns the PDF in files and the editable source as source_zip.",report)]:
         ctx.register_tool(name=name,toolset="lab_shell",schema={"name":name,"description":desc,"parameters":{
             "type":"object","properties":{field:{"type":"string"}},"required":[field],"additionalProperties":False}},

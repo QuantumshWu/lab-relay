@@ -152,7 +152,7 @@ export function maintenance(host:HTMLElement,p:Instance,ctrl:Ops,state:Result|un
     row(dockBtn("check",ctrl),space(),dockBtn("stop",ctrl),action(state?.running?"重建服务":"启动服务",()=>ctrl.run("start"),"primary")))
   const files=group("实例与数据",[folder,backup],list(line("运行标识","labrelay-"+p.id+"  ·  "+__IMAGE__),
     line("本机知识","版本 v"+p.version+"。修改后请重建服务并新开会话，确认内容更新。"),
-    line("运行限制","无宿主机终端与 Docker 管理权限。每个容器上限 2 CPU、2 GiB 内存。")))
+    line("运行限制","容器不能打开这台电脑的终端，也不能管理 Docker。每个容器上限 2 CPU、2 GiB 内存。")))
   const panel=group("本次操作记录",[],words(history.join('\n')||"此窗口尚无运行记录。诊断只汇总容器日志中的状态线索。","review log"),
     note("未收到回复时，依次检查进程、长连接、应用发布、该应用的 Open ID、模型与回传。每次复测请换一个标记。"))
   host.replaceChildren(two(col(gateway,files),col(panel,group("离线与迁移",[],note("电脑休眠时，其他设备不会代答。离线期间的消息可能丢失。迁机前先停止旧实例，在新主机导入备份并重新授权。"),action("查看接入配置",()=>ctrl.go("access"))))))

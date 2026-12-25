@@ -684,7 +684,14 @@ pub fn active()->bool{jobs().as_ref().is_some_and(|j|j.lock().running)}
 pub fn handle(op:&str,a:&Value)->Res<Value>{
     match op{
         "agentDiscover"=>Ok(cli::discover()),
+        "agentLocate"=>cli::locate(&field(a,"kind"),&field(a,"custom")),
         "agentVerifyEntry"=>cli::verify_entry(a),
+        // One short question. It changes nothing, and nothing is saved.
+        "agentTest"=>{
+            let kind=field(a,"kind");
+            let settings=crate::preferences::selection(&kind,&field(a,"custom"),&a["settings"])?;
+            crate::model::check(&kind,&field(a,"custom"),&settings)
+        },
         "agentLast"=>checkpoint(),
         "agentStart"=>start(task_config(a)?),
         "agentPreview"=>Ok(json!({"text":prompt(&task_config(a)?)?})),

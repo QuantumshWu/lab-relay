@@ -1,4 +1,4 @@
-# LabTwin 1.7.7
+# LabTwin 1.7.8
 
 **[下载 LabTwin.exe · Windows x64](https://github.com/QuantumshWu/lab-relay/releases/latest/download/LabTwin.exe)**　[快速入门](docs/start.md) · [版本与校验值](VERIFICATION.md)
 
@@ -29,7 +29,7 @@ GitHub 公开版不含机构邀请。拿到实验室内部版的同学可以在�
 
 Owner 级成员可以说「安装需要的系统包和 Python 包，再跑一次」，或要求修改并测试 Hermes 的 Python 源码。系统修改随任务结束保存。通过测试后可在私聊发送 `!hermes apply`，再用 `!hermes reload` 重新加载，使用 `!hermes status` 核对。冲突、重载和回退见[运行说明](docs/runtime.md)。
 
-直接发送 `!run python -c "import scipy; print(scipy.__version__)"`，或让机器人用自然语言完成计算。前者不经过模型，后者由 Hermes 调用已选的本机客户端生成判断或工具请求。每次执行在独立的 Linux 容器中进行，按使用者和会话挂入相应工作目录。可用 !bg 提交后台命令。详见[多人使用和科研报告](docs/research.md)。关闭沙盒后，只有获授权的成员能通过专用工具运行本机实验程序。Windows 命令只对 Owner 级开放。
+直接发送 `!run python -c "import scipy; print(scipy.__version__)"`，或让机器人用自然语言完成计算。前者不经过模型，后者由 Hermes 调用已选的本机客户端生成判断或工具请求。每次执行在独立的 Linux 容器中进行，按使用者和会话挂入相应工作目录。可用 !bg 提交后台命令。详见[多人使用和科研报告](docs/research.md)。关闭沙盒后，实验操作和 Owner 级成员可以让机器人操作这台电脑，像远程桌面一样使用上面的程序、文件和已配好的 MCP。
 
 ## 使用条件
 
@@ -53,7 +53,7 @@ Owner 级成员可以说「安装需要的系统包和 Python 包，再跑一次
 
 界面使用 TypeScript，`ui/zlc/` 复用 Zou_lab_control_v3 的 `apps/desktop/ui/src/fluent`、`scale.ts`、`tokens.css` 和 `fluent.css`。参考检出版本为 `bd443faef5d3fee01078bf2bbe6f3a1313ee6136`。未引用实验控制、采集或仪器后端。对外分发源码前请核对组件授权。
 
-Rust 宿主使用 Tao、Wry 和 WebView2，程序内嵌界面、任务技能与运行模板。Codex 通过 app-server 接入，Claude Code 使用双向 stream-json 和本次进程专属的 MCP 工具。操作助手沿用本机客户端和登录，并使用本次选择的权限模式。普通部署直接调用 Windows 适配器。飞书问答使用独立的无宿主机执行工具的模型进程，工作命令通过 Hermes 插件送到 Linux 容器。直接点击「部署」会使用本机检查，不调用配置助手规划。输入文字后点击「发送」则由配置助手处理。
+Rust 宿主使用 Tao、Wry 和 WebView2，程序内嵌界面、任务技能与运行模板。Codex 通过 app-server 接入，Claude Code 使用双向 stream-json 和本次进程专属的 MCP 工具。操作助手沿用本机客户端和登录，并使用本次选择的权限模式。普通部署直接调用 Windows 适配器。飞书问答使用独立的无宿主机执行工具的模型进程，工作命令通过 Hermes 插件送到 Linux 容器。沙盒关闭且发言人获授权时，电脑上的任务另由一个有完整权限的 Codex 或 Claude Code 进程完成。直接点击「部署」会使用本机检查，不调用配置助手规划。输入文字后点击「发送」则由配置助手处理。
 
 在 Windows x64 使用 Node.js 24、PowerShell 7、Rust MSVC、Visual Studio C++ Build Tools 和 Windows SDK。有相邻的 v3 开发环境时，构建脚本可复用对应工具。Cargo 构建缓存单独存放。
 

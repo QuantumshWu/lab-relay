@@ -25,7 +25,7 @@ LIMIT = 2_000_000
 FRAME = 40_000_000  # With pictures. The text part keeps the limit above.
 MAX_SOURCE = 150_000
 MAX_PDF = 4_000_000
-MAX_REPLY = MAX_PDF + 4096
+MAX_REPLY = FRAME  # With files from the PC.
 
 
 def send_frame(value):
@@ -60,6 +60,7 @@ class Live:
         self.place=""  # Of the conversation. Nobody else continues its session.
         self.open=[0]  # The numbers of the messages that wait for an answer. The model has read all of them.
         self.quiet=[]  # Those of them that nobody waits for. An empty answer means that the robot says nothing.
+        self.reach=""  # What the person may use on the PC: nothing, the prepared "programs", or "all".
         self.to=0  # The one that the last step was for.
         self.step={}  # The part that is written so far. Empty while the model thinks.
         self.say={}  # What the model said last, by message.
@@ -76,6 +77,8 @@ class Live:
 
 def flow(token,op="status"):
     if not isinstance(token,str) or not re.fullmatch("[a-f0-9]{32}",token):raise ValueError("invalid route")
+    pc=dict(getattr(globals().get("bridge"),"shown",{}))
+    if op=="pc":return {"pc":pc}
     with ROUTE_LOCK:
         if op=="close":
             ROUTES.pop(token,None)
@@ -92,13 +95,13 @@ def flow(token,op="status"):
                 if one.request:
                     owner,key=one.request
                     owner.interrupt(key)
-        return {**r.view(),"helper":r.helper.view(),"stopped":r.stopped}
+        return {**r.view(),"helper":r.helper.view(),"stopped":r.stopped,"pc":pc}
 
 
 STOPPED={"role":"assistant","content":"已停止接收后续操作。"},"stop"
 
 
-def routed_completion(body,token,open=None,place="",quiet=()):
+def routed_completion(body,token,open=None,place="",quiet=(),reach=""):
     if not token:return completion(body)
     flow(token)
     coder=bool(body.get("labtwin_coder"))
@@ -106,7 +109,7 @@ def routed_completion(body,token,open=None,place="",quiet=()):
     r=turn.helper if coder else turn
     r.step={}
     if open:turn.open=open
-    if not coder:turn.quiet=list(quiet)
+    if not coder:turn.quiet,turn.reach=list(quiet),reach
     if place:turn.place=place
     r.place=turn.place
     deadline=body.get("labtwin_deadline") if coder else None
@@ -155,6 +158,8 @@ class Bridge:
         self.quick_waiting = deque()
         self.pending = {}
         self.preview = {}
+        self.tasks = {}  # On the PC, by request.
+        self.shown = {}  # What each of them says and does.
         self.outgoing = queue.Queue()  # What is pending limits it.
         self.closed = False
 
@@ -163,15 +168,19 @@ class Bridge:
         answer = queue.Queue(maxsize=1)
         frame = {**payload, "request_id": key}
         # For whom something is said in a group: a short question that must not wait for long tasks.
-        lane = "quick" if payload.get("quick") else payload["type"]
+        lane = "quick" if payload.get("quick") else "pc" if payload.get("target") else payload["type"]
         active=getattr(ACTIVE,"current",None) if lane=="completion" else None
         budget=getattr(ACTIVE,"deadline",None) if active else None
-        caller=getattr(ACTIVE,"caller",None) if active or lane=="job" else None
+        caller=getattr(ACTIVE,"caller",None) if active or lane in ("job","pc") else None
         def bounded(seconds):
             return seconds if budget is None else max(0,min(seconds,budget-time.monotonic()))
         if active and not payload.get("coder") and not payload.get("learn"):frame["live"]=True
         if lane=="job":
             waiting,width,timeout=self.job_waiting,4,payload["timeout"]+245
+        elif lane=="pc":
+            # It has a thread of its own on the PC and may take hours. Words for it must not wait behind anything.
+            waiting,width,timeout=deque(),256,float("inf")
+            if payload["op"] in ("run","wait"):frame["live"]=True;self.tasks[key]=payload["task"]
         elif lane=="quick":
             waiting,width,timeout=self.quick_waiting,2,self.reply_timeout
         elif lane=="compile":
@@ -240,11 +249,12 @@ class Bridge:
             with self.changed:
                 self.pending.pop(key, None)
                 self.preview.pop(key,None)
+                self.shown.pop(self.tasks.pop(key,None),None)
                 self.changed.notify_all()
 
     def interrupt(self,key):
         # The computer ends the model step, or removes the container of the
-        # command. An operation of its own or of an instrument is never cut off.
+        # command. A task on the PC itself ends by a request of its own (research.py).
         with self.changed:
             if key in self.pending:self.outgoing.put({"type":"cancel","request_id":key})
 
@@ -253,7 +263,9 @@ class Bridge:
         if not isinstance(key, str) or not re.fullmatch("[0-9a-f]{32}", key):
             raise ValueError("bad response id")
         if frame.get("event")=="preview":
-            with self.changed:active=self.preview.get(key)
+            with self.changed:
+                active=self.preview.get(key)
+                if key in self.tasks and isinstance(frame.get("shown"),dict):self.shown[self.tasks[key]]=frame["shown"]
             if active:
                 with ROUTE_LOCK:
                     if active.request==(self,key) and not active.stopped:
@@ -333,8 +345,8 @@ def asked(messages):
     return "\n".join(reversed(said))
 
 
-TOOLS={"lab_shell":"shell","lab_reference":"reference","lab_delegate":"delegate","lab_host":"host","lab_instrument":"instrument",
-       "lab_report":"report","lab_feishu":"feishu"}
+TOOLS={"lab_shell":"shell","lab_reference":"reference","lab_delegate":"delegate","lab_computer":"computer","lab_host":"host",
+       "lab_instrument":"instrument","lab_report":"report","lab_feishu":"feishu"}
 
 
 def row(item):
@@ -446,7 +458,7 @@ def ask(rows,flags,knowledge="",live=None):
             at=next((n for n in range(len(rows)-1,0,-1) if marks[n-1] in TALKS),0)
             if at and TALKS[marks[at-1]].extra<=EXTRA:talk=TALKS.pop(marks[at-1])
         if not talk and flags["coder"]:live.say.clear()  # Another helper.
-    def step(talk,new,goes_on=False,shows=True):
+    def step(talk,new,goes_on=False,shows=True,**more):
         new=[dict(r) for r in new]
         if knowledge and knowledge!=talk.knowledge:
             new.insert(next((i for i,r in enumerate(new) if r["role"] not in ("system","developer")),0),{"role":"tool","content":knowledge})
@@ -454,14 +466,15 @@ def ask(rows,flags,knowledge="",live=None):
         # A session that reads everything again gets the pictures of the present question. It can open earlier ones.
         since=0 if goes_on else max((i for i,r in enumerate(new) if r["role"]=="user"),default=0)
         media=attachments.media(new,side,talk.shown,since)
-        reply=exchange({**flags,"messages":new,**({"media":media} if media and shows else {}),
+        reply=exchange({**flags,**more,"messages":new,**({"media":media} if media and shows else {}),
                         **({"session":talk.id} if stays else {}),**({"continues":True} if goes_on else {})})
         return reply,reply.get("code") if reply.get("action")=="error" else None,bool(media)
     if talk:
         reply,code,_=step(talk,rows[at:],True)
         if code!="gone":return reply,talk
     talk=afresh(place);reply,code,media=step(talk,rows)
-    if code in PASSING:talk=afresh(place);reply,code,media=step(talk,rows)
+    # A model that answers in plain words once more means them for the person.
+    if code in PASSING:talk=afresh(place);reply,code,media=step(talk,rows,words=True)
     if code in REFUSED and media:
         note={"role":"developer","content":"The attached pictures or recordings could not be delivered. Say so plainly and answer what is possible without them."}
         talk=afresh(place);reply,code,_=step(talk,[*rows,note],shows=False)
@@ -471,6 +484,8 @@ def ask(rows,flags,knowledge="",live=None):
 def completion(body):
     rows,flags,answers=convert(body)
     live=getattr(ACTIVE,"current",None)
+    reach=live.reach if live else ""
+    flags.update({k:flags[k] and reach=="all" for k in ("computer","host")},instrument=flags["instrument"] and reach!="")
     knowledge=""
     if flags["reference"] and not flags["learn"] and not flags["coder"]:
         try:
@@ -519,6 +534,7 @@ def spoken(reply,flags,answers,live):
         return {"role":"assistant","content":say,"tool_calls":[{"type":"function","id":"call_"+uuid.uuid4().hex,
                 "function":{"name":name,"arguments":json.dumps(arguments,ensure_ascii=False)}}]},"tool_calls"
     if action in ("codex","claude") and flags["delegate"]:return call("lab_delegate",agent=action,task=value)
+    if action=="computer" and flags[action]:return call("lab_computer",task=value,files=reply.get("files") or [])
     fields = {"host":"command", "instrument":"request", "report":"source", "feishu":"request", "reference":"id", "shell":"command"}
     if action in fields and flags[action]:return call("lab_"+action,**{fields[action]:value})
     if action!="answer":
@@ -570,7 +586,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self.connection.settimeout(20)
             n=int(self.headers.get("Content-Length","0"))
-            if n<1 or n>LIMIT:
+            if n<1 or n>(FRAME if job else LIMIT):
                 return self.result({"ok":False,"error":"Request too large."} if compile_report
                                    else {"error":{"message":"Request too large."}},413)
             body=json.loads(self.rfile.read(n))
@@ -578,11 +594,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self.result(flow(body.get("token"),body.get("op","status")))
             if job:
                 if not isinstance(body,dict):return self.result({"error":"无效的工作请求。"},400)
-                host=body.get("target") in ("windows","instrument")
-                fields={"command","scope","actor","private","timeout","target" if host else "uid"}
-                if (set(body)!=fields or (host and body["timeout"]!=180)
-                    or (not host and (type(body["uid"]) is not int or not 20000<=body["uid"]<=59999))
-                    or type(body["timeout"]) is not int or not 1<=body["timeout"]<=3600
+                pc=body.get("target") in ("computer","windows","instrument")
+                fields={"command","scope","actor","private","timeout",*(("target","op","task","folder","files") if pc else ("uid",))}
+                if (set(body)!=fields or type(body["timeout"]) is not int
+                    or (pc and (body["timeout"]!=0 or body["op"] not in ("run","wait","tell","stop") or not isinstance(body["files"],dict)
+                        or not isinstance(body["folder"],str) or not isinstance(body["task"],str) or not re.fullmatch("[a-f0-9]{8,64}",body["task"])))
+                    or (not pc and (not 1<=body["timeout"]<=3600 or type(body["uid"]) is not int or not 20000<=body["uid"]<=59999))
                     or type(body["private"]) is not bool or not isinstance(body["command"],str)
                     or not 0<len(body["command"].encode())<=256*1024
                     or not all(isinstance(body[k],str) and re.fullmatch("[a-f0-9]{64}",body[k]) for k in ("actor","scope"))):
@@ -603,7 +620,8 @@ class Handler(BaseHTTPRequestHandler):
             ACTIVE.caller=self.connection
             ACTIVE.usage=None
             waiting,quiet=([int(n) for n in (self.headers.get("X-LabTwin-"+k) or "").split(",") if n.isdigit()] for k in ("Open","Quiet"))
-            msg, finish=routed_completion(body,self.headers.get("X-LabTwin-Turn"),waiting,self.headers.get("X-LabTwin-Place") or "",quiet)
+            msg, finish=routed_completion(body,self.headers.get("X-LabTwin-Turn"),waiting,self.headers.get("X-LabTwin-Place") or "",quiet,
+                self.headers.get("X-LabTwin-Reach") or "")
             usage=counted(ACTIVE.usage)
             stream=bool(body.get("stream"))
             fields={"id":"chatcmpl-"+uuid.uuid4().hex, "created":int(time.time()), "model":MODEL,

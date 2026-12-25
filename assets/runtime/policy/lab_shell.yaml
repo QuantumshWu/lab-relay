@@ -7,6 +7,7 @@ provides_tools:
   - lab_reference
   - lab_feishu
   - lab_delegate
+  - lab_computer
   - lab_host
   - lab_instrument
   - lab_report

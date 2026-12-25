@@ -4,7 +4,8 @@ from playwright.sync_api import sync_playwright
 root=Path(__file__).resolve().parents[1]
 with sync_playwright() as playwright:
     installed=list((Path.home()/"AppData/Local/ms-playwright").glob("chromium_headless_shell-*/**/*headless*shell.exe"))
-    browser=playwright.chromium.launch(headless=True,executable_path=str(installed[-1]) if installed else None)
+    # The window has scroll bars that take room. Without them the layout is another one.
+    browser=playwright.chromium.launch(headless=True,ignore_default_args=["--hide-scrollbars"],executable_path=str(installed[-1]) if installed else None)
     page=browser.new_page(viewport={"width":750,"height":555},screen={"width":1536,"height":960},device_scale_factor=1)
     errors=[]
     page.on("pageerror",lambda e:errors.append(str(e)))
@@ -28,11 +29,15 @@ with sync_playwright() as playwright:
           groups:[],tenant:"lab",organization:"测试机构",partial:false}
       }
       if(op==="audienceSave"){
-        if(window.rememberAccess)window.savedAccess={base:["ou_owner"],owner:"ou_owner",...args}
+        if(window.rememberAccess)window.savedAccess={base:["ou_owner"],owner:"ou_owner",computer:true,...args}
         values.audienceSave={saved:true}
       }
       if(op==="draft")values.draft={...values.draft,id:newId}
       if(op==="agentDiscover")values.agentDiscover[1]={kind:"claude",path:"C:/fake/Claude-Data/claude_pzs8sxrjxfjjc/claude-code/2.1.352/12345678/claude.exe",available:true,version:"2.1.352"}
+      if(op==="agentLocate")values.agentLocate=window.agentMissing?{kind:args.kind,version:"",path:args.custom,available:false,detail:window.agentMissing}:
+        args.kind==="codex"?{kind:"codex",version:"0.178.0-alpha.5",available:true,detail:"",path:args.custom||"C:\\Users\\qa\\AppData\\Local\\OpenAI\\Codex\\bin\\0123456789abcdef\\codex.exe",moved:!!window.agentMoved}:values.agentDiscover[1]??{}
+      if(op==="agentLocate"&&args.kind==="claude")values.agentLocate={kind:"claude",path:"C:/fake/Claude-Data/claude_pzs8sxrjxfjjc/claude-code/2.1.352/12345678/claude.exe",available:true,version:"2.1.352",detail:""}
+      if(op==="agentTest")values.agentTest={seconds:7}
       if(op==="knowledgeOpen")values.knowledgeOpen={revision:4,done:{},query:"",feedback:"已保留关键计算条件。",finished:true,questions:[{}],log:[{time:12345678,kind:"question",text:"如何选择近似？"}],topics:[{key:"testsummary",hash:"1",title:"主方程求解",section:"SKILL",domain:"数值模拟",kind:"skill",body:"核对边界条件",summary:"核对边界条件",source:"AI 蒸馏"}]}
       if(op==="knowledgeOpen")values.knowledgeOpen.log.push(
         {kind:"native",time:12345679,text:"命令 · 开始  〔已隐藏可能含授权或身份信息的行〕"},
@@ -179,7 +184,20 @@ with sync_playwright() as playwright:
     snap("permissions-custom")
     saved=save_access()
     assert saved['admins']==["ou_first001"] and saved['operators']==["ou_other002"] and not saved['sandbox']
+    # A list from a version before this level meant the whole PC says so, and saving it once is enough.
+    page.evaluate("delete savedAccess.computer")
     open_access()
+    page.get_by_text("保存后，也可以让机器人操作这台电脑",exact=False).wait_for()
+    snap("permissions-older")
+    btn("保存").click()
+    assert "当前 Windows 账号操作这台电脑" in page.locator("dialog").last.inner_text()
+    snap("permissions-confirm")
+    btn("确认保存").click()
+    page.get_by_text("已保存「测试机器人」的成员权限。",exact=True).wait_for()
+    page.locator(".local-manager").locator("..").get_by_text("关闭",exact=True).first.click()
+    assert page.evaluate("savedAccess.computer")
+    open_access()
+    assert page.get_by_text("保存后，也可以让机器人操作这台电脑",exact=False).count()==0 and btn("保存").is_disabled()
     assert level("first001")=="admins" and level("other002")=="operators" and not isolation.is_checked()
     all_members.click()
     isolation.click()
@@ -212,7 +230,21 @@ with sync_playwright() as playwright:
     pick("推理强度","high","effort-menu")
     pick("本机权限","Full Access")
     pick("速度","Fast")
+    page.get_by_text("0123456789abcdef",exact=False).wait_for()
     snap("operator")
+    btn("测试连接").click()
+    page.get_by_text("连接正常，7 秒收到了模型的回答。",exact=True).wait_for()
+    snap("operator-connected")
+    page.evaluate("""window.agentMissing="没有找到能用的 Codex。找过这些位置：\\nC:\\\\Users\\\\qa\\\\AppData\\\\Local\\\\OpenAI\\\\Codex\\\\bin\\\\0123456789abcdef\\\\codex.exe　启动后没有回答\\nC:\\\\Program Files\\\\nodejs\\\\codex.cmd　版本太旧（0.41.0）\"""")
+    btn("更换路径").click()
+    btn("重新自动查找").click()
+    page.get_by_text("Codex 现在用不了",exact=True).wait_for()
+    assert "启动后没有回答" in page.locator("dialog").last.inner_text() and btn("保存").is_disabled()
+    snap("operator-missing")
+    page.evaluate("window.agentMissing='';window.agentMoved=true")
+    btn("重新自动查找").click()
+    page.get_by_text("原来填写的路径已经失效，已自动换成这一个。",exact=True).wait_for()
+    snap("operator-moved")
     click("保存")
     btn("机器人模型").click()
     assert not page.get_by_label("本机权限",exact=True).count()
