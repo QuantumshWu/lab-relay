@@ -1,12 +1,14 @@
-# LabTwin 1.7.8
+# LabTwin 1.7.9
 
-**[下载 LabTwin.exe · Windows x64](https://github.com/QuantumshWu/lab-relay/releases/latest/download/LabTwin.exe)**　[在 Mac 上使用](docs/mac.md) · [快速入门](docs/start.md) · [版本与校验值](VERIFICATION.md)
+**[下载 LabTwin.exe · Windows x64](https://github.com/QuantumshWu/lab-relay/releases/latest/download/LabTwin.exe)**　**[下载 LabTwin-macos.zip · macOS 14 以上](https://github.com/QuantumshWu/lab-relay/releases/latest/download/LabTwin-macos.zip)**
 
-只需把 EXE 发给同学。首次部署会自动下载一个约 1.8 GB 的镜像，含 Hermes、飞书、Python 科学计算、XeLaTeX、中文字体和物理报告模板。同机多台机器人可复用。请将个人 `Knowledge` 和 `ChatGPT` 目录留在自己电脑上。
+[在 Mac 上使用](docs/mac.md) · [快速入门](docs/start.md) · [版本与校验值](VERIFICATION.md)
+
+只需把 EXE 发给同学，用 Mac 的同学发 ZIP。首次部署会自动下载一个约 1.8 GB 的镜像，含 Hermes、飞书、Python 科学计算、XeLaTeX、中文字体和物理报告模板。同机多台机器人可复用。请将个人 `Knowledge` 和 `ChatGPT` 目录留在自己电脑上。
 
 GitHub 公开版不含机构邀请。拿到实验室内部版的同学可以在部署时扫码加入，已加入可直接继续。[如何制作内部版](docs/releases.md)
 
-用一个 Windows 窗口配置本机 Codex 或 Claude Code，整理个人研究方法，部署有独立飞书身份的 Hermes 机器人。每位成员拥有独立的应用、知识、会话与容器工作卷。
+用一个窗口配置本机 Codex 或 Claude Code，整理个人研究方法，部署有独立飞书身份的 Hermes 机器人。每位成员拥有独立的应用、知识、会话与容器工作卷。
 
 - **部署**　点「新建机器人」，点「部署」建档。名称在飞书创建时只填一次，绑定后自动同步。绑定应用后一次申请所缺的租户权限，复查全部 78 项。以后更新时，新版多出来的权限也会自动打开申请页。需本人扫码、机构审核或发布时会提示。见[快速入门](docs/start.md)。
 - **知识**　「选择记忆与技能 → 蒸馏全部」由配置助手用原生文件工具直接整理个人资料。按项目和子系统归并，默认排除官方插件与模板。可逐条选择本机 Codex、Claude Code 会话和 ChatGPT 官方导出包中的对话，草稿勾选后点「部署」或「应用更新」才会发布。见[研究资料整理](docs/knowledge.md)。
@@ -47,13 +49,13 @@ Owner 级成员可以说「安装需要的系统包和 Python 包，再跑一次
 | 发布统一运行镜像、分发单个 EXE 或离线包 | [镜像发行](docs/image.md) |
 | 更新程序、公共模板或六份任务说明 | [维护者发行](docs/releases.md) |
 
-同一机器人的已发布资料和获准原件由授权成员共享，个人计算文件按会话分开。群内的回复和附件对群成员可见。Windows 端模型通道使用已安装的 CLI，关闭窗口后仍在后台运行。重启 Windows 后需启动 Docker Desktop，并重新打开一次 EXE，等「管理」中显示「模型已连接」再关闭。长时间离线可能漏收消息。
+同一机器人的已发布资料和获准原件由授权成员共享，个人计算文件按会话分开。群内的回复和附件对群成员可见。模型通道使用本机已安装的 CLI，关闭窗口后仍在后台运行。重启电脑后需启动 Docker Desktop，并重新打开一次 LabTwin，等「管理」中显示「模型已连接」再关闭。长时间离线可能漏收消息。
 
 ## 开发与验证
 
 界面使用 TypeScript，`ui/zlc/` 复用 Zou_lab_control_v3 的 `apps/desktop/ui/src/fluent`、`scale.ts`、`tokens.css` 和 `fluent.css`。参考检出版本为 `bd443faef5d3fee01078bf2bbe6f3a1313ee6136`。未引用实验控制、采集或仪器后端。对外分发源码前请核对组件授权。
 
-Rust 宿主使用 Tao、Wry 和 WebView2，程序内嵌界面、任务技能与运行模板。Codex 通过 app-server 接入，Claude Code 使用双向 stream-json 和本次进程专属的 MCP 工具。操作助手沿用本机客户端和登录，并使用本次选择的权限模式。普通部署直接调用 Windows 适配器。飞书问答使用独立的无宿主机执行工具的模型进程，工作命令通过 Hermes 插件送到 Linux 容器。沙盒关闭且发言人获授权时，电脑上的任务另由一个有完整权限的 Codex 或 Claude Code 进程完成。直接点击「部署」会使用本机检查，不调用配置助手规划。输入文字后点击「发送」则由配置助手处理。
+Rust 宿主使用 Tao 和 Wry，界面在 Windows 上由 WebView2 显示，在 Mac 上由 WebKit 显示。程序内嵌界面、任务技能与运行模板。Codex 通过 app-server 接入，Claude Code 使用双向 stream-json 和本次进程专属的 MCP 工具。操作助手沿用本机客户端和登录，并使用本次选择的权限模式。普通部署直接调用程序自己的 Docker 适配器。飞书问答使用独立的无宿主机执行工具的模型进程，工作命令通过 Hermes 插件送到 Linux 容器。沙盒关闭且发言人获授权时，电脑上的任务另由一个有完整权限的 Codex 或 Claude Code 进程完成。直接点击「部署」会使用本机检查，不调用配置助手规划。输入文字后点击「发送」则由配置助手处理。
 
 在 Windows x64 使用 Node.js 24、PowerShell 7、Rust MSVC、Visual Studio C++ Build Tools 和 Windows SDK。有相邻的 v3 开发环境时，构建脚本可复用对应工具。Cargo 构建缓存单独存放。
 
@@ -65,4 +67,4 @@ npm run verify
 
 自动检查需要 Python 3、PyYAML、python-dotenv、Pillow，包含 Rust 测试、Python 运行策略和桥接测试、打包后的 WebView2 自检。装好 Playwright 和 Chromium 后可用 `npm run verify -- --ui` 追加浏览器交互检查。使用已装的 Codex 和 Docker Desktop 的组合测试见 [分层验收](docs/verification.md)。每台机器人应在本机构完成私聊验收。[验证记录](VERIFICATION.md)以标明的构建版本为准。
 
-EXE 未做 Windows Authenticode 代码签名。一键更新会核对发布者签名。自己从发布页下载时，请核对来源。
+EXE 未做 Windows Authenticode 代码签名，Mac 版没有 Apple 开发者签名。一键更新会核对发布者签名。自己从发布页下载时，请核对来源。

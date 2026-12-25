@@ -2,7 +2,7 @@
 
 功能和 Windows 版相同，其他文档同样适用，这里只写不同的地方。需要 macOS 14 或以上，Apple 芯片和 Intel 都能用。
 
-**第一次打开**　解压 `LabTwin-macos.zip`，把 LabTwin 拖进「应用程序」再打开。它没有 Apple 开发者签名，macOS 会先拦下来。打开「系统设置 → 隐私与安全性」，在靠下的位置点「仍要打开」，再确认一次。以后直接打开。
+**第一次打开**　下载 [LabTwin-macos.zip](https://github.com/QuantumshWu/lab-relay/releases/latest/download/LabTwin-macos.zip)，解压后把 LabTwin 拖进「应用程序」再打开。它没有 Apple 开发者签名，macOS 会先拦下来。打开「系统设置 → 隐私与安全性」，在靠下的位置点「仍要打开」，再确认一次。以后直接打开。
 
 **准备**　从 [Docker 官网](https://docs.docker.com/desktop/setup/install/mac-install/)安装 Docker Desktop，打开一次并等它就绪。Mac 不需要 WSL。Codex 或 Claude Code 装好并登录后，LabTwin 会自己找到，也认得终端里设置的路径和代理。
 
