@@ -1,4 +1,4 @@
-name: The whole way
+name: The whole way again
 on:
   push:
     branches: [macos]
