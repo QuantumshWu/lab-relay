@@ -48,7 +48,16 @@ try{
   const before=statSync(join(root,"index.json")).mtimeMs
   writeFileSync(join(root,"sync-request.json"),JSON.stringify({reader}))
   await until(()=>statSync(join(root,"index.json")).mtimeMs>before&&!existsSync(join(root,"sync-request.json")))
+  // The window takes a request back at any moment, also between finding and reading it.
+  const pause=ms=>new Promise(r=>setTimeout(r,ms))
+  let gone;end.catch(e=>gone=e)
+  for(let n=0;n<600&&!gone;n++){
+    const key=waiting.pid+"-"+(100+n),name=join(root,`request-${key}.json`)
+    writeFileSync(name,JSON.stringify({reader,key,items:[{id:"a1"}]}));await pause(n%25)
+    await until(()=>{rmSync(name);return true})
+  }
   waiting.kill()
   assert.deepEqual(await end,{total:2})
   console.log("ok",readdirSync(root).sort().join(" "),JSON.stringify(calls))
-}finally{waiting.kill();rmSync(home,{recursive:true,force:true})}
+}catch(e){console.log("failed:",e);process.exitCode=1}
+finally{waiting.kill();await new Promise(r=>setTimeout(r,1500));rmSync(home,{recursive:true,force:true,maxRetries:40,retryDelay:100})}
