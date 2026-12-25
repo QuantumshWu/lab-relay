@@ -13,7 +13,7 @@ BODY="# QA\nSample R81 measured 37 ohm."
 class Program:
     """LabTwin's side of the channel (native/src/model.rs): the made-up model answers, and commands run in the work container."""
     def __init__(self,robot):
-        self.robot,self.lock=robot,threading.Lock();self.office=self.references=self.probes=self.other=self.command=self.returned=0;self.identity=self.visual_ok=False
+        self.robot,self.lock,self.talks=robot,threading.Lock(),{};self.office=self.references=self.probes=self.other=self.command=self.returned=0;self.identity=self.visual_ok=False
         self.pipe=subprocess.Popen([str(w.DOCKER),"exec","-i","--user","hermes",robot.cid,w.PY,"-I","-B","-u","/opt/lab/policy/provider.py"],
             stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True,env=w.ENV)
         assert self.read()["type"]=="ready";self.send(type="configure",version=2,parallelism=4,side=6000);assert self.read()["type"]=="started"
@@ -27,7 +27,11 @@ class Program:
     def answer(self,frame):
         try:
             if frame["type"]=="job":said=dict(self.robot.job(frame["scope"],frame["uid"],frame["command"],frame["timeout"]),owner=False,environment="docker")
-            else:said=dict({"say":"","files":[],"to":0,"side":6000},**decide(self,json.dumps(frame,ensure_ascii=False)))
+            else:
+                # The robot sends what is new. The rest of the conversation is with the program, as it is with a real one.
+                talk=(self.talks[frame["session"]] if frame.get("continues") else [])+frame["messages"]
+                said=dict({"say":"","files":[],"to":0,"side":6000},**decide(self,json.dumps(talk,ensure_ascii=False)))
+                self.talks[frame["session"]]=talk+[{"role":"assistant","content":said["value"]}]
         except Exception as e:said={"error":repr(e),"action":"error","code":"other","message":repr(e)}
         print("  asked for",frame["type"],{k:str(v)[:70] for k,v in said.items() if k in ("action","value","status","error")},flush=True)
         self.send(request_id=frame["request_id"],**said)
