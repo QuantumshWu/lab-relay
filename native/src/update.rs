@@ -6,23 +6,22 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io::{Read, Write};
-use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use windows_sys::Win32::{Security::Cryptography::*,
-    System::Registry::{RegGetValueW,HKEY_CURRENT_USER,RRF_RT_REG_DWORD,RRF_RT_REG_SZ}};
+use std::process::Stdio;
+use std::time::{SystemTime, UNIX_EPOCH};
+use crate::os::{self,install,signed};
 
 type Res<T> = Result<T,String>;
-const VERSION:&str = env!("CARGO_PKG_VERSION");
+pub(crate) const VERSION:&str = env!("CARGO_PKG_VERSION");
 /// Where releases come from, and the RSA-3072 key that signs every one of them.
 const REPO:&str = "QuantumshWu/lab-relay";
 const KEY:&str = "2wIpJqRKjfzgZKFha5jU0msqHwiL-i2cRfU7WhYSKQxH9cwUc8alhTSSCe4ARJNufjqmWbTNFoPRpEIFF5k2GtmE9xO0sWBj3GotbeoOhVLjhBhs79mAto2v-r7_5yvI9sKkYV8jwyQQ4r_u4nMYbSWXLbHrXp41iX2ddkNDsOwVW-94bipll7H4DjkS8ga9kvTlGq3hJFnvzq4jL8rNCJNEwPA7W5lkqMotkocnOxU72WHqiDgU1rNLmEVpYIv3V1prvBRgrSIwnmR-n4b8CNCrg8kaOsrePgzU_zh82ItmEt1JbIp-HZObltfY1qfyLViUBvhPdLi14C0JVViilYP6EGOlja3LOqd3NTy9QPe7uCzSHv08A66bN1gSk0rGpZKhFL8Xh6Aeq73ojkk1bCBCDutuU9HITpwg7BNkIGCL1RaMayoEQ6U4V5T-NBCR2XywH6kM2fJm7g76kcclkFxtDPMBpDTkqqeFfwHj7x_erD3ySAtK16Bs8uC6HJL1";
 const MAX_EXE:u64 = 128 * 1024 * 1024;
 const MAX_META:u64 = 16 * 1024;
 const INVALID:&str = "发布清单格式或来源不正确。";
-const DISK:&str = "更新文件读写失败。请检查本机权限和可用空间。";
+pub(crate) const DISK:&str = "更新文件读写失败。请检查本机权限和可用空间。";
 const NETWORK:&str = "连不上 GitHub 的发布页。请检查网络或代理，稍后重试。";
+const ABSENT:&str = "GitHub 上最新的发布里还没有这台电脑用的文件，请过些时候再检查。";
 
 struct Channel { repo:String, modulus:Vec<u8>, auto:bool }
 impl Channel {
@@ -66,38 +65,13 @@ impl Channel {
 }
 
 fn official()->Res<Channel>{Channel::parse(&json!({"repo":REPO,"publicKey":KEY}))}
-fn stamp()->u128 {SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos()}
-fn write_new(path:&Path,bytes:&[u8])->Res<()>{
+pub(crate) fn stamp()->u128 {SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos()}
+pub(crate) fn write_new(path:&Path,bytes:&[u8])->Res<()>{
     let mut out=File::create_new(path).map_err(|_|DISK)?;
     out.write_all(bytes).and_then(|_|out.sync_all()).map_err(|_|DISK.into())
 }
 
-fn rsa_verify(modulus:&[u8],payload:&[u8],signature:&[u8])->bool{
-    if modulus.len()!=384 || signature.len()!=384 {return false}
-    // BCRYPT_RSAKEY_BLOB header in native LE, then exponent and modulus in BE.
-    let mut blob=Vec::with_capacity(411);
-    for field in [BCRYPT_RSAPUBLIC_MAGIC,3072,3,384,0,0] {
-        blob.extend_from_slice(&field.to_le_bytes());
-    }
-    blob.extend_from_slice(&[1,0,1]);
-    blob.extend_from_slice(modulus);
-    let hash=Sha256::digest(payload);
-    let padding=BCRYPT_PSS_PADDING_INFO{pszAlgId:BCRYPT_SHA256_ALGORITHM,cbSalt:32};
-    let mut key=std::ptr::null_mut();
-    // SAFETY: BCrypt copies the public blob during import. The hash, signature and
-    // padding remain alive for the synchronous verification call. The RSA algorithm
-    // pseudo-handle must not be closed, only the freshly imported key is destroyed.
-    unsafe {
-        if BCryptImportKeyPair(BCRYPT_RSA_ALG_HANDLE,std::ptr::null_mut(),BCRYPT_RSAPUBLIC_BLOB,
-            &mut key,blob.as_ptr(),blob.len() as u32,0)!=0 {return false}
-        let status=BCryptVerifySignature(key, std::ptr::from_ref(&padding).cast(),hash.as_ptr(),
-            hash.len() as u32,signature.as_ptr(),signature.len() as u32,BCRYPT_PAD_PSS);
-        BCryptDestroyKey(key);
-        status==0
-    }
-}
-
-fn parts(version:&str)->Res<[u32;3]>{
+pub(crate) fn parts(version:&str)->Res<[u32;3]>{
     let mut out=[0;3];
     let mut pieces=version.split('.');
     for n in &mut out {
@@ -126,8 +100,8 @@ impl Release {
         }
         let candidate=parts(version)?;
         let signature=B64.decode(m["signature"].as_str().ok_or(INVALID)?).map_err(|_|INVALID)?;
-        let payload=format!("LabTwin-release-v1\n{}\n{version}\nLabTwin.exe\n{size}\n{hash}\n",channel.repo);
-        if !rsa_verify(&channel.modulus,payload.as_bytes(),&signature){
+        let payload=format!("LabTwin-release-v1\n{}\n{version}\n{}\n{size}\n{hash}\n",channel.repo,install::PACKAGE);
+        if !signed(&channel.modulus,payload.as_bytes(),&signature){
             return Err("发布者签名校验失败。已拒绝此版本。".into())
         }
         let installed=parts(VERSION)?;
@@ -135,7 +109,7 @@ impl Release {
         Ok(Self{version:version.to_owned(),size,hash:hash.to_owned(),newer:candidate>installed})
     }
     fn check_image(&self,bytes:&[u8])->Res<()>{
-        if !self.newer || !bytes.starts_with(b"MZ") || self.size!=bytes.len() as u64 ||
+        if !self.newer || !install::genuine(bytes) || self.size!=bytes.len() as u64 ||
             self.hash!=format!("{:x}",Sha256::digest(bytes)) {
             return Err("版本、文件长度或 SHA-256 未匹配。已拒绝下载文件。".into())
         }
@@ -143,98 +117,43 @@ impl Release {
     }
 }
 
-fn proxy_url(server:&str)->Option<String>{
-    // Either one server, or one for each scheme: "http=host:port;https=host:port".
-    let server=if server.contains('='){server.split(';').find_map(|s|s.trim().strip_prefix("https="))?}else{server};
+/// "host:port" as an address. Nothing else is accepted.
+pub(crate) fn proxy_url(server:&str)->Option<String>{
     let (host,port)=server.split_once(':')?;
     let port=port.parse::<u16>().ok().filter(|n|*n>0)?;
     (!host.is_empty() && host.bytes().all(|b|b.is_ascii_alphanumeric() || b"-.".contains(&b)))
         .then(||format!("http://{host}:{port}"))
 }
-pub(crate) fn system_proxy()->Option<String>{
-    let read=|name,kind,out:&mut [u16]|{
-        let mut size=std::mem::size_of_val(out) as u32;
-        let key=windows_sys::w!("Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings");
-        // SAFETY: the buffer and its size in bytes describe the same live slice.
-        unsafe{RegGetValueW(HKEY_CURRENT_USER,key,name,kind,std::ptr::null_mut(),out.as_mut_ptr().cast(),&mut size)==0}
-    };
-    let (mut on,mut server)=([0;2],[0;256]);
-    if !read(windows_sys::w!("ProxyEnable"),RRF_RT_REG_DWORD,&mut on) || on==[0;2] ||
-        !read(windows_sys::w!("ProxyServer"),RRF_RT_REG_SZ,&mut server) {return None}
-    proxy_url(String::from_utf16_lossy(&server).trim_end_matches('\0'))
-}
 
-// Use Windows curl only, skipping the user's curlrc. The proxy of this Windows account applies. Never pass flags from IPC or
+// Use the curl of the system only, skipping the user's curlrc. The proxy of this account applies. Never pass flags from IPC or
 // publish personal data. A hard read cap applies even if Content-Length is absent.
 fn fetch(url:&str,limit:u64)->Res<Vec<u8>>{
-    let system=PathBuf::from(std::env::var_os("SystemRoot").ok_or(NETWORK)?);
-    let mut command=Command::new(system.join("System32/curl.exe"));
-    command.env_clear().env("SystemRoot",&system).env("WINDIR",&system)
-        .current_dir(system.join("System32"))
-        .args(["-q","--silent","--fail","--location","--max-redirs","4","--proto","=https",
+    let mut command=os::curl().ok_or(NETWORK)?;
+    command.args(["-q","--silent","--show-error","--fail","--location","--max-redirs","4","--proto","=https",
             "--proto-redir","=https","--connect-timeout","10","--speed-limit","1000","--speed-time","30","--max-time",
             if limit<=MAX_SKILLS {"25"} else {"600"},"--max-filesize"])
         .arg(limit.to_string()).arg("--url").arg(url)
-        .creation_flags(0x08000000).stdin(Stdio::null()).stderr(Stdio::null()).stdout(Stdio::piped());
+        .stdin(Stdio::null()).stderr(Stdio::piped()).stdout(Stdio::piped());
     let proxies:Vec<_>=["HTTPS_PROXY","ALL_PROXY"].into_iter()
         .filter_map(|key|Some((key,std::env::var(key).ok().filter(|v|!v.is_empty())?))).collect();
-    if proxies.is_empty(){command.envs(system_proxy().map(|p|("HTTPS_PROXY",p)));}else{command.envs(proxies);}
-    let mut process=command.spawn().map_err(|_|"无法调用系统 curl.exe，请检查 Windows 组件。")?;
+    if proxies.is_empty(){command.envs(os::proxy().map(|p|("HTTPS_PROXY",p)));}else{command.envs(proxies);}
+    let mut process=command.spawn().map_err(|_|"无法调用系统自带的 curl，请检查系统组件。")?;
     let mut data=Vec::new();
     let result=process.stdout.take().ok_or(NETWORK)?.take(limit+1).read_to_end(&mut data);
     if result.is_err() || data.len() as u64>limit {
         let _=process.kill(); let _=process.wait();
         return Err(NETWORK.into());
     }
-    if !process.wait().map_err(|_|NETWORK)?.success(){return Err(NETWORK.into())}
+    let mut said=String::new();
+    if let Some(text)=process.stderr.take(){let _=text.take(4096).read_to_string(&mut said);}
+    // The exit code of a missing file is another one with HTTP/2, the words are the same everywhere.
+    if !process.wait().map_err(|_|NETWORK)?.success(){return Err(if said.contains("returned error: 404"){ABSENT}else{NETWORK}.into())}
     Ok(data)
-}
-
-fn moved(from:&Path,to:&Path)->bool{
-    // A virus scanner may hold a new file for a moment.
-    (0..20).any(|n|{if n>0{std::thread::sleep(Duration::from_millis(150))} fs::rename(from,to).is_ok()})
-}
-fn retired(exe:&Path)->PathBuf{exe.with_extension("replaced")}
-/// A file name that carries the version, as LabTwin-1.7.0.exe does, follows the program in it.
-fn successor(exe:&Path,version:&str)->PathBuf{
-    let numbered=exe.file_name().is_some_and(|n|n.eq_ignore_ascii_case(format!("LabTwin-{VERSION}.exe")));
-    if numbered{exe.with_file_name(format!("LabTwin-{version}.exe"))}else{exe.to_path_buf()}
-}
-/// A running EXE cannot be overwritten, but it can be renamed. The next start removes the retired file.
-fn swap(exe:&Path,next:&Path,bytes:&[u8])->Res<()>{
-    let (fresh,old)=(exe.with_extension(format!("{}.part",stamp())),retired(exe));
-    if write_new(&fresh,bytes).is_ok() && moved(exe,&old){
-        if moved(&fresh,next){return Ok(())}
-        moved(&old,exe);
-    }
-    let _=fs::remove_file(fresh);
-    Err(DISK.into())
-}
-fn leftovers(exe:&Path)->Vec<PathBuf>{
-    let own=retired(exe);
-    let numbered=|n:&str|n.strip_prefix("LabTwin-").and_then(|n|n.strip_suffix(".replaced")).is_some_and(|v|parts(v).is_ok());
-    exe.parent().and_then(|dir|fs::read_dir(dir).ok()).into_iter().flatten().flatten().map(|e|e.path())
-        .filter(|p|*p==own || p.file_name().and_then(|n|n.to_str()).is_some_and(numbered)).collect()
-}
-/// Remove the retired file. Right after an update this also waits until the old window is closed.
-pub fn clean(updated:bool){
-    let Ok(exe)=std::env::current_exe() else{return};
-    for n in 0..if updated{60}else{1}{
-        if n>0{std::thread::sleep(Duration::from_millis(200))}
-        if leftovers(&exe).iter().filter(|old|fs::remove_file(old).is_err()).count()==0{break}
-    }
-}
-fn restart(exe:&Path)->Res<()>{
-    let mut next=Command::new(exe);
-    if let Some(dir)=exe.parent(){next.current_dir(dir);}
-    // Up to 1.7.7 it was "--updated", after a question that named neither the stopped robots nor what is running.
-    next.arg("--updated-all").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()
-        .map(|_|()).map_err(|_|"新版已就位。请关闭窗口，再重新打开 LabTwin。".into())
 }
 
 fn check(channel:&Channel,save:bool,args:&Value,base:&Path)->Res<Value>{
     let repo = &channel.repo;
-    let meta=fetch(&format!("https://github.com/{repo}/releases/latest/download/labrelay.json"),MAX_META)?;
+    let meta=fetch(&format!("https://github.com/{repo}/releases/latest/download/{}",install::FEED),MAX_META)?;
     let release=Release::verify(channel,&serde_json::from_slice(&meta).map_err(|_|INVALID)?)?;
     let v=&release.version;
     if !release.newer {
@@ -242,31 +161,25 @@ fn check(channel:&Channel,save:bool,args:&Value,base:&Path)->Res<Value>{
     }
     if !save {
         return Ok(json!({"version":v,"available":true,"detail":format!("发现新版本 v{v}，已验证发布者签名。"),
-            "team":cfg!(labtwin_team),"file":std::env::current_exe().ok().map(|exe|(successor(&exe,v),exe)).filter(|(next,exe)|next!=exe)
-                .and_then(|(next,_)|Some(next.file_name()?.to_str()?.to_owned()))}));
+            "team":cfg!(labtwin_team),"file":install::renamed(v)}));
     }
     let _lock=super::jobs::operation_lock()?;
     if let Some(expected) = args.get("version").and_then(Value::as_str)
         && expected!=v {return Err("渠道最新版本发生变化，请重新检查。".into())}
-    let bytes=fetch(&format!("https://github.com/{repo}/releases/download/v{v}/LabTwin.exe"),release.size)?;
+    let bytes=fetch(&format!("https://github.com/{repo}/releases/download/v{v}/{}",install::PACKAGE),release.size)?;
     release.check_image(&bytes)?;
-    let exe=std::env::current_exe().map_err(|_|DISK)?;
-    let next=successor(&exe,v);
-    if swap(&exe,&next,&bytes).is_ok(){
-        restart(&next)?;
+    if let Ok(next)=install::replace(&bytes,v){
+        if !install::restart(&next){return Err("新版已就位。请关闭窗口，再重新打开 LabTwin。".into())}
         return Ok(json!({"version":v,"installed":true}))
     }
     let updates=base.join("updates");
     fs::create_dir_all(&updates).map_err(|_|DISK)?;
     let dir=updates.join(format!("v{}-{}",v,stamp()));
     fs::create_dir(&dir).map_err(|_|DISK)?;
-    let tmp=dir.join("LabTwin.part");
-    let path=dir.join(format!("LabTwin-{v}.exe"));
-    write_new(&tmp,&bytes)?;
-    fs::rename(tmp,&path).map_err(|_|DISK)?;
+    let path=install::keep(&dir,v,&bytes)?;
     let mut detail="没有权限替换当前程序。新版已核对签名，请用打开的文件夹里的程序替换它。";
     if super::open(&dir.to_string_lossy()).is_err(){
-        detail="文件已验证，无法打开资源管理器。请通过保存路径手动打开。";
+        detail="文件已验证，文件夹没有打开。请按保存路径自行打开。";
     }
     Ok(json!({"version":v,"available":true,"detail":detail,"path":path}))
 }
@@ -292,7 +205,7 @@ fn verify_skills(ch:&Channel,bytes:&[u8])->Res<(u64,Value)>{
         message.push_str(&format!("{name}\n{:x}\n",Sha256::digest(text.as_bytes())));
     }
     let sig=B64.decode(pack["signature"].as_str().ok_or(INVALID)?).map_err(|_|INVALID)?;
-    if !rsa_verify(&ch.modulus,message.as_bytes(),&sig){return Err("任务技能签名校验失败。".into())}
+    if !signed(&ch.modulus,message.as_bytes(),&sig){return Err("任务技能签名校验失败。".into())}
     Ok((n,pack))
 }
 fn cached(base:&Path,ch:&Channel)->Res<Option<(u64,Value)>>{
@@ -361,12 +274,12 @@ mod tests {
     use super::*;
     #[test]
     fn signed_skills_are_monotonic_and_channel_scoped(){
-        let node=Command::new("node").arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../tools/release.mjs"))
+        let node=std::process::Command::new("node").arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../tools/release.mjs"))
             .arg("test-vector").output().unwrap();
         assert!(node.status.success());
         let sample:Value=serde_json::from_slice(&node.stdout).unwrap();
         let ch=Channel::parse(&sample["source"]).unwrap();
-        let dir=std::env::temp_dir().join(format!("lr-skills-{}-{}",std::process::id(),stamp()));
+        let dir=crate::os::temp().join(format!("lr-skills-{}-{}",std::process::id(),stamp()));
         fs::create_dir(&dir).unwrap();
         let one=sample["packs"][0].to_string();
         let two=sample["packs"][1].to_string();
@@ -394,54 +307,11 @@ mod tests {
         assert_eq!(official().unwrap().info()["fingerprint"],"13BE065461CCD67E0A38AD5E8F7B857E3C264F9067552FA453E68C82E3987AD0");
     }
     #[test]
-    fn program_is_replaced_whole_or_not_at_all(){
-        let dir=std::env::temp_dir().join(format!("lr-swap-{}-{}",std::process::id(),stamp()));
-        fs::create_dir(&dir).unwrap();
-        let exe=dir.join("LabTwin.exe");
-        let files=||fs::read_dir(&dir).unwrap().map(|e|e.unwrap().file_name().into_string().unwrap()).collect::<Vec<_>>();
-        assert!(swap(&exe,&exe,b"new").is_err());
-        assert!(files().is_empty());
-        // Windows runs this copy while it is replaced, twice.
-        fs::copy(PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/ping.exe"),&exe).unwrap();
-        let mut running=Command::new(&exe).args(["-n","30","127.0.0.1"]).stdout(Stdio::null()).creation_flags(0x08000000).spawn().unwrap();
-        swap(&exe,&exe,b"second").unwrap();
-        assert_eq!(fs::read(&exe).unwrap(),b"second");
-        assert!(running.try_wait().unwrap().is_none());
-        // The retired file is still in use, so the next replacement must leave the program as it is.
-        assert!(swap(&exe,&exe,b"third").is_err());
-        assert_eq!(fs::read(&exe).unwrap(),b"second");
-        running.kill().unwrap();running.wait().unwrap();
-        assert!(moved(&retired(&exe),&dir.join("gone")));
-        swap(&exe,&exe,b"third").unwrap();
-        assert_eq!(fs::read(&exe).unwrap(),b"third");
-        assert_eq!(fs::read(retired(&exe)).unwrap(),b"second");
-        assert_eq!(files().len(),3);
-        fs::remove_dir_all(dir).unwrap();
-    }
-    #[test]
-    fn a_version_in_the_file_name_follows_the_program(){
-        let dir=std::env::temp_dir().join(format!("lr-name-{}-{}",std::process::id(),stamp()));
-        fs::create_dir(&dir).unwrap();
-        for name in ["LabTwin.exe","LabTwin-9.9.9.exe","My LabTwin.exe"]{assert_eq!(successor(&dir.join(name),"9.9.10"),dir.join(name));}
-        let exe=dir.join(format!("LabTwin-{VERSION}.exe"));
-        let next=successor(&exe,"9.9.10");
-        assert_eq!(next,dir.join("LabTwin-9.9.10.exe"));
-        fs::write(&exe,b"first").unwrap();
-        swap(&exe,&next,b"second").unwrap();
-        assert!(!exe.exists());
-        assert_eq!(fs::read(&next).unwrap(),b"second");
-        // The new program finds the file of the old one, and nothing else.
-        for name in ["LabTwin-notes.replaced","other.replaced","LabTwin-1.0.0.exe"]{fs::write(dir.join(name),b"keep").unwrap();}
-        assert_eq!(leftovers(&next),[retired(&exe)]);
-        fs::remove_dir_all(dir).unwrap();
-    }
-    #[test]
     fn only_a_plain_proxy_is_used(){
         assert_eq!(proxy_url("127.0.0.1:7897").as_deref(),Some("http://127.0.0.1:7897"));
         assert_eq!(proxy_url("proxy.example.cn:8080").as_deref(),Some("http://proxy.example.cn:8080"));
-        assert_eq!(proxy_url("http=127.0.0.1:80;https=127.0.0.1:7897").as_deref(),Some("http://127.0.0.1:7897"));
         for server in ["","127.0.0.1","127.0.0.1:",":7897","127.0.0.1:0","127.0.0.1:99999","http://127.0.0.1:7897",
-            "http=127.0.0.1:7897","https=a b:80","socks=127.0.0.1:7897","name@127.0.0.1:7897","[::1]:7897","a b:80"] {
+            "name@127.0.0.1:7897","[::1]:7897","a b:80"] {
             assert_eq!(proxy_url(server),None,"{server}");
         }
     }
@@ -454,9 +324,9 @@ mod tests {
         }
     }
     #[test]
-    fn node_signs_windows_verifies_tampering_is_rejected(){
+    fn node_signs_labtwin_verifies_tampering_is_rejected(){
         let script=Path::new(env!("CARGO_MANIFEST_DIR")).join("../tools/release.mjs");
-        let node=Command::new("node").arg(script).arg("test-vector").output().unwrap();
+        let node=std::process::Command::new("node").arg(script).arg("test-vector").output().unwrap();
         assert!(node.status.success());
         let sample:Value=serde_json::from_slice(&node.stdout).unwrap();
         let channel=Channel::parse(&sample["source"]).unwrap();

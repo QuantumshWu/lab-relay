@@ -1,12 +1,11 @@
 //! Render once from the actual selected profile. Preview and run share this renderer.
-use crate::{assets,image,workspace,update};
+use crate::{assets,image,os::{self,quoted},workspace,update};
 use serde_json::{json,Value};
 type Res<T>=Result<T,String>;
 fn reference(name:&str)->Res<String>{
     assets::GUIDES.iter().find(|(n,_)|*n==name).map(|(_,b)|String::from_utf8_lossy(b).into_owned()).ok_or_else(||"缺少部署操作参考。".to_string())
 }
-fn ps(text:&str)->String{format!("'{}'",text.replace('\'',"''"))}
-fn shell(v:&Value)->String{v.as_str().map(ps).unwrap_or_else(||"$null".into())}
+fn shell(v:&Value)->String{v.as_str().map(os::quoted).unwrap_or_else(||os::NOTHING.into())}
 
 pub fn render(c:&Value)->Res<String>{
     let task=c["task"].as_str().ok_or("未选任务")?;
@@ -16,7 +15,7 @@ pub fn render(c:&Value)->Res<String>{
         return Ok(format!("你正在讨论一份尚未部署的机器人草稿。只回答问题。机器人名称在飞书创建时填写，窗口会读取实际名称。无需询问本地名称、方向或回答范围。需要补充时用 {prefix}ask_user。勾选资料只在窗口暂存，禁止读取、建档、发布、启动或修改服务。准备好后提示本人点「部署」，用 {prefix}complete_task 结束本次讨论，不能宣称已部署。草稿和本轮要求：{fields}"))
     }
     if task=="connect" {
-        return Ok(format!("本次只进行本地助手联调，不操作机器人和系统。调用 {prefix}set_plan(steps=[\"本机工具与窗口双向联调\"])，然后使用你的原生终端输出短标记 LABRELAY_NATIVE_OK（Windows PowerShell 用 Write-Output 'LABRELAY_NATIVE_OK'）。禁止任何文件改动、外部操作或询问个人信息。用 {prefix}ask_user 询问“是否收到联调消息？”，给出“已收到”和“结束测试”两个选项。等待窗口的答复，收到后用 {prefix}show_report 报告终端是否成功和答复已收到，再用 {prefix}update_step 标记第 1 步 done，调用 {prefix}complete_task，最后简短结束。命令未获准或失败时如实说明。不要模拟工具调用。"))
+        return Ok(format!("本次只进行本地助手联调，不操作机器人和系统。调用 {prefix}set_plan(steps=[\"本机工具与窗口双向联调\"])，然后使用你的原生终端输出短标记 LABRELAY_NATIVE_OK（{}）。禁止任何文件改动、外部操作或询问个人信息。用 {prefix}ask_user 询问“是否收到联调消息？”，给出“已收到”和“结束测试”两个选项。等待窗口的答复，收到后用 {prefix}show_report 报告终端是否成功和答复已收到，再用 {prefix}update_step 标记第 1 步 done，调用 {prefix}complete_task，最后简短结束。命令未获准或失败时如实说明。不要模拟工具调用。",os::ECHO))
     }
     let id=c["id"].as_str().ok_or("缺少实例")?;
     let work=workspace::path_for(id)?;
@@ -45,13 +44,13 @@ pub fn render(c:&Value)->Res<String>{
     if task!="knowledge"{
         let env=image::describe()?;
         let launcher=std::env::current_exe().map_err(|_|"无法确定当前程序位置。")?;
-        let launcher=ps(launcher.to_str().ok_or("程序路径不可用")?);
-        let root=ps(work.to_str().ok_or("实例目录不可用")?);
-        let project=ps(&format!("labrelay-{id}"));
-        let reftext=reference("windows.md")?;
+        let launcher=quoted(launcher.to_str().ok_or("程序路径不可用")?);
+        let root=quoted(work.to_str().ok_or("实例目录不可用")?);
+        let project=quoted(&format!("labrelay-{id}"));
+        let reftext=reference(os::GUIDE)?;
         // Read-only checks receive only the inspection portion.
         let reftext=if task=="health"{reftext.split("## 2.").next().unwrap_or("")}else{&reftext};
-        guide=reftext.replace("{{LAUNCHER}}",&launcher).replace("{{ID}}",&ps(id)).replace("{{ROOT}}",&root).replace("{{PROJECT}}",&project)
+        guide=reftext.replace("{{LAUNCHER}}",&launcher).replace("{{ID}}",&quoted(id)).replace("{{ROOT}}",&root).replace("{{PROJECT}}",&project)
             .replace("{{IMAGE}}",&shell(&env["tag"]))
             .replace("{{ARCHIVE}}",&shell(&env["archive"])).replace("{{ARCHIVEHASH}}",&shell(&env["archiveHash"]))
             .replace("{{LABEL}}",&shell(&env["label"])).replace("{{REGISTRY}}",&shell(&env["registry"]));
@@ -64,12 +63,12 @@ pub fn render(c:&Value)->Res<String>{
 mod tests{
     use super::*;
     #[test] fn shell_values_are_literal(){
-        assert_eq!(ps("a'$x;!"),"'a''$x;!'");
-        assert_eq!(shell(&Value::Null),"$null");
+        assert!(quoted("a'$x;!").contains("$x;!'")&&quoted("a b")=="'a b'");
+        assert_eq!(shell(&Value::Null),os::NOTHING);
     }
     #[test] fn packaged_skills_are_independent_of_old_dispatch(){
         assert_eq!(assets::SKILLS.len(),6);
         for (_,b) in assets::SKILLS{assert!(!String::from_utf8_lossy(b).contains("run_action"))}
-        assert!(reference("windows.md").unwrap().contains("guard.py --check"));
+        for guide in ["windows.md",os::GUIDE]{assert!(reference(guide).unwrap().contains("guard.py --check"));}
     }
 }

@@ -5,13 +5,12 @@ use sha2::{Sha256,Digest};
 use std::{fs,path::{Path,PathBuf}};
 type Res<T>=Result<T,String>;
 fn hash(text:&str)->String{format!("{:x}",Sha256::digest(text.as_bytes()))}
-const IO:&str="请检查 EXE 同目录下 Knowledge 文件夹的写入权限和可用空间。";
+const IO:&str=concat!("请检查",crate::os::beside!(),"的 Knowledge 文件夹能否写入，以及可用空间。");
 pub const LOCAL:&str="library";
 pub fn folder(a:&Value)->Res<PathBuf>{
     let id=a["id"].as_str().ok_or("缺少机器人编号。")?;
     workspace::path_for(id)?;
-    let exe=std::env::current_exe().map_err(|_|IO)?;
-    workspace::child(exe.parent().ok_or(IO)?,&format!("Knowledge/{id}"))
+    workspace::child(&crate::os::own().ok_or(IO)?,&format!("Knowledge/{id}"))
 }
 pub fn create(root:&Path)->Res<()>{
     fs::create_dir_all(root).map_err(|_|IO)?;
@@ -276,8 +275,7 @@ fn settle(dir:&Path,published:&Value)->Res<bool>{
 }
 
 fn local_root()->Res<PathBuf>{
-    let exe=std::env::current_exe().map_err(|_|IO)?;
-    workspace::child(exe.parent().ok_or(IO)?,"Knowledge")
+    workspace::child(&crate::os::own().ok_or(IO)?,"Knowledge")
 }
 
 // Before the first independent study, offer the most recent usable notebook.
@@ -488,7 +486,7 @@ pub fn handle(op:&str,a:&Value)->Res<Value>{
 mod tests{
     use super::*;
     #[test]fn index_links_only_current_topics(){
-        let dir=std::env::temp_dir().join(format!("study-index-{}",std::process::id()));
+        let dir=crate::os::temp().join(format!("study-index-{}",std::process::id()));
         create(&dir).unwrap();
         let rows=json!([{"title":"可用条目","domain":"Demo A","section":"SKILL","kind":"skill","body":"Note","queries":["怎么复测？"]},
             {"title":"过期条目","stale":true,"section":"MEMORY","body":"Old"}]);
@@ -516,7 +514,7 @@ mod tests{
         assert_eq!(state["topics"][0]["body"],"summary");
     }
     #[test]fn publishing_the_later_text_settles_an_edited_chapter(){
-        let dir=std::env::temp_dir().join(format!("twin-settle-{}",std::process::id()));
+        let dir=crate::os::temp().join(format!("twin-settle-{}",std::process::id()));
         create(&dir).unwrap();
         let (key,old,new)=("a".repeat(64),"b".repeat(64),"c".repeat(64));
         let row=|hash:&str|json!([{"source":"AI 蒸馏","kind":"memory","title":"成像","body":"正文","key":key,"hash":hash}]);
@@ -529,7 +527,7 @@ mod tests{
         fs::remove_dir_all(dir).unwrap();
     }
     #[test]fn committed_batch_survives_reopen_without_source_text(){
-        let dir=std::env::temp_dir().join(format!("twin-data-{}",std::process::id()));
+        let dir=crate::os::temp().join(format!("twin-data-{}",std::process::id()));
         create(&dir).unwrap();
         let mut saved=load(&dir).unwrap();
         saved["done"]["a-0"]=json!("b".repeat(64));

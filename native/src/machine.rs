@@ -1,12 +1,12 @@
 //! What a person of the chat does on this PC. Only the grant on disk decides who may. It is looked at for every request, and
-//! again and again while something runs. There is no list of programs and no confirmation: PowerShell, a prepared program,
+//! again and again while something runs. There is no list of programs and no confirmation: a script, a prepared program,
 //! or a Codex or Claude Code of the owner that works here itself (computer.rs). No TCP listener, no direct chat command.
 use super::{computer,workspace,Res};
 use base64::{Engine,engine::general_purpose::STANDARD};
 use serde_json::{Value,json};
-use std::{collections::{BTreeMap,VecDeque},env,fs,io::{Read,Write},path::{Path,PathBuf},process::{Child,Command,Stdio},
-    os::windows::{io::{AsRawHandle,FromRawHandle,OwnedHandle},process::CommandExt},
+use std::{collections::{BTreeMap,VecDeque},fs,io::{Read,Write},path::{Path,PathBuf},process::{Command,Stdio},
     sync::{Arc,Condvar,Mutex,atomic::{AtomicBool,Ordering}},thread,time::{Duration,Instant,SystemTime,UNIX_EPOCH}};
+use crate::os::{self,Tree};
 use workspace::Reach;
 
 pub(super) const IO:&str="本机工作目录不可用。";
@@ -160,22 +160,6 @@ pub(crate) fn end_all(){
     let _=closing.join();
 }
 
-/// A process with everything it has started. What it leaves behind lives on: closing this ends nothing.
-pub(super) struct Tree(OwnedHandle);
-impl Tree{
-    pub fn of(child:&Child)->Res<Self>{
-        use windows_sys::Win32::System::JobObjects::{CreateJobObjectW,AssignProcessToJobObject};
-        unsafe{
-            let h=CreateJobObjectW(std::ptr::null(),std::ptr::null());
-            if h.is_null(){return Err(UNAVAILABLE.into())}
-            let tree=Self(OwnedHandle::from_raw_handle(h));
-            if AssignProcessToJobObject(h,child.as_raw_handle())==0{return Err(UNAVAILABLE.into())}
-            Ok(tree)
-        }
-    }
-    pub fn end(&self){unsafe{windows_sys::Win32::System::JobObjects::TerminateJobObject(self.0.as_raw_handle(),1);}}
-}
-
 pub(super) fn folder(dir:&Path,key:&str)->Res<PathBuf>{
     let p=workspace::child(dir,key)?;
     fs::create_dir_all(&p).map_err(|_|IO)?;
@@ -190,18 +174,16 @@ fn programs(path:&Path)->Res<BTreeMap<String,(PathBuf,String)>>{
     let mut result=BTreeMap::new();
     for file in fs::read_dir(path).map_err(|_|IO)?{
         let p=file.map_err(|_|IO)?.path();
-        if !matches!(p.extension().and_then(|s|s.to_str()),Some("ps1"|"py"|"exe")){continue}
+        if !os::is_program(&p){continue}
         let Some(id)=p.file_name().and_then(|s|s.to_str())else{continue};
         if id.len()>160||id.starts_with('.')||id.chars().any(|c|c.is_control())||!p.is_file()||workspace::check_link(&p).is_err(){continue}
         let mut description=String::new();
-        if !id.ends_with(".exe"){
-            let mut buffer=[0;2048];
-            if let Ok(mut f)=fs::File::open(&p)&&let Ok(n)=f.read(&mut buffer){
-                for line in String::from_utf8_lossy(&buffer[..n]).trim_start_matches('\u{feff}').lines().take(5){
-                    if let Some(s)=line.trim().strip_prefix("# LabTwin:"){
-                        description=crate::output::clean(s).chars().take(480).collect();
-                        break
-                    }
+        let mut buffer=[0;2048];
+        if let Ok(mut f)=fs::File::open(&p)&&let Ok(n)=f.read(&mut buffer){
+            for line in String::from_utf8_lossy(&buffer[..n]).trim_start_matches('\u{feff}').lines().take(5){
+                if let Some(s)=line.trim().strip_prefix("# LabTwin:"){
+                    description=crate::output::clean(s).chars().take(480).collect();
+                    break
                 }
             }
         }
@@ -210,52 +192,15 @@ fn programs(path:&Path)->Res<BTreeMap<String,(PathBuf,String)>>{
     }
     Ok(result)
 }
-fn python()->Res<Command>{
-    let find=|name:&str|env::split_paths(&env::var_os("PATH").unwrap_or_default())
-        .filter(|dir|dir.is_absolute()&&!dir.to_string_lossy().starts_with(r"\\")).map(|dir|dir.join(name))
-        .find(|p|p.is_file()&&workspace::check_link(p).is_ok());
-    // The Python launcher is in the Windows folder even if Python itself is not in PATH.
-    find("python.exe").or_else(||find("py.exe")).map(Command::new).ok_or_else(||"未找到本机 Python，请在 Windows 安装并加入 PATH。".into())
-}
-fn powershell()->Command{
-    let mut c=crate::system(r"System32\WindowsPowerShell\v1.0\powershell.exe");
-    c.args(["-NoLogo","-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass"]);c
-}
-fn adapter(p:&Path)->Res<Command>{
-    match p.extension().and_then(|s|s.to_str()){
-        Some("py")=>{let mut c=python()?;c.args(["-B","-X","utf8"]).arg(p);Ok(c)}
-        Some("ps1")=>{let mut c=powershell();c.arg("-File").arg(p);Ok(c)}
-        Some("exe")=>Ok(Command::new(p)),
-        _=>Err(PROGRAM.into())
-    }
-}
-/// Windows keeps the first name that a place had in the time zone database, the robot's Linux knows only the present one.
-const RENAMED:[(&str,&str);7]=[("America/Buenos_Aires","America/Argentina/Buenos_Aires"),("America/Godthab","America/Nuuk"),
-    ("America/Indianapolis","America/Indiana/Indianapolis"),("Asia/Calcutta","Asia/Kolkata"),("Asia/Katmandu","Asia/Kathmandu"),
-    ("Asia/Rangoon","Asia/Yangon"),("Europe/Kiev","Europe/Kyiv")];
 /// The name of this PC's time zone now, such as Asia/Shanghai. Empty: unknown.
 pub fn zone()->String{
-    use windows_sys::Win32::{Globalization::ucal_getTimeZoneIDForWindowsID,System::Time::{GetDynamicTimeZoneInformation,DYNAMIC_TIME_ZONE_INFORMATION}};
-    let mut now=unsafe{std::mem::zeroed::<DYNAMIC_TIME_ZONE_INFORMATION>()};
-    if unsafe{GetDynamicTimeZoneInformation(&mut now)}==u32::MAX{return String::new()}
-    // Summer time is switched off on this PC: always the same distance from UTC.
-    if now.DynamicDaylightTimeDisabled&&now.Bias!=0&&now.Bias%60==0{return format!("Etc/GMT{:+}",now.Bias/60)}
-    let (mut name,mut status)=([0u16;128],0);
-    let n=unsafe{ucal_getTimeZoneIDForWindowsID(now.TimeZoneKeyName.as_ptr(),-1,std::ptr::null(),name.as_mut_ptr(),name.len() as i32,&mut status)};
-    if status>0{return String::new()}
-    let name=String::from_utf16_lossy(&name[..(n.max(0) as usize).min(name.len())]);
-    let name=RENAMED.iter().find(|(old,_)|*old==name).map_or(name,|(_,present)|(*present).to_owned());
-    if name.bytes().all(|c|c.is_ascii_alphanumeric()||b"/_+-".contains(&c)){name}else{String::new()}
-}
-fn local_time()->String{
-    let t=unsafe{let mut t=std::mem::zeroed();windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut t);t};
-    format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}",t.wYear,t.wMonth,t.wDay,t.wHour,t.wMinute,t.wSecond)
+    os::zone().filter(|name|name.bytes().all(|c|c.is_ascii_alphanumeric()||b"/_+-".contains(&c))).unwrap_or_default()
 }
 /// The owner's record of what ran on this PC. One earlier file is kept.
 pub(super) fn record(base:&Path,mut row:Value)->Res<()>{
     static ONE:Mutex<()>=Mutex::new(());
     let _one=ONE.lock().unwrap();
-    row["at"]=json!(local_time());
+    row["at"]=json!(os::local_time());
     if let Some(text)=row["input"].as_str().map(visible){row["input"]=json!(text)}
     let path=workspace::child(base,"history.log")?;
     if fs::metadata(&path).is_ok_and(|m|m.len()>=LOG_LIMIT){
@@ -348,10 +293,9 @@ fn execute(order:&Order,work:&Work)->Res<Value>{
     result
 }
 fn command(order:&Order)->Res<(Command,String,String)>{
+    // The name of this way in the robot's files, on every system.
     if order.target=="windows"{
-        let mut cmd=powershell();
-        cmd.args(["-Command",r#"[Console]::InputEncoding=[Text.UTF8Encoding]::new($false);[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);$ErrorActionPreference='Stop';$body=[Console]::In.ReadToEnd();& ([scriptblock]::Create($body));if ($null -ne $LASTEXITCODE) { exit $LASTEXITCODE }"#]);
-        return Ok((cmd,order.text.clone(),"windows".into()))
+        return Ok((os::shell(),order.text.clone(),"windows".into()))
     }
     let req:Value=serde_json::from_str(&order.text).map_err(|_|PROGRAM)?;
     if req["op"]!="run"||!req["input"].is_object()&&!req["input"].is_null(){return Err(PROGRAM.into())}
@@ -359,7 +303,7 @@ fn command(order:&Order)->Res<(Command,String,String)>{
     let name=req["program"].as_str().ok_or(PROGRAM)?.to_owned();
     let entries=programs(&folder(&order.root,"instruments")?)?;
     let (path,_)=entries.get(&name).ok_or(PROGRAM)?;
-    Ok((adapter(path)?,if req["input"].is_null(){"{}".into()}else{req["input"].to_string()},name))
+    Ok((os::program(path)?,if req["input"].is_null(){"{}".into()}else{req["input"].to_string()},name))
 }
 /// The beginning of what a pipe brings, readable at any time. A program that was left running can hold it open.
 fn listen(mut pipe:impl Read+Send+'static,cap:usize)->(Arc<Mutex<(Vec<u8>,bool)>>,thread::JoinHandle<()>){
@@ -376,9 +320,9 @@ fn listen(mut pipe:impl Read+Send+'static,cap:usize)->(Arc<Mutex<(Vec<u8>,bool)>
     }))
 }
 fn supervise(mut cmd:Command,input:String,order:&Order,work:&Work,exit:&mut Value)->Res<Value>{
-    let mut child=cmd.creation_flags(0x08000000).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
+    let mut child=os::quiet(&mut cmd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
         .spawn().map_err(|_|{*exit=json!("not started");UNAVAILABLE})?;
-    let tree=Arc::new(Tree::of(&child).inspect_err(|_|{let _=child.kill();let _=child.wait();})?);
+    let Some(tree)=Tree::of(&child).map(Arc::new)else{let _=child.kill();let _=child.wait();return Err(UNAVAILABLE.into())};
     work.runs(tree.clone());
     let mut stdin=child.stdin.take().ok_or(UNCERTAIN)?;
     let (out,a)=listen(child.stdout.take().ok_or(UNCERTAIN)?,OUTPUT);

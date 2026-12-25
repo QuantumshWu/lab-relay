@@ -7,10 +7,8 @@ pub(crate) mod permissions;
 use crate::{bridge,cli,workspace};
 use serde_json::{Value,json};
 use std::{collections::BTreeSet, fs, io::{Read,Write},path::PathBuf,process::Child,
-    os::windows::io::{AsRawHandle,FromRawHandle,OwnedHandle},
     sync::{Arc,Condvar,Mutex,MutexGuard,OnceLock},
     thread,time::{Duration,Instant,SystemTime,UNIX_EPOCH}};
-use windows_sys::Win32::System::JobObjects::*;
 
 type Res<T>=Result<T,String>;
 type Session=Arc<Job>;
@@ -549,20 +547,22 @@ fn task_config(a:&Value)->Res<Value>{
 }
 
 fn prompt(c:&Value)->Res<String>{crate::guidance::render(c)}
-// Keep the CLI and its MCP helper in one Windows job. Do not put the separately
-// approved Docker commands here: they must reach a known end even if the agent exits.
-pub(crate) fn contain(child:&Child)->Res<OwnedHandle>{
-    unsafe{
-        let h=CreateJobObjectW(std::ptr::null(),std::ptr::null());
-        if h.is_null(){return Err("无法建立本机任务组。".into())}
-        let handle=OwnedHandle::from_raw_handle(h);
-        let mut limits=JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-        limits.BasicLimitInformation.LimitFlags=JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        if SetInformationJobObject(h,JobObjectExtendedLimitInformation,&limits as *const _ as *const std::ffi::c_void,std::mem::size_of_val(&limits) as u32)==0 ||
-            AssignProcessToJobObject(h,child.as_raw_handle())==0{return Err("无法为该助手建立可取消的进程组。".into())}
-        Ok(handle)
+/// A program that ends with this value, and with it everything it has started. The separately approved Docker commands do not
+/// belong here: they must reach a known end even if the agent exits.
+pub(crate) struct Held{pub child:Child,group:Option<crate::os::Group>}
+impl Held{
+    pub fn of(child:Child)->Res<Self>{
+        let held=Self{group:crate::os::Group::of(&child),child};
+        if held.group.is_none(){return Err("无法为该助手建立可取消的进程组。".into())}
+        Ok(held)
+    }
+    /// The group goes first: what the program has started is found by way of the program.
+    pub fn end(&mut self){
+        self.group=None;
+        let _=self.child.kill();let _=self.child.wait();
     }
 }
+impl Drop for Held{fn drop(&mut self){self.end()}}
 fn tail(mut pipe:impl Read+Send+'static)->Arc<Mutex<Vec<u8>>>{
     let data=Arc::new(Mutex::new(Vec::new()));let dest=data.clone();
     thread::spawn(move||{
@@ -822,7 +822,7 @@ mod tests {
     use super::*;
     #[test]
     fn checkpoint_roundtrip_on_disk_replaces_without_leaking_turn_text(){
-        let dir=std::env::temp_dir().join(format!("labrelay-checkpoint-{}-{}",std::process::id(),stamp()));
+        let dir=crate::os::temp().join(format!("labrelay-checkpoint-{}-{}",std::process::id(),stamp()));
         fs::create_dir(&dir).unwrap();
         let j=Job::new(json!({"task":"deploy","kind":"codex","id":"example","source":"hidden source"}));
         let mut s=j.lock();

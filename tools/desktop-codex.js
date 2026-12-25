@@ -1,34 +1,31 @@
 // Run from an authorized Codex desktop session. Keep the same desktop reader across consecutive studies.
 // The client provides its own read_thread tool. Never read a profile or login.
-async function serveLabTwin(tools,windowPid) {
+async function serveLabTwin(tools,windowPid,mac=false) {
   if(!Number.isSafeInteger(windowPid)||windowPid<=0)throw Error("Missing LabTwin window")
   const list=tools.mcp__codex_app__list_threads,projects=tools.mcp__codex_app__list_projects
   const read=tools.mcp__codex_app__read_thread
   if(!read)throw Error("This Codex client does not expose read_thread")
+  const step=mac?macSteps(windowPid):windowsSteps(windowPid)
   const run=async cmd=>{
-    const r=await tools.exec_command({cmd:"$ErrorActionPreference='Stop';[Console]::OutputEncoding=[Text.Encoding]::UTF8;$root=Join-Path $env:LOCALAPPDATA 'LabTwin\\DesktopChats';"+cmd,login:false,max_output_tokens:100000})
+    const r=await tools.exec_command({cmd:step.root+cmd,login:false,max_output_tokens:100000})
     if(r.exit_code!==0)throw Error("LabTwin exchange failed")
     return r.output.trim()
   }
-  const {id,folder}=JSON.parse(await run(String.raw`$null=New-Item -Path $root -ItemType Directory -Force;[pscustomobject]@{id=[Guid]::NewGuid().ToString('N');folder=$root}|ConvertTo-Json -Compress`))
+  const {id,folder}=JSON.parse(await run(step.begin))
   const root=folder.replaceAll("\\","/")
-  if(!/^[A-Za-z]:\/[^"'\r\n]+\/LabTwin\/DesktopChats$/.test(root)||!/^[a-f0-9]{32}$/.test(id))throw Error("Bad local directory")
+  if(!/^([A-Za-z]:)?\/[^"'\r\n]+\/LabTwin\/DesktopChats$/.test(root)||!/^[a-f0-9]{32}$/.test(id))throw Error("Bad local directory")
   const put=async(name,payload)=>{
-    const line=JSON.stringify(payload).replace(/\u2028/g,"\\u2028").replace(/\u2029/g,"\\u2029")
+    const line=(typeof payload==="string"&&step.plain?payload:JSON.stringify(payload)).replace(/\u2028/g,"\\u2028").replace(/\u2029/g,"\\u2029")
     const r=await tools.apply_patch("*** Begin Patch\n*** Add File: "+root+"/"+name+"\n+"+line+"\n*** End Patch")
     if(r?.isError||typeof r==="string"&&/failed|error/i.test(r))throw Error("Exchange failed")
   }
-  const owner="if((Get-Content -LiteralPath (Join-Path $root 'reader.json') -Raw|ConvertFrom-Json).id -ne '"+id+"'){throw 'Another session'};"
-  const pulse=owner+"(Get-Item -LiteralPath (Join-Path $root 'reader.json')).LastWriteTimeUtc=[DateTime]::UtcNow;"
+  step.own(id)
   const ok=x=>typeof x==="string"&&/^[a-zA-Z0-9_-]{1,160}$/.test(x)
   const pause=()=>new Promise(r=>setTimeout(r,850))
-  const active="$p=Get-Process -Id "+windowPid+" -ErrorAction SilentlyContinue;if(!$p){[Console]::Write('closed');exit 0};"
-  const aliveWindow=async()=>await run(pulse+active+"[Console]::Write('open')")==="open"
+  const aliveWindow=async()=>await run(step.open)==="open"
+  // A request that the window has just taken back is none.
   async function nextRequest(first){
-    return run("$until=[DateTime]::UtcNow.AddSeconds(8);while([DateTime]::UtcNow -lt $until){"+active+pulse+
-      "$s=Join-Path $root 'sync-request.json';if((Test-Path -LiteralPath $s) -and (Get-Content $s -Raw|ConvertFrom-Json).reader -eq '"+id+"'){Remove-Item -LiteralPath $s;[Console]::Write('sync');exit 0};"+
-      (first?"if(!(Test-Path -LiteralPath (Join-Path $root 'index.json'))){[Console]::Write('sync');exit 0};":"")+
-      "foreach($file in (Get-ChildItem -LiteralPath $root -File -Filter 'request-"+windowPid+"-*.json')){if(!$file.Exists){continue};$s=Get-Content -Raw -Encoding utf8 -LiteralPath $file.FullName;$req=$s|ConvertFrom-Json;if($req.reader -eq '"+id+"' -and $file.Name -ceq ('request-'+$req.key+'.json')){[Console]::Write($s);exit 0}};Start-Sleep -Milliseconds 450};exit 0")
+    return run(step.next(first))
   }
   async function call(method,params){
     const r=await method(params)
@@ -77,11 +74,11 @@ async function serveLabTwin(tools,windowPid) {
     const entries=[...result.values()]
     if(partial&&entries.length===0)throw Error("No catalog")
     await put("catalog-"+id+".tmp",{entries,partial})
-    await run(pulse+"Move-Item -LiteralPath (Join-Path $root 'catalog-"+id+".tmp') -Destination (Join-Path $root 'index.json') -Force")
+    await run(step.catalog)
     return entries.length
   }
 
-  await run("[IO.File]::WriteAllText((Join-Path $root 'reader.json'),'{\"id\":\""+id+"\",\"pid\":"+windowPid+"}')")
+  await run(step.read)
   const handled=new Set()
   let total=0
   try{
@@ -102,7 +99,7 @@ async function serveLabTwin(tools,windowPid) {
       try{
     if(order.reader!==id||!/^\d+-\d+$/.test(order.key)||!Array.isArray(order.items)||!order.items.length||!order.items.every(x=>ok(x.id)))throw Error("Invalid selection")
     key=order.key
-    const alive=pulse+"if(!(Test-Path -LiteralPath (Join-Path $root 'request-"+key+".json'))){throw 'Cancelled'};"
+    const alive=step.wanted(key)
     if(!order.key.startsWith(String(windowPid)+"-"))throw Error("Wrong window")
     for(const item of order.items){
       let body
@@ -149,30 +146,88 @@ async function serveLabTwin(tools,windowPid) {
         if(end<body.length&&/[\ud800-\udbff]/.test(body[end-1]))end--
         const part="piece-"+key+".tmp"
         await put(part,body.slice(i,end))
-        await run(alive+"$p=Join-Path $root '"+part+"';$s=Get-Content -LiteralPath $p -Encoding utf8 -Raw|ConvertFrom-Json;[IO.File]::AppendAllText((Join-Path $root 'stream-"+key+".tmp'),$s);Remove-Item -LiteralPath $p")
+        await run(alive+step.add(part,key))
         i=end
       }
       count++
-      if(count<order.items.length)await run(alive+"[IO.File]::WriteAllText((Join-Path $root 'progress-"+key+".json'),'{\"done\":"+count+"}')")
+      if(count<order.items.length)await run(alive+step.progress(key,count))
     }
-    await run(alive+"Move-Item -LiteralPath (Join-Path $root 'stream-"+key+".tmp') -Destination (Join-Path $root 'selected-"+key+".json')")
+    await run(alive+step.publish(key))
     total+=count
     if(typeof notify==="function")notify({served:count})
       }catch(e){
         if(!key)throw e
-        if(await run("Test-Path -LiteralPath (Join-Path $root 'request-"+key+".json')")==="True")await put("failed-"+key+".json",{count})
+        if(await run(step.asked(key))==="True")await put("failed-"+key+".json",{count})
         if(typeof notify==="function")notify({interrupted:true,count})
       }finally{
         if(key){
           handled.add(key)
-          await run(owner+"foreach($n in 'piece-"+key+".tmp','stream-"+key+".tmp'){Remove-Item -LiteralPath (Join-Path $root $n) -Force -ErrorAction SilentlyContinue};exit 0").catch(()=>{})
+          await run(step.clear(key)).catch(()=>{})
         }
       }
     }
     return {total}
   }finally{
-    await run(owner+"Remove-Item -LiteralPath (Join-Path $root 'reader.json')").catch(()=>{})
+    await run(step.leave).catch(()=>{})
   }
 }
 
-
+// What the reader does with the shared folder, for PowerShell.
+function windowsSteps(windowPid){
+  const active="$p=Get-Process -Id "+windowPid+" -ErrorAction SilentlyContinue;if(!$p){[Console]::Write('closed');exit 0};"
+  return {
+    root:"$ErrorActionPreference='Stop';[Console]::OutputEncoding=[Text.Encoding]::UTF8;$root=Join-Path $env:LOCALAPPDATA 'LabTwin\\DesktopChats';",
+    begin:String.raw`$null=New-Item -Path $root -ItemType Directory -Force;[pscustomobject]@{id=[Guid]::NewGuid().ToString('N');folder=$root}|ConvertTo-Json -Compress`,
+    own(id){
+      const owner="if((Get-Content -LiteralPath (Join-Path $root 'reader.json') -Raw|ConvertFrom-Json).id -ne '"+id+"'){throw 'Another session'};"
+      const pulse=owner+"(Get-Item -LiteralPath (Join-Path $root 'reader.json')).LastWriteTimeUtc=[DateTime]::UtcNow;"
+      Object.assign(this,{
+        open:pulse+active+"[Console]::Write('open')",
+        next:first=>"$until=[DateTime]::UtcNow.AddSeconds(8);while([DateTime]::UtcNow -lt $until){"+active+pulse+
+      "$s=Join-Path $root 'sync-request.json';if((Test-Path -LiteralPath $s) -and (Get-Content $s -Raw|ConvertFrom-Json).reader -eq '"+id+"'){Remove-Item -LiteralPath $s;[Console]::Write('sync');exit 0};"+
+      (first?"if(!(Test-Path -LiteralPath (Join-Path $root 'index.json'))){[Console]::Write('sync');exit 0};":"")+
+      "foreach($file in (Get-ChildItem -LiteralPath $root -File -Filter 'request-"+windowPid+"-*.json')){$s=Get-Content -Raw -Encoding utf8 -LiteralPath $file.FullName -ErrorAction SilentlyContinue;if(!$s){continue};$req=$s|ConvertFrom-Json;if($req.reader -eq '"+id+"' -and $file.Name -ceq ('request-'+$req.key+'.json')){[Console]::Write($s);exit 0}};Start-Sleep -Milliseconds 450};exit 0",
+        catalog:pulse+"Move-Item -LiteralPath (Join-Path $root 'catalog-"+id+".tmp') -Destination (Join-Path $root 'index.json') -Force",
+        read:"[IO.File]::WriteAllText((Join-Path $root 'reader.json'),'{\"id\":\""+id+"\",\"pid\":"+windowPid+"}')",
+        wanted:key=>pulse+"if(!(Test-Path -LiteralPath (Join-Path $root 'request-"+key+".json'))){throw 'Cancelled'};",
+        clear:key=>owner+"foreach($n in 'piece-"+key+".tmp','stream-"+key+".tmp'){Remove-Item -LiteralPath (Join-Path $root $n) -Force -ErrorAction SilentlyContinue};exit 0",
+        leave:owner+"Remove-Item -LiteralPath (Join-Path $root 'reader.json')"
+      })
+    },
+    add:(part,key)=>"$p=Join-Path $root '"+part+"';$s=Get-Content -LiteralPath $p -Encoding utf8 -Raw|ConvertFrom-Json;[IO.File]::AppendAllText((Join-Path $root 'stream-"+key+".tmp'),$s);Remove-Item -LiteralPath $p",
+    progress:(key,count)=>"[IO.File]::WriteAllText((Join-Path $root 'progress-"+key+".json'),'{\"done\":"+count+"}')",
+    publish:key=>"Move-Item -LiteralPath (Join-Path $root 'stream-"+key+".tmp') -Destination (Join-Path $root 'selected-"+key+".json')",
+    asked:key=>"Test-Path -LiteralPath (Join-Path $root 'request-"+key+".json')"
+  }
+}
+// The same for the shell of a Mac. A piece is written as it is, because JSON text has no line break of its own.
+function macSteps(windowPid){
+  const at=name=>'"$root/'+name+'"'
+  const mine=id=>"'\"reader\":\""+id+"\"'"
+  const active='case "$(kill -0 '+windowPid+' 2>&1)" in *"o such process"*) printf closed;exit 0;; esac;'
+  return {
+    plain:true,
+    root:'set -e;root="$HOME/Library/Application Support/LabTwin/DesktopChats";',
+    begin:'mkdir -p "$root";printf \'{"id":"%s","folder":"%s"}\' "$(uuidgen|tr -d -|tr A-F a-f)" "$root"',
+    own(id){
+      const owner="grep -qF '\"id\":\""+id+"\"' "+at("reader.json")+"||exit 1;"
+      const pulse=owner+"touch "+at("reader.json")+";"
+      Object.assign(this,{
+        open:pulse+active+"printf open",
+        next:first=>"n=0;while [ $n -lt 18 ];do n=$((n+1));"+active+pulse+
+          "if grep -qF "+mine(id)+" "+at("sync-request.json")+" 2>/dev/null;then rm "+at("sync-request.json")+";printf sync;exit 0;fi;"+
+          (first?"[ -f "+at("index.json")+" ]||{ printf sync;exit 0; };":"")+
+          'f="$(find "$root" -maxdepth 1 -name \'request-'+windowPid+"-*.json' -exec grep -lF "+mine(id)+' {} + 2>/dev/null|head -1)";if [ -n "$f" ]&&cat "$f" 2>/dev/null;then exit 0;fi;sleep 0.45;done;exit 0',
+        catalog:pulse+"mv -f "+at("catalog-"+id+".tmp")+" "+at("index.json"),
+        read:"printf '{\"id\":\""+id+"\",\"pid\":"+windowPid+"}' > "+at("reader.json"),
+        wanted:key=>pulse+"[ -f "+at("request-"+key+".json")+" ]||exit 1;",
+        clear:key=>owner+"rm -f "+at("piece-"+key+".tmp")+" "+at("stream-"+key+".tmp"),
+        leave:owner+"rm "+at("reader.json")
+      })
+    },
+    add:(part,key)=>'printf %s "$(cat '+at(part)+')" >> '+at("stream-"+key+".tmp")+";rm "+at(part),
+    progress:(key,count)=>"printf '{\"done\":"+count+"}' > "+at("progress-"+key+".json"),
+    publish:key=>"mv "+at("stream-"+key+".tmp")+" "+at("selected-"+key+".json"),
+    asked:key=>"[ -f "+at("request-"+key+".json")+" ]&&printf True||printf False"
+  }
+}

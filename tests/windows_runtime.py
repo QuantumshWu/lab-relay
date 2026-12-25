@@ -1,21 +1,24 @@
-"""Opt-in Windows Docker Desktop test. Never uses any member's instance or cloud.
+"""Opt-in Docker Desktop test, for Windows and for a Mac. Never uses any member's instance or cloud.
 python -B tests/windows_runtime.py dist/public/LabTwin.exe
 A preloaded public image is required. Only fresh QA projects can be removed.
 """
 from pathlib import Path
 import base64,hashlib,json,os,shutil,subprocess,sys,tempfile,time,uuid
+from local_codex import MAC,HIDDEN
 ROOT=Path(__file__).resolve().parents[1]
 BIN=Path(sys.argv[1]).resolve() if __name__=="__main__" and len(sys.argv)>1 else ROOT/"dist/public/LabTwin.exe"
-DOCKER=next(f for f in (Path(os.environ["LOCALAPPDATA"])/"Programs/DockerDesktop/resources/bin/docker.exe",
+DOCKER=Path("/Applications/Docker.app/Contents/Resources/bin/docker") if MAC else next(f for f in (
+    Path(os.environ["LOCALAPPDATA"])/"Programs/DockerDesktop/resources/bin/docker.exe",
     Path(os.environ["ProgramFiles"])/"Docker/Docker/resources/bin/docker.exe") if f.is_file())
-ENGINE=["--host","npipe:////./pipe/docker_engine"]
+ENGINE=["--host",f"unix://{Path.home()}/.docker/run/docker.sock" if MAC else "npipe:////./pipe/docker_engine"]
 ENV={k:v for k,v in os.environ.items() if not k.startswith(("DOCKER_","COMPOSE_","FEISHU_","HERMES_","LABRELAY_"))}
+if MAC:ENV["DOCKER_DEFAULT_PLATFORM"]="linux/amd64"
 ENV["PATH"]=str(DOCKER.parent)+os.pathsep+ENV["PATH"]
 PY="/opt/hermes/.venv/bin/python"
+START,STEP=160,30  # Seconds for a robot to start, and for a command.
 
 def run(args,cwd=ROOT,code=0,timeout=300):
-    r=subprocess.run(args,cwd=cwd,env=ENV,capture_output=True,encoding="utf-8",errors="replace",timeout=timeout,
-                     creationflags=subprocess.CREATE_NO_WINDOW)
+    r=subprocess.run(args,cwd=cwd,env=ENV,capture_output=True,encoding="utf-8",errors="replace",timeout=timeout,**HIDDEN)
     if r.returncode!=code:
         raise RuntimeError(f"{args[0].name} exited {r.returncode}, expected {code}.\n{(r.stdout+r.stderr)[-1650:]}")
     return r.stdout
@@ -34,7 +37,9 @@ class Instance:
         require(not docker("ps","-aq","--filter",f"label=com.docker.compose.project={self.name}").strip(),"Unexpected existing project")
         shutil.copytree(ROOT/"assets/runtime",self.root)
         (self.root/".env").write_text("COMPOSE_PROJECT_NAME="+self.name+"\n")
-        (self.root/"sealed.yaml").write_text("services:\n  hermes:\n    network_mode: none\n    restart: 'no'\n  work:\n    network_mode: none\n    restart: 'no'\n")
+        # Should Python itself crash, it says where.
+        sealed="    network_mode: none\n    restart: 'no'\n    environment: {PYTHONFAULTHANDLER: '1'}\n"
+        (self.root/"sealed.yaml").write_text(f"services:\n  hermes:\n{sealed}  work:\n{sealed}")
         (self.root/"resources").mkdir()
         (self.root/"access").mkdir()
         (self.root/"resources/selected.txt").write_text(self.name)
@@ -46,7 +51,9 @@ class Instance:
         (state/"config.yaml").write_text("model: {default: local}\n")
         self.identity="cli_fixture_"+self.name[-14:]
         self.secrets=state/".env"
-        self.secrets.write_text(f"FEISHU_APP_ID={self.identity}\nFEISHU_APP_SECRET=synthetic_only\nFEISHU_ALLOWED_USERS=ou_permitted_fixture\n")
+        # Hermes ends after some minutes without Feishu, and these containers are not started again.
+        self.secrets.write_text(f"FEISHU_APP_ID={self.identity}\nFEISHU_APP_SECRET=synthetic_only\nFEISHU_ALLOWED_USERS=ou_permitted_fixture\n"
+            "GATEWAY_ON_ALL_ADAPTERS_DOWN=stay_alive\n")
         (state/"local-marker").write_text(self.name)
         cfg=json.loads(self.compose("config","--format","json"))["services"]["hermes"]
         require(cfg["network_mode"]=="none" and cfg["restart"]=="no" and not cfg.get("ports"),"QA network must stay sealed")
@@ -64,7 +71,7 @@ class Instance:
         cid=self.compose("ps","-a","-q","hermes").strip()
         require(len(cid)>=12,"No service container")
         self.cid=cid
-        until=time.monotonic()+160
+        until=time.monotonic()+START
         while time.monotonic()<until:
             if "LABRELAY_OK" in docker("logs","--tail","150",cid):break
             require(docker("inspect",cid,"--format","{{.State.Running}}").strip()=="true","Unexpected gateway exit")
@@ -94,7 +101,12 @@ class Instance:
         command="test ! -e /opt/data/.env && test ! -e /var/run/docker.sock && test -x /workspace/.venv/bin/pip && "
         command+='test "$(cat /references/selected.txt)" = '+self.name+' && ! (touch /references/probe 2>/dev/null) && '
         if save:command+="printf '%s' "+self.name+" > /workspace/test-marker && "
-        payload=json.dumps({"command":command+"cat /workspace/test-marker","timeout":30})
+        data=self.job(scope,uid,command+"cat /workspace/test-marker",STEP)
+        require(data.get("status")==0 and data.get("uid")==uid and data["output"].strip()==self.name,"Mixed work data "+json.dumps(data)[:900])
+        require(ask({"file":"test-marker"})["data"]==base64.b64encode(self.name.encode()).decode(),"Artifact mismatch")
+    def job(self,scope,uid,command,seconds):
+        """A command of a member, as native/src/runner.rs starts it."""
+        payload=json.dumps({"command":command,"timeout":seconds})
         def private(role,sub,dest,ro=False):
             return ["--mount",f"type=volume,source={self.name}_{role},destination={dest},volume-subpath={sub},volume-nocopy"+(",readonly" if ro else "")]
         args=["run","--rm","--pull","never","--network","none","-i","--user","0:0",
@@ -103,10 +115,15 @@ class Instance:
               *private("workspace",".labtwin-system/state","/.labtwin",True),
               *private("work-link",".labtwin-python","/.labtwin-python",True),
               "--mount",f"type=bind,source={self.root/'resources'},destination=/references,readonly",
+              *(w for f in ("runner.py","layer.py") for w in ("--mount",f"type=bind,source={self.root/'policy'/f},destination=/opt/labrelay/root/{f},readonly")),
               "--entrypoint","/usr/bin/python3",TAG,"-IBS","/opt/labrelay/root/runner.py"]
-        data=json.loads(subprocess.check_output([DOCKER,*ENGINE,*args],input=payload.encode(),timeout=120))
-        require(data.get("status")==0 and data.get("uid")==uid and data["output"].strip()==self.name,"Mixed work data")
-        require(ask({"file":"test-marker"})["data"]==base64.b64encode(self.name.encode()).decode(),"Artifact mismatch")
+        return json.loads(subprocess.check_output([DOCKER,*ENGINE,*args],input=payload.encode(),timeout=4*max(STEP,seconds)))
+    def tell(self):
+        """Why did it fail? The identity in these containers is made up."""
+        for cid in docker("ps","-aq","--filter",f"label=com.docker.compose.project={self.name}").split():
+            print(docker("inspect",cid,"--format",'== {{.Name}} {{.State.Status}}, exit {{.State.ExitCode}}, OOM {{.State.OOMKilled}}, {{.State.StartedAt}} to {{.State.FinishedAt}}').strip())
+            r=subprocess.run([DOCKER,*ENGINE,"logs","--tail","60",cid],capture_output=True,encoding="utf-8",errors="replace",timeout=60,**HIDDEN)
+            print("\n".join("  "+x[:260] for x in (r.stdout+r.stderr).splitlines()),flush=True)
     def close(self):
         if self.created:
             self.compose("down","--timeout","10","-v")
@@ -119,7 +136,7 @@ if __name__=="__main__":
     require(docker("image","inspect",TAG,"--format",'{{index .Config.Labels "io.labrelay.runtime"}}').strip()==meta["label"],"Preload the pinned image first")
     require(app("--prepare-image","--confirmed")["ready"],"Missing verified image")
     print("PASS: EXE detects Docker Desktop, Compose and release image")
-    parent=Path(os.environ["LOCALAPPDATA"])/"LabRelay-build"
+    parent=(Path.home() if MAC else Path(os.environ["LOCALAPPDATA"]))/"LabRelay-build"
     parent.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="runtime case ",dir=parent) as tmp:
         instances=[]
@@ -155,6 +172,9 @@ if __name__=="__main__":
             a.check_isolation(bodies[0])
             require(a.compose("ps","-q","hermes").strip()==one,"First instance changed")
             print("PASS: cold reload after knowledge replacement, state persisted, first instance untouched")
+        except BaseException:
+            for obj in instances:obj.tell()
+            raise
         finally:
             for obj in reversed(instances):obj.close()
     print("PASS: removed disposable projects only, no production tenant or model calls")

@@ -6,7 +6,7 @@ declare global {
   }
 }
 
-// Native hit areas route movement, sizing and caption clicks through Windows.
+// Native hit areas route movement, sizing and caption clicks through the system.
 // This single bar only paints their state. Close still goes through tryClose().
 export function mountChrome(): void {
   if (window.receiveCaption) return;

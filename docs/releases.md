@@ -50,7 +50,7 @@ $keyDir = Join-Path $env:LOCALAPPDATA 'LabTwinReleaseKeys'
 node tools/release.mjs sign $keyDir dist/public/LabTwin.exe dist/release
 ```
 
-输出目录必须为空。脚本只在本地生成 `LabTwin.exe` 和 `labrelay.json`。发布者将这两个文件上传至指定仓库的正式 Release，标签严格采用 `v主版本.次版本.修订号`，并标为最新正式版。「管理」中的新版提示只认这种标签。不要覆盖已发布过的版本，修订应递增版本号。GitHub 的[最新发行附件链接](https://docs.github.com/en/repositories/releasing-projects-on-github/linking-to-releases)负责指向当前清单。
+输出目录必须为空。脚本只在本地生成 `LabTwin.exe` 和 `labrelay.json`。Mac 版先[在 Mac 上制作](mac.md#自己制作)，再对 `LabTwin-macos.zip` 执行同样的命令，得到 `labrelay-macos.json`。发布者将这些文件一起上传至指定仓库的正式 Release，标签严格采用 `v主版本.次版本.修订号`，并标为最新正式版。「管理」中的新版提示只认这种标签。不要覆盖已发布过的版本，修订应递增版本号。GitHub 的[最新发行附件链接](https://docs.github.com/en/repositories/releasing-projects-on-github/linking-to-releases)负责指向当前清单。
 
 ## 只更新任务技能
 

@@ -295,7 +295,7 @@ impl Job{
         if kind=="command" && short.contains("〔已隐藏"){
             if let Some((_,desc))=[
                 ("--prepare-image","准备并复核运行镜像"),("--verify-image","校验离线镜像"),
-                ("--instance-status","核对实例、名单和容器归属"),("--check-host","检查 WSL、Docker 和 Compose"),
+                ("--instance-status","核对实例、名单和容器归属"),("--check-host","检查运行环境"),
                 ("guard.py --check","运行 Hermes 启动前检查"),("compose version","核对 Compose 版本"),
                 ("--force-recreate","重建所选服务"),("docker","执行本机 Docker 命令")
             ].iter().find(|(tag,_)|name.contains(tag)){
@@ -685,12 +685,8 @@ pub(super) fn run(job:&Session,work:&std::path::Path,initial:&str)->Res<()>{
         Some(bridge::listen(move|op,v|j.dispatch(op,v))?)
     }else{None};
     job.lock().ready()?;
-    let mut child=cli::spawn(&field(&job.cfg,"kind"),&field(&job.cfg,"custom"),work,ui.as_ref().map(|b|b.session.as_str()),&job.cfg["settings"])?;
-    let _group=match contain(&child){Ok(h)=>h,Err(e)=>{let _=child.kill();let _=child.wait();return Err(e)}};
-    let res=protocol(job,&mut child,work,initial);
-    if child.try_wait().ok().flatten().is_none(){let _=child.kill();}
-    let _=child.wait();
-    res
+    let mut held=Held::of(cli::spawn(&field(&job.cfg,"kind"),&field(&job.cfg,"custom"),work,ui.as_ref().map(|b|b.session.as_str()),&job.cfg["settings"])?)?;
+    protocol(job,&mut held.child,work,initial)
 }
 
 

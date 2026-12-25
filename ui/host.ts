@@ -1,7 +1,7 @@
 import {api} from './api.js'
 import {action,ask,info,line,link,list,note,row,say,space,status,task,words} from './view.js'
 
-export type HostState={wsl:boolean;engine:boolean;compose:boolean;installed:boolean;busy?:boolean;rebootRequired?:boolean;next:string;detail:string;wslVersion?:number[]}
+export type HostState={wsl?:boolean;engine:boolean;compose:boolean;installed:boolean;busy?:boolean;rebootRequired?:boolean;next:string;detail:string;wslVersion?:number[]}
 export const installLabels:Record<string,string>={wsl_install:'安装 WSL',docker_install:'安装 Docker Desktop',docker_start:'启动 Docker Desktop'}
 export const installInfo:Record<string,string>={
   wsl_install:"使用 Windows 官方安装程序准备 WSL，不安装额外 Linux 发行版。可能需要管理员确认或重启。不会自动重启。",
@@ -21,14 +21,14 @@ export function hostPage(host:HTMLElement){
     const state=(ok:boolean)=>status(ok?"就绪":"未就绪",ok?"running":"idle")
     host.replaceChildren(words(ready?"运行环境已就绪":env.rebootRequired?"等待 Windows 重启":"准备运行环境","step-title"),
       info(env.detail,env.next==="manual"),list(
-        line("WSL",env.wslVersion?.join(".")??"",state(env.wsl)),
+        ...env.wsl===undefined?[]:[line("WSL",env.wslVersion?.join(".")??"",state(env.wsl))],
         line("Docker Desktop","",state(env.installed)),
         line("Linux 引擎与 Compose","",state(ready))
       ),controls)
     if(ready)host.append(note("返回向导，选择已有机器人继续部署。"))
   }
   const check=async(step?:string)=>{
-    const text=step?"请查看 Windows 授权或安装窗口，完成后会重新检测。":"正在检查本机运行环境…"
+    const text=step?"请查看系统的授权或安装窗口，完成后会重新检测。":"正在检查本机运行环境…"
     host.replaceChildren(note(text))
     try{
       const result=await task(text,()=>step?api<HostState>("prepareEnvironment",{action:step}):api<HostState>("environment"))

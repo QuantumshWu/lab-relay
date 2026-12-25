@@ -139,7 +139,7 @@ function audienceEditor(initial:Access,id:string,name:string,load:(query?:string
   tabs.setChoices([["users","成员"],["groups","群聊"]]);tabs.setCurrent(kind)
   const search=input("","",8192)
   search.type="search"
-  const list=ruledList("audience-list")
+  const list=ruledList(setup?"audience-list":"audience-list rolls")
   const add=action("添加 ID",addIds)
   const reload=action("刷新",()=>refresh(),"quiet")
   const save=action("保存",submit,"primary")
@@ -234,7 +234,7 @@ function audienceEditor(initial:Access,id:string,name:string,load:(query?:string
   }
   search.oninput=()=>{checkedTerm="";searchProblem="";render()}
   search.onkeydown=e=>{
-    if(e.key==="Enter"&&!e.isComposing){e.preventDefault();if(manual().length)addIds();else void findPeople()}
+    if(e.key==="Enter"){e.preventDefault();if(manual().length)addIds();else void findPeople()}
   }
   // Saved before the level meant the whole PC: until it is saved again, it means the prepared programs only.
   const widened=()=>!sandbox&&initial.configured!==false&&!initial.computer&&[...assignments.values()].includes("operators")
@@ -378,7 +378,7 @@ function audienceEditor(initial:Access,id:string,name:string,load:(query?:string
     const removed=initial.groups.filter(g=>!groups.has(g))
     if(removed.length)changes.push("取消 "+removed.length+" 个群的授权。")
     if(values.admins.length)changes.push("与 Owner 同级的成员可使用容器 root 和维护 Hermes，在群里也一样。")
-    if(!sandbox)changes.push("沙盒关闭。实验操作和 Owner 级成员可以让机器人用当前 Windows 账号操作这台电脑和接在上面的设备，不再逐次确认。")
+    if(!sandbox)changes.push("沙盒关闭。实验操作和 Owner 级成员可以让机器人用当前账户操作这台电脑和接在上面的设备，不再逐次确认。")
     else if(initial.sandbox===false)changes.push("沙盒开启，所有成员都不能操作这台电脑。")
     if(!tenant&&(initial.tenant||!assignments.size))changes.push("普通及以上成员 "+(new Set([...base,...values.users,...values.operators,...values.admins].filter(k=>!values.blocked.includes(k))).size)+" 人。")
     const needsConfirm=!setup||ownerNeeded||!sandbox||values.groups.length||values.admins.length||values.operators.length

@@ -1,6 +1,6 @@
 """A per-container, loopback-only Hermes model endpoint.
 
-The sole upstream transport is the Windows owner's 'docker exec -i' pipe.
+The sole upstream transport is the owner's 'docker exec -i' pipe.
 Frames carry a request ID and a model turn, report or container task.
 A conversation stays in one session of Codex or Claude Code. Each step only brings what that session has not read.
 The client cannot supply executable names, host options or request IDs.

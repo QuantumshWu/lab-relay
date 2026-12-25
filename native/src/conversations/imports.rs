@@ -10,8 +10,7 @@ struct Saved{
     #[serde(default)] selected:BTreeSet<String>,
 }
 fn folder()->Res<PathBuf>{
-    let exe=std::env::current_exe().map_err(|_|BAD)?;
-    workspace::child(exe.parent().ok_or(BAD)?,"ChatGPT")
+    workspace::child(&crate::os::own().ok_or(BAD)?,"ChatGPT")
 }
 fn settings()->Res<PathBuf>{workspace::child(&crate::data()?,"chat-imports.json")}
 fn load()->Res<Saved>{
@@ -55,7 +54,7 @@ fn files(s:&Saved)->Res<BTreeSet<PathBuf>>{
     let mut paths=s.files.clone();
     let dir=folder()?;
     if dir.exists(){
-        for e in fs::read_dir(&dir).map_err(|_|"无法读取 EXE 旁的 ChatGPT 文件夹。")?{
+        for e in fs::read_dir(&dir).map_err(|_|concat!("无法读取",crate::os::beside!(),"的 ChatGPT 文件夹。"))?{
             let p=e.map_err(|_|BAD)?.path();
             if official(&p)&&p.is_file(){paths.insert(p);}
         }

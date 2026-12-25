@@ -24,6 +24,12 @@ SHARED=Path("/.labtwin-python")
 PRIVATE=Path("/root/.labtwin-legacy")
 
 
+def read_only(path):
+    # From the kernel's own list. What translates Intel programs for an ARM chip may leave this out of statvfs.
+    with open("/proc/self/mountinfo") as rows:
+        return any(row[4]==str(path) and "ro" in row[5].split(",") for row in map(str.split,rows))
+
+
 def repair_launchers(venv):
     for script in (venv/"bin").iterdir():
         if script.is_symlink() or not script.is_file():continue
@@ -183,7 +189,7 @@ def run(task):
         if not (HOME.is_mount() and SERVICE.is_mount() and
                 layer.HEX.fullmatch(os.environ.get("LABTWIN_OWNER_KEY",""))):raise PermissionError
     elif not (20000<=uid<=59999 and not SERVICE.is_mount() and
-              all(os.statvfs(p).f_flag&os.ST_RDONLY for p in (SHARED,layer.STATE))):
+              all(map(read_only,(SHARED,layer.STATE)))):
         raise PermissionError
     os.umask(0o022)
     changes=layer.Changes(readonly=not owner)

@@ -1,11 +1,15 @@
-"""Packaged UI layout tests with an in-memory stand-in for Rust. No user mounts."""
+"""Packaged UI layout tests with an in-memory stand-in for Rust. No user mounts.
+LABRELAY_PAGE_ENGINE=webkit draws the pages with the engine of a Mac."""
+import os
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 root=Path(__file__).resolve().parents[1]
 with sync_playwright() as playwright:
     installed=list((Path.home()/"AppData/Local/ms-playwright").glob("chromium_headless_shell-*/**/*headless*shell.exe"))
+    if os.environ.get("LABRELAY_PAGE_ENGINE")=="webkit":browser=playwright.webkit.launch()
     # The window has scroll bars that take room. Without them the layout is another one.
-    browser=playwright.chromium.launch(headless=True,ignore_default_args=["--hide-scrollbars"],executable_path=str(installed[-1]) if installed else None)
+    else:browser=playwright.chromium.launch(headless=True,ignore_default_args=["--hide-scrollbars"],executable_path=str(installed[-1]) if installed else None)
+    print(browser.browser_type.name,browser.version)
     page=browser.new_page(viewport={"width":750,"height":555},screen={"width":1536,"height":960},device_scale_factor=1)
     errors=[]
     page.on("pageerror",lambda e:errors.append(str(e)))
@@ -113,6 +117,20 @@ with sync_playwright() as playwright:
             &&disk[oldId].notes==="untouched"&&!requests.some(r=>r.op==="create")""",count)
     btn("选择记忆与技能").wait_for()
     snap("home")
+    # The keys of an input method are not for the page. WebKit tells the Enter that takes a word by its number alone.
+    enter="(e,code)=>e.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',keyCode:code,bubbles:true,cancelable:true}))"
+    box=page.get_by_label("对话",exact=True);box.fill("双光子")
+    before=page.evaluate("requests.length");box.evaluate(enter,229)
+    page.wait_for_timeout(60);assert box.input_value()=="双光子" and page.evaluate("requests.length")==before
+    box.fill("")
+    # A drop-down never changes its choice behind its list, open or closed.
+    choice=page.locator("select:visible").first;choice.focus()
+    value=choice.evaluate("e=>e.selectedIndex");assert choice.evaluate("e=>e.length")>1
+    for opened in (False,True):
+        if opened:choice.press("ArrowDown");page.locator(".select-list:visible").wait_for()
+        for key in ("ArrowRight","ArrowLeft","PageDown","PageUp"):
+            choice.press(key);assert choice.evaluate("e=>e.selectedIndex")==value,(opened,key)
+    choice.press("F4")
     def select_contact(lookup):
         page.locator("button.manage-local").click()
         if not lookup:
@@ -190,7 +208,7 @@ with sync_playwright() as playwright:
     page.get_by_text("保存后，也可以让机器人操作这台电脑",exact=False).wait_for()
     snap("permissions-older")
     btn("保存").click()
-    assert "当前 Windows 账号操作这台电脑" in page.locator("dialog").last.inner_text()
+    assert "用当前账户操作这台电脑" in page.locator("dialog").last.inner_text()
     snap("permissions-confirm")
     btn("确认保存").click()
     page.get_by_text("已保存「测试机器人」的成员权限。",exact=True).wait_for()

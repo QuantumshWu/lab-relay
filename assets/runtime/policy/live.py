@@ -32,7 +32,7 @@ log=logging.getLogger(__name__)
 LOOK=15  # Seconds that a step has to itself before new words come in between.
 NUMBER=itertools.count(1)
 PRIVATE=re.compile(r"(?i)app[_ ]?secret|password\s*[:=]|authorization\s*:|bearer\s|(?:sk-|ghp_|github_pat_)\S{10,}|<(?:think|analysis|tool_call)>|(?:^|\s)MEDIA\s*[:：]|/workspace/|\\Users\\")
-WRITING={"answer":"正在写回答","shell":"正在写脚本","host":"正在写 Windows 命令","report":"正在写报告","instrument":"正在准备仪器操作","computer":"正在写电脑上的任务",
+WRITING={"answer":"正在写回答","shell":"正在写脚本","host":"正在写电脑上的命令","report":"正在写报告","instrument":"正在准备仪器操作","computer":"正在写电脑上的任务",
          "feishu":"正在准备飞书操作","reference":"正在查阅资料","codex":"正在给 Codex 写任务说明","claude":"正在给 Claude Code 写任务说明"}
 RUNNING={"lab_shell":"正在运行命令","lab_computer":"正在电脑上操作","lab_host":"正在等这台电脑的结果","lab_instrument":"正在等仪器程序的结果",
          "lab_report":"正在排版 PDF","lab_delegate":"编程助手正在计算"}

@@ -3,6 +3,7 @@ import {resolve,dirname} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {execFileSync} from 'node:child_process';
 import {existsSync,readFileSync,writeFileSync,mkdirSync,copyFileSync} from "node:fs";
+import {createHash} from 'node:crypto';
 const root=resolve(dirname(fileURLToPath(import.meta.url)),'..');
 process.chdir(root);
 const req=createRequire(existsSync('node_modules/esbuild')?resolve("package.json"):resolve("../Zou_lab_control_v3/apps/atom-workbench/package.json"));
@@ -18,6 +19,14 @@ if(JSON.parse(get('package.json')).version!==get('native/Cargo.toml').match(/^ve
 for(const [entry,name] of [['ui/app.ts','app'],['ui/zlc/scale.ts','scale']]){
   await build({entryPoints:[entry],format:'iife',target:'es2022',bundle:true,minify:true,define,outfile:'build/web/'+name+'.js'});
 }
+// The fonts of Windows may only be used there. The program for a Mac brings Selawik along, the free font that Microsoft made with the widths of Segoe UI.
+function faces(){
+  const file='build/Selawik_Release.zip',right=()=>existsSync(file)&&createHash('sha256').update(readFileSync(file)).digest('hex')==='3f62c51e05e3b5a1e6241cf92a371f0be2ea1183aa87b30718bbd40832a8d423';
+  if(!right())execFileSync('curl',['-fsSL','--retry','3','-o',file,'https://github.com/microsoft/Selawik/releases/download/1.01/Selawik_Release.zip'],{stdio:'inherit'});
+  if(!right())throw Error('Selawik_Release.zip has another checksum');
+  return [[400,'selawk'],[600,'selawksb']].map(([weight,name])=>
+    `@font-face{font-family:Selawik;font-weight:${weight};src:url(data:font/woff2;base64,${execFileSync('unzip',['-p',file,name+'.woff2']).toString('base64')}) format("woff2")}`);
+}
 copyFileSync('ui/index.html','build/web/index.html');
-writeFileSync('build/web/style.css',[get('ui/zlc/tokens.css'),get('ui/zlc/fluent.css').replace('@import url("tokens.css");',''),get('ui/zlc/title_bar.css'),get('ui/app.css')].join('\n'));
+writeFileSync('build/web/style.css',[get('ui/zlc/tokens.css'),get('ui/zlc/fluent.css').replace('@import url("tokens.css");',''),get('ui/zlc/title_bar.css'),get('ui/app.css'),...(process.platform==='darwin'?faces():[])].join('\n'));
 

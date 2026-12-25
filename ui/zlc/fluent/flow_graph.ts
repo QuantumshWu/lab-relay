@@ -40,7 +40,7 @@ export class FlowGraph {
     const px = (value: number, minimum = 1): number => Math.max(minimum, Math.round(value * fluent)) * qt;
     const fontPt = Math.max(8, Math.round(12 * fluent));
     // QFont.setBold(True) is weight 700.
-    const font = (pt: number, bold = false): string => `${bold ? "700 " : ""}${pointPx(pt) * qt}px "Segoe UI", sans-serif`;
+    const font = (pt: number, bold = false): string => `${bold ? "700 " : ""}${pointPx(pt) * qt}px "Segoe UI", Selawik, system-ui, sans-serif`;
     const color = (name: string): string => style.getPropertyValue(name).trim();
     this.drawnWidth = this.root.clientWidth;
     const { nodes, edges } = this.graph;

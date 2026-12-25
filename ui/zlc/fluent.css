@@ -9,7 +9,7 @@
 /* fluent_widget_stylesheet: TEXT ink and the body font everywhere, BG on the window. */
 body {
   color: var(--text); background: var(--bg);
-  font-family: var(--font-family); font-size: var(--font-size); font-weight: 400;
+  font-family: var(--font-family); font-size: var(--font-size); font-weight: 400; line-height: var(--line); -webkit-font-smoothing: antialiased;
   -webkit-user-select: none; user-select: none; cursor: default;
 }
 button, input, select, option, textarea { font: inherit; color: inherit; }
@@ -161,16 +161,16 @@ input:disabled::placeholder { color: var(--disabled-ink); }
 input.prompt::placeholder { color: color-mix(in srgb, var(--text) 50%, transparent); }
 input.prompt:disabled::placeholder { color: var(--disabled-ink); }
 input.invalid { border-color: var(--red); }
+input[type=search] { appearance: none; }
 /* set_display_elide(ElideRight): a name longer than the box reads from its head, cut with an ellipsis, while it is not being edited. */
 input.elide-right { text-overflow: ellipsis; }
 /* Selected text, in a field or a readout: one SELECTED wash in TEXT ink (never the browser's deep blue). */
 ::selection { background: var(--selected); color: var(--text); }
 
-/* ---------- FluentComboBox (customizable select) ----------------------- */
-/* The box is a customizable select; its list is combo.ts's own .select-list, never ::picker(select). */
-select { appearance: base-select; }
+/* ---------- FluentComboBox --------------------------------------------- */
+/* The box is a select without the browser's look; its list is combo.ts's own .select-list, never the browser's. */
 select {
-  position: relative; display: flex; align-items: center;
+  appearance: none; position: relative; display: flex; align-items: center;
   /* --combo-min: FluentComboBox.sizeHint, its widest choice (combo.ts hintWidest). */
   width: 100%; min-width: var(--combo-min, 0px); height: var(--control); margin: 0;
   border: var(--edge) solid var(--placeholder); border-radius: var(--radius);
@@ -189,38 +189,23 @@ select.blank:disabled { color: var(--disabled-ink); }
 select.cycle-active { background: var(--selected); }
 /* FluentCycleComboBox: the list's row says "Scope", the closed box "Scope: <coordinate>". */
 .select-row > .cycle-at { display: none; }
-selectedcontent > .cycle-at { display: inline; }
-/* The face is as wide as the widest row (combo.ts hintWidest), whatever row it says: a box sized by
- * its content takes that one width, so a pick never moves it or what stands beside it. */
-select > button.combo-face { all: unset; display: block; flex: 1 1 auto; width: var(--combo-words, auto); min-width: 0; overflow: hidden; }
-selectedcontent { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* The one chevron, drawn in the drop column inside the edge -- the stepper
+/* The one chevron, drawn by the field's cell in the drop column inside the edge -- the stepper
  * column a spin box below would use (scale.ts --chevron-drop). */
-select::picker-icon {
-  content: ""; position: absolute; top: 0; bottom: 0; right: 0;
-  width: var(--combo-width); height: auto; margin: 0;
+.field-control:has(> select:only-child) { position: relative; }
+.field-control:has(> select:only-child)::after {
+  content: ""; position: absolute; pointer-events: none; inset-block: var(--edge); right: var(--edge); width: var(--combo-width);
   background: var(--graphite); -webkit-mask: var(--chevron-drop) 0 0 / 100% 100% no-repeat; mask: var(--chevron-drop) 0 0 / 100% 100% no-repeat;
-  transition: none; rotate: none;
 }
-select.cycle-active::picker-icon { background: var(--text); }
-select:disabled::picker-icon { background: var(--placeholder); }
-/* A popup bound to its box (popover.ts): showPopover's source is its anchor
- * and the box's place is its place, in the same layout -- a dragged frame, a
- * scrolled form or a moved card takes it along.  A box scrolled out of sight
- * hides it.  A .drop list (a combo's) hangs below the box, or above it (.up)
+.field-control:has(> select:only-child:disabled)::after { background: var(--placeholder); }
+/* A popup bound to its box: popover.ts sets its place.  A .drop list (a combo's) hangs below the box, or above it (.up)
  * capped at --drop-room, as combo.ts placeDrop chooses when it opens (a tree
  * combo's list keeps its side and sets its cap again while open as its rows
- * change: tree_combo.ts hold); at least as wide as the box, flipped sideways
+ * change: tree_combo.ts hold); at least as wide as the box, moved to the box's other edge
  * to stay in the window.  A .beside popup
  * (a menu, a settings popup) stands a popup gap below its command, or above it
  * where the window has no room below, its left edge on the command's. */
-.drop, .beside { position: fixed; inset: auto; position-visibility: anchors-visible; }
-/* Its side is chosen once (placeDrop): carried toward the window's edge it stays on the box (unsafe), never slid over it. */
-.drop {
-  position-area: block-end span-inline-end; position-try-fallbacks: flip-inline; align-self: unsafe start;
-  min-width: anchor-size(width); max-width: 100vw;
-}
-.drop.up { position-area: block-start span-inline-end; align-self: unsafe end; }
+.drop, .beside { position: fixed; inset: auto; }
+.drop { max-width: 100vw; }
 /* FluentPopup + _combo_popup_stylesheet: a white card, DIVIDER edge, the
  * picked row SELECTED, the row under the pointer or the keys' cursor ACCENT_TINT. */
 .select-list {
@@ -282,9 +267,6 @@ select:disabled::picker-icon { background: var(--placeholder); }
   border: var(--edge) solid var(--divider); border-radius: var(--radius); background: var(--surface);
   padding: calc(2 * var(--popup-gap)) var(--popup-gap) var(--popup-gap); color: var(--text); overflow-y: auto;
 }
-/* Wider than its box, it ends on the box's right edge. */
-.tree-combo-list.drop { position-area: block-end span-inline-start; }
-.tree-combo-list.drop.up { position-area: block-start span-inline-start; }
 .tree-row { display: flex; align-items: stretch; white-space: nowrap; cursor: default; padding-left: calc((1 + var(--tree-depth, 0)) * var(--tree-indent)); }
 .tree-row.leaf { padding-left: calc((1 + var(--tree-depth, 1)) * var(--tree-indent)); }
 .tree-branch {
@@ -603,21 +585,17 @@ dialog.dialog {
   margin: auto; padding: var(--side);
   border: var(--edge) solid var(--divider); border-radius: var(--radius);
   background: var(--surface); color: var(--text); box-shadow: none;
-  flex-direction: column; gap: var(--dialog-gap); max-width: calc(100vw - 2 * var(--window-pad));
+  flex-direction: column; gap: var(--dialog-gap); max-width: calc(100vw - 2 * var(--window-pad)); overflow: hidden;
 }
 dialog.dialog[open] { display: flex; }
 dialog.dialog::backdrop { background: transparent; }
 .dialog-title { font-weight: var(--heading-weight); display: flex; align-items: center; height: var(--control); padding-bottom: var(--cap-lift); white-space: nowrap; }
 /* What scrolls keeps its words on the dialog's edges, with a bar and without: it is as wide as the dialog's face, the
- * dialog's side is its own padding, and a bar takes its width out of that padding. The scroll timeline runs only while
- * there is something to scroll, which is when the bar shows. */
-@property --bar { syntax: "<length>"; inherits: false; initial-value: 0px; }
-@keyframes bar { from, to { --bar: var(--scrollbar); } }
+ * dialog's side is its own padding, and the track of its bar always stands in that padding. */
 .dialog-content {
-  display: flex; flex-direction: column; gap: var(--row-gap); min-width: 0;
-  --free: max(0px, calc(var(--side) - var(--bar))); --reach-end: min(var(--reach), var(--free));
+  display: flex; flex-direction: column; gap: var(--row-gap); min-width: 0; overflow: hidden scroll;
+  --free: max(0px, calc(var(--side) - var(--scrollbar))); --reach-end: min(var(--reach), var(--free));
   margin-inline: calc(-1 * var(--side)); padding-inline: var(--side) var(--free);
-  animation: bar linear; animation-timeline: scroll(self);
 }
 dialog.dialog > .status-line .status-text { height: auto; white-space: normal; }
 .dialog-text { width: var(--dialog-body-w); max-height: var(--dialog-body-max-h); overflow: auto; line-height: var(--font-line); }
@@ -814,11 +792,8 @@ dialog.dialog .path-edit input { flex-basis: auto; width: var(--dialog-body-w); 
 .popup:popover-open { display: flex; flex-direction: column; }
 /* A form in a popup fills the card, a card's inset from its border. */
 .popup > .form { flex: 1; padding: var(--card-inset); }
-/* A .beside popup's gap from its command; flipped above it (and sideways) where the window has no room. */
-.beside {
-  margin: var(--popup-gap) 0; position-area: block-end span-inline-end;
-  position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
-}
+/* A .beside popup's gap from its command. */
+.beside { margin: var(--popup-gap) 0; }
 
 /* ---------- LaneView: waveform lanes on one time axis (fluent/lanes.ts) -- */
 /* One canvas the size of the view, held at its top while the lanes scroll under it; the sizer gives the

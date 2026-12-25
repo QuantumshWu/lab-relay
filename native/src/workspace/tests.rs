@@ -4,7 +4,7 @@ use super::*;
 struct TestHome(PathBuf);
 impl TestHome {
     fn new() -> Self {
-        let path = std::env::temp_dir().join(format!("labrelay-test-{}-{}",std::process::id(),stamp()));
+        let path = crate::os::temp().join(format!("labrelay-test-{}-{}",std::process::id(),stamp()));
         fs::create_dir(&path).unwrap();
         Self(path)
     }
@@ -17,7 +17,7 @@ impl TestHome {
 }
 impl Drop for TestHome {
     fn drop(&mut self) {
-        if self.0.parent()==Some(std::env::temp_dir().as_path()) && check_link(&self.0).is_ok() {
+        if self.0.parent()==Some(crate::os::temp().as_path()) && check_link(&self.0).is_ok() {
             fs::remove_dir_all(&self.0).unwrap();
         }
     }
@@ -207,13 +207,14 @@ fn upgrade_repairs_static_templates_only_and_recovers_failed_swap() {
     fs::write(p.join(SECRET),"# untouched").unwrap();
     fs::write(p.join("compose.yaml"),"previous").unwrap();
     assert_eq!(t.run("list",json!({}))[0]["runtimeCurrent"],false);
-    // An unexpected published file forces post-switch validation to fail.
-    let extra = p.join("published").join("unrelated");
-    fs::write(&extra,"not mounted").unwrap();
+    // A switch that cannot be put away leaves everything as it was.
+    let backups = p.join("runtime-backups");
+    fs::write(&backups,"in the way").unwrap();
     t.fail("upgrade",json!({"id":"a"}));
     assert_eq!(read(&p.join("compose.yaml")).unwrap(),"previous");
-    assert_eq!(read(&extra).unwrap(),"not mounted");
-    fs::remove_file(extra).unwrap();
+    fs::remove_file(backups).unwrap();
+    // What else lies in a folder of LabTwin is not mounted and changes nothing.
+    fs::write(p.join("published/.DS_Store"),"seen").unwrap();
     let fresh = t.run("upgrade",json!({"id":"a"}));
     assert_eq!(fresh["runtimeCurrent"],true);
     let archive = fs::read_dir(p.join("runtime-backups")).unwrap().filter_map(Result::ok)
@@ -226,6 +227,36 @@ fn upgrade_repairs_static_templates_only_and_recovers_failed_swap() {
     assert!(verify(&p,"a").is_err());
     t.run("upgrade",json!({"id":"a"}));
     verify(&p,"a").unwrap();
+}
+
+#[test]
+fn a_robot_consists_of_what_labtwin_has_written() {
+    let t = TestHome::new();
+    t.create("a");
+    let p = t.0.join("a");
+    let own = |ok:bool| assert_eq!(crate::cleanup::only_ours(&p).is_ok(),ok);
+    own(true);
+    assert!(crate::docker::never_started(&p));
+    fs::write(p.join("compose.yaml"),"previous").unwrap();
+    t.run("upgrade",json!({"id":"a"}));
+    set_mark(&p,"start",json!(true)).unwrap();
+    fs::write(p.join(".DS_Store"),"seen in the Finder").unwrap();
+    own(true);
+    assert!(crate::docker::never_started(&p));
+    fs::write(p.join("state/SOUL.md"),"mounted").unwrap();
+    assert!(!crate::docker::never_started(&p));
+    // The robot's own work may leave links. They go with the robot, and what they lead to stays.
+    let far = t.0.join("far");
+    let task = p.join("machine-work").join("task");
+    fs::create_dir_all(&task).unwrap();
+    fs::create_dir(&far).unwrap();
+    fs::write(far.join("data.txt"),"mine").unwrap();
+    for link in [p.join("instruments"),task.join("lib")] { crate::os::linked(&link,&far); }
+    own(true);
+    fs::write(p.join("notes.txt"),"mine").unwrap();
+    own(false);
+    fs::remove_dir_all(&p).unwrap();
+    assert!(!p.exists() && far.join("data.txt").exists());
 }
 
 #[test]

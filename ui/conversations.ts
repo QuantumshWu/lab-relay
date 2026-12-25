@@ -26,7 +26,7 @@ export async function chooseChats(previous:Chats):Promise<Chats|undefined>{
   search.type="search";search.setAttribute("aria-label","搜索对话")
   const filter=new ComboBox(v=>{source=String(v??"");render()},"对话来源")
   filter.root.setAttribute("aria-label","对话来源")
-  const list=ruledList("chat-list")
+  const list=ruledList("chat-list rolls")
   const status=note(""),notice=note(""),counts=note("")
   status.setAttribute("aria-live","polite")
   notice.setAttribute("aria-live","polite")

@@ -39,7 +39,7 @@ impl Audit{
         let (ok,missing,pending)=(names(&v["granted"])?,names(&v["missing"])?,names(&v["pending"])?);
         let all:BTreeSet<_>=ok.iter().chain(&missing).chain(&pending).cloned().collect();
         if &all!=expected||ok.len()+missing.len()+pending.len()!=expected.len(){
-            return Err("镜像与 EXE 的权限清单不一致。请安装同一版本。".into())
+            return Err("镜像与 LabTwin 的权限清单不一致。请安装同一版本。".into())
         }
         Ok(Self{granted:ok.len(),missing,pending,app,origin})
     }
@@ -55,9 +55,7 @@ impl Audit{
 
 fn open_portal(url:&str)->bool{
     // Only constructed above, using the fixed official hosts and compiled scopes.
-    let wide:Vec<u16>=url.encode_utf16().chain([0]).collect();
-    let r=unsafe{windows_sys::Win32::UI::Shell::ShellExecuteW(std::ptr::null_mut(),windows_sys::core::w!("open"),wide.as_ptr(),std::ptr::null(),std::ptr::null(),1)};
-    r as usize>32
+    crate::os::launch(url)
 }
 
 pub(super) fn ensure(job:&Session,id:&str)->Res<()>{
@@ -178,7 +176,7 @@ mod tests{
         v["app"]=json!("cli_x&scope=bad");assert!(Audit::parse(&v,&expected).is_err());
     }
     #[test] fn a_robot_is_complete_only_for_the_list_it_was_granted(){
-        let dir=std::env::temp_dir().join(format!("labtwin-scopes-{}",std::process::id()));
+        let dir=crate::os::temp().join(format!("labtwin-scopes-{}",std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         assert!(!complete(&dir));
         fs::write(dir.join(GRANTED),"an older list").unwrap();

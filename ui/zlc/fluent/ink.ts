@@ -26,7 +26,7 @@ export function metrics(): { qtDpr: number; fontPt: number; scaled(value: number
 /** A font of `px` Qt px in this window's device px: Segoe UI, and for a
  * symbol it lacks (⋯, ✕) the face Qt falls back to on Windows. */
 export function glyphFont(px: number, weight = 400): string {
-  return `${weight} ${px * metrics().qtDpr}px "Segoe UI", "MS UI Gothic"`;
+  return `${weight} ${px * metrics().qtDpr}px "Segoe UI", Selawik, "MS UI Gothic", system-ui, sans-serif`;
 }
 
 const advances = new Map<string, number>();
@@ -41,7 +41,7 @@ export function wordsWidth(text: string): number {
   if (width === undefined) {
     ruler ??= document.createElement("canvas").getContext("2d");
     if (!ruler) return 0;
-    ruler.font = `400 ${pointPx(m.fontPt) * qt}px "Segoe UI", system-ui, sans-serif`;
+    ruler.font = `400 ${pointPx(m.fontPt) * qt}px "Segoe UI", Selawik, system-ui, sans-serif`;
     width = Math.ceil(ruler.measureText(text).width / qt - 1e-3);
     advances.set(key, width);
   }

@@ -49,45 +49,14 @@ fn identity(dir:&Path,id:&str)->Res<(Value,String)>{
         "hasBackups":workspace::child(dir,"backups")?.is_dir()}),format!("{:x}",digest.finalize())))
 }
 
-// Docker Desktop represents Linux AF_UNIX sockets as non-traversable
-// Windows reparse points. Verify the tag, not just the file extension.
-#[cfg(windows)]
-fn local_socket(path:&Path)->bool{
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::{Foundation::INVALID_HANDLE_VALUE,
-        Storage::FileSystem::{FindFirstFileW,FindClose,WIN32_FIND_DATAW,FILE_ATTRIBUTE_DIRECTORY}};
-    let wide=path.as_os_str().encode_wide().chain(Some(0)).collect::<Vec<_>>();
-    unsafe {
-        let mut info:WIN32_FIND_DATAW=std::mem::zeroed();
-        let handle=FindFirstFileW(wide.as_ptr(),&mut info);
-        if handle==INVALID_HANDLE_VALUE{return false}
-        FindClose(handle);
-        info.dwReserved0==0x80000023 && info.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY==0
-    }
-}
-fn safe_tree(dir:&Path)->Res<()>{
-    // Only allow deletion of a verified, self-contained LabTwin instance.
-    let mut todo=vec![dir.to_owned()];
-    while let Some(parent)=todo.pop(){
-        workspace::check_link(&parent)?;
-        for file in fs::read_dir(&parent).map_err(|_|IO)?{
-            let file=file.map_err(|_|IO)?;
-            let p=file.path();
-            if let Err(e)=workspace::check_link(&p){
-                #[cfg(windows)]
-                if p.starts_with(dir.join("state"))&&p.extension().is_some_and(|ext|ext=="sock")&&local_socket(&p){continue}
-                return Err(e)
-            }
-            if parent==dir{
-                let key=file.file_name().to_string_lossy().into_owned();
-                if !matches!(key.as_str(),".env"|".publish.lock"|"compose.yaml"|"assistant.json"|"model.lock"|
-                    "model.ready"|"resources"|".resources.json"|"state"|"history"|"policy"|"published"|
-                    ".labtwin-owner"|".workers.lock"|"access"|"instruments"|"machine-work"|
-                    "runtime-backups"|"backups"|".upgrade"|".docker-removal.json")&&!key.starts_with(".scope-"){
-                    return Err("实例根目录有额外文件，请先移出自存文件后再删除。".into())
-                }
-            }
-            if file.file_type().map_err(|_|IO)?.is_dir(){todo.push(p)}
+/// Nothing in the folder of a robot may be a person's own. What the robot has made there goes with it. A link goes as a link,
+/// and what it leads to stays.
+pub(crate) fn only_ours(dir:&Path)->Res<()>{
+    workspace::check_link(dir)?;
+    for file in fs::read_dir(dir).map_err(|_|IO)?{
+        let key=file.map_err(|_|IO)?.file_name().to_string_lossy().into_owned();
+        if !workspace::ours(&key){
+            return Err(format!("这台机器人的文件夹里有一个不是 LabTwin 写的文件「{key}」。请先移走它，再删除机器人。"))
         }
     }
     Ok(())
@@ -127,7 +96,7 @@ fn local_robots()->Res<Value>{
 fn preview(id:&str)->Res<Value>{
     let path=workspace::path_for(id)?;
     let (mut item,signature)=identity(&path,id)?;
-    safe_tree(&path)?;
+    only_ours(&path)?;
     let expected=docker::removal_info(id)?;
     let ticket=format!("{}-{}",std::process::id(),SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos());
     item["ticket"]=json!(ticket);
@@ -156,7 +125,7 @@ fn remove_local(a:&Value)->Res<Value>{
     if dir.parent()!=Some(root.as_path())||dir.file_name()!=Some(std::ffi::OsStr::new(id)){return Err(FOREIGN.into())}
     let publish=exclusive_file(&dir,".publish.lock",Duration::ZERO)?;
     if identity(&dir,id)?.1!=plan.identity{return Err(CHANGED.into())}
-    safe_tree(&dir)?;
+    only_ours(&dir)?;
     docker::remove_instance(id,&plan.docker)?;
     // Let the broker observe the closed Docker pipe. Never kill a system-wide CLI.
     let model=exclusive_file(&dir,"model.lock",Duration::from_secs(12))?;
@@ -167,7 +136,7 @@ fn remove_local(a:&Value)->Res<Value>{
     fs::rename(&dir,&stage).map_err(|_|"Docker 资源已处理，本机目录仍被占用。请关闭占用文件的程序后重试。")?;
     let outcome=(||->Res<()>{
         if identity(&stage,id)?.1!=plan.identity{return Err(CHANGED.into())}
-        safe_tree(&stage)?;
+        only_ours(&stage)?;
         fs::remove_dir_all(&stage).map_err(|_|"部分本机文件仍被占用。请检查实例目录后再试。".to_owned())
     })();
     if let Err(error)=outcome{
@@ -210,7 +179,7 @@ mod tests{
     fn robots_that_fail_verification_stay_listed_with_the_reason(){
         // The robots folder comes from the environment, so this runs in a process of its own.
         if std::env::var_os("LABTWIN_LIST_TEST").is_none(){
-            let dir=std::env::temp_dir().join(format!("labtwin-list-test-{}",std::process::id()));
+            let dir=crate::os::temp().join(format!("labtwin-list-test-{}",std::process::id()));
             fs::create_dir(&dir).unwrap();
             let run=std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact","cleanup::tests::robots_that_fail_verification_stay_listed_with_the_reason"])
@@ -221,7 +190,7 @@ mod tests{
             return
         }
         let root=workspace::root().unwrap();
-        assert!(root.starts_with(std::env::temp_dir()));
+        assert!(root.starts_with(crate::os::temp()));
         for id in ["fine","edited","headless","env"]{
             workspace::handle("create",&json!({"id":id,"name":"测试","domain":"实验","scope":"测试","notes":"室温"})).unwrap();
         }
@@ -230,7 +199,7 @@ mod tests{
         fs::write(root.join("headless/published/SOUL.md"),"改动").unwrap();
         fs::write(root.join("env/.env"),"HTTPS_PROXY=127.0.0.1:1").unwrap();
         fs::write(root.join("file"),"").unwrap();
-        std::process::Command::new("cmd").args(["/c","mklink","/J"]).arg(root.join("linked")).arg(root.join("fine")).output().unwrap();
+        crate::os::linked(&root.join("linked"),&root.join("fine"));
         let rows=local_robots().unwrap();
         let row=|id:&str|rows.as_array().unwrap().iter().find(|r|r["id"]==id).unwrap_or_else(||panic!("{id}: {rows}"));
         assert!(row("fine")["runtimeCurrent"]==true&&row("fine")["issue"].is_null());
@@ -241,7 +210,7 @@ mod tests{
     #[test]
     fn cleanup_snapshot_requires_matching_profile_and_rejects_unmanaged_files(){
         let id="bot-11111111";
-        let base=std::env::temp_dir();
+        let base=crate::os::temp();
         let dir=base.join(format!("labtwin-delete-test-{}-{}",std::process::id(),
             SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
         assert_eq!(dir.parent(),Some(base.as_path()));
@@ -251,13 +220,13 @@ mod tests{
         fs::write(dir.join(".env"),format!("COMPOSE_PROJECT_NAME=labrelay-{id}\n")).unwrap();
         fs::write(dir.join("published/SOUL.md"),"<!-- LabTwin v1 -->\n").unwrap();
         fs::write(dir.join("history/v00000001.json"),json!({"id":id,"name":"测试","version":1}).to_string()).unwrap();
-        assert!(safe_tree(&dir).is_ok());
+        assert!(only_ours(&dir).is_ok());
         let (_,first)=identity(&dir,id).unwrap();
         assert!(identity(&dir,"bot-22222222").is_err());
         fs::write(dir.join("compose.yaml"),"services: {}").unwrap();
         assert_ne!(identity(&dir,id).unwrap().1,first);
         fs::write(dir.join("notes.txt"),"unmanaged").unwrap();
-        assert!(safe_tree(&dir).is_err());
+        assert!(only_ours(&dir).is_err());
         assert!(dir.join("notes.txt").exists());
         fs::remove_dir_all(dir).unwrap();
     }

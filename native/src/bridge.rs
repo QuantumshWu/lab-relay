@@ -11,9 +11,6 @@ use std::{
     thread,
     time::{Duration,Instant},
 };
-use windows_sys::Win32::Security::Cryptography::{
-    BCryptGenRandom,BCryptHash,BCRYPT_HMAC_SHA256_ALG_HANDLE,BCRYPT_USE_SYSTEM_PREFERRED_RNG,
-};
 
 type Res<T> = Result<T,String>;
 type Handler = dyn Fn(&str,Value)->Res<Value> + Send + Sync;
@@ -128,25 +125,14 @@ pub(crate) fn valid(name:&str,args:&Value)->bool {
     }
 }
 
-fn random()->Res<Digest>{
-    let mut out=[0u8;32];
-    // SAFETY: the output points to 32 writable bytes for this synchronous call.
-    if unsafe{BCryptGenRandom(std::ptr::null_mut(),out.as_mut_ptr(),32,BCRYPT_USE_SYSTEM_PREFERRED_RNG)}!=0 {
-        return Err("无法建立安全会话。".into());
-    }
-    Ok(out)
-}
+fn random()->Res<Digest>{crate::os::random().ok_or_else(||"无法建立安全会话。".into())}
 
 fn mac(key:&Digest,kind:u8,nonces:&[u8;64],data:&[u8])->Res<Digest>{
     let mut input=Vec::with_capacity(65+data.len());
     input.push(kind);
     input.extend_from_slice(nonces);
     input.extend_from_slice(data);
-    let mut out=[0u8;32];
-    // SAFETY: the key, bounded input and output remain live through BCryptHash.
-    if unsafe{BCryptHash(BCRYPT_HMAC_SHA256_ALG_HANDLE,key.as_ptr(),32,input.as_ptr(),
-            input.len() as u32,out.as_mut_ptr(),32)}!=0 {return Err(UNAVAILABLE.into())}
-    Ok(out)
+    crate::os::hmac(key,&input).ok_or_else(||UNAVAILABLE.into())
 }
 
 fn same(a:&Digest,b:&Digest)->bool {

@@ -1,11 +1,15 @@
 use super::*;
+/// The same script for PowerShell and for zsh.
+fn either(windows:&str,mac:&str)->String{(if cfg!(windows){windows}else{mac}).into()}
+/// A minute in which nothing happens.
+const MINUTE:&str=if cfg!(windows){"ping -n 60 127.0.0.1"}else{"sleep 60"};
 /// `_one`: a new task closes the clients that rest for others, so these tests come one after the other.
 pub(in crate::docker) struct Robot{pub dir:PathBuf,pub actor:String,_one:std::sync::MutexGuard<'static,()>}
 impl Robot{
     pub fn new()->Self{
         static ONE:Mutex<()>=Mutex::new(());
         let _one=ONE.lock().unwrap_or_else(|e|e.into_inner());
-        let dir=env::temp_dir().join(format!("labtwin-machine-test-{}-{}",std::process::id(),
+        let dir=crate::os::temp().join(format!("labtwin-machine-test-{}-{}",std::process::id(),
             SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
         fs::create_dir_all(dir.join("state")).unwrap();
         fs::write(dir.join("state/.env"),"FEISHU_APP_ID=cli_fixture\nFEISHU_APP_SECRET=synthetic\nFEISHU_ALLOWED_USERS=ou_primary\n").unwrap();
@@ -39,7 +43,7 @@ fn run(order:&Order)->Res<Value>{
 }
 impl Drop for Robot{fn drop(&mut self){let _=fs::remove_dir_all(&self.dir);}}
 
-#[test] fn windows_knows_the_name_of_its_time_zone(){
+#[test] fn the_pc_knows_the_name_of_its_time_zone(){
     let name=zone();
     assert!(name=="UTC"||name.contains('/'),"{name}");
 }
@@ -53,27 +57,29 @@ impl Drop for Robot{fn drop(&mut self){let _=fs::remove_dir_all(&self.dir);}}
     let last=fs::read_to_string(dir.join("history.log")).unwrap().lines().last().unwrap().to_owned();
     assert!(last.starts_with(r#"{"at":"20"#)&&serde_json::from_str::<Value>(&last).unwrap()["run"]=="1");
 }
-#[test] fn powershell_works_like_in_front_of_the_pc(){
+#[test] fn a_script_works_like_in_front_of_the_pc(){
     let robot=Robot::new();
     // Its own environment and every path, but no password.
-    let v=robot.run("windows","$env:USERPROFILE; 'pass'+'word: abcdefghijklmnopq'; Write-Error 'x' -ErrorAction Continue; exit 4").unwrap();
-    let home=env::var("USERPROFILE").unwrap();
+    let v=robot.run("windows",&either("$env:USERPROFILE; 'pass'+'word: abcdefghijklmnopq'; Write-Error 'x' -ErrorAction Continue; exit 4",
+        "echo $HOME; printf pass; echo 'word: abcdefghijklmnopq'; echo x >&2; exit 4")).unwrap();
+    let home=os::home().unwrap().to_string_lossy().into_owned();
     assert!(v["status"]==4&&v["target"]=="windows"&&v["output"].as_str().unwrap().starts_with(&home),"{v}");
     assert!(!v["output"].as_str().unwrap().contains("abcdefghijklmnop")&&v["stderr"].as_str().unwrap().contains('x'),"{v}");
     let log=robot.rows();
-    assert!(log.len()==2&&log[0]["input"].as_str().unwrap().contains("USERPROFILE")&&log[0]["by"]==robot.actor);
+    assert!(log.len()==2&&log[0]["input"].as_str().unwrap().contains(&either("USERPROFILE","$HOME"))&&log[0]["by"]==robot.actor);
     assert!(log[0]["exit"].is_null()&&log[1]["exit"]==4&&log[1]["run"]==log[0]["run"]&&log[1]["input"].is_null());
     // A program that is left running neither holds up the answer nor ends with it.
     let start=Instant::now();
-    let v=robot.run("windows","$p=Start-Process ping -ArgumentList '-n 15 127.0.0.1' -PassThru -NoNewWindow; $p.Id").unwrap();
+    let v=robot.run("windows",&either("$p=Start-Process ping -ArgumentList '-n 15 127.0.0.1' -PassThru -NoNewWindow; $p.Id","sleep 15 & echo $!")).unwrap();
     let id=v["output"].as_str().unwrap().lines().find_map(|l|l.trim().parse::<u32>().ok()).unwrap();
     assert!(start.elapsed().as_secs()<9);
-    let v=robot.run("windows",&format!("(Get-Process -Id {id}).ProcessName; Stop-Process -Id {id}")).unwrap();
-    assert_eq!(v["output"].as_str().unwrap().to_lowercase(),"ping");
+    let v=robot.run("windows",&either(&format!("(Get-Process -Id {id}).ProcessName; Stop-Process -Id {id}"),&format!("basename $(ps -o comm= -p {id}); kill {id}"))).unwrap();
+    assert_eq!(v["output"].as_str().unwrap().to_lowercase(),either("ping","sleep"));
 }
 #[test] fn files_come_from_the_chat_and_go_there(){
     let robot=Robot::new();
-    let mut order=robot.order("windows","Copy-Item $env:LABTWIN_INPUT_DIR\\数据.txt $env:LABTWIN_OUTPUT_DIR\\回来.txt; [IO.File]::WriteAllBytes(\"$env:LABTWIN_OUTPUT_DIR\\big.bin\",[byte[]]::new(3MB)); $d=mkdir $env:LABTWIN_OUTPUT_DIR\\run1; Set-Content \"$d\\a.csv\" 1");
+    let mut order=robot.order("windows",&either("Copy-Item $env:LABTWIN_INPUT_DIR\\数据.txt $env:LABTWIN_OUTPUT_DIR\\回来.txt; [IO.File]::WriteAllBytes(\"$env:LABTWIN_OUTPUT_DIR\\big.bin\",[byte[]]::new(3MB)); $d=mkdir $env:LABTWIN_OUTPUT_DIR\\run1; Set-Content \"$d\\a.csv\" 1",
+        "cd $LABTWIN_OUTPUT_DIR; cp $LABTWIN_INPUT_DIR/数据.txt 回来.txt; head -c 3145728 /dev/zero > big.bin; mkdir run1; echo 1 > run1/a.csv"));
     order.files=json!({"数据.txt":STANDARD.encode("1,2\n")});
     let v=run(&order).unwrap();
     assert_eq!(v["files"]["回来.txt"],STANDARD.encode("1,2\n"));
@@ -84,7 +90,7 @@ impl Drop for Robot{fn drop(&mut self){let _=fs::remove_dir_all(&self.dir);}}
     let v=run(&order).unwrap();
     assert!(v["files"]["big.bin"].is_null()&&v["left_on_this_pc"]==json!({"files":1,"bytes":3<<20,"names":["big.bin"]}),"{v}");
     // So does everything else that cannot go, however much it is.
-    order.text="1..300|%{Set-Content $env:LABTWIN_OUTPUT_DIR\\$_.txt $_}; Set-Content $env:LABTWIN_OUTPUT_DIR\\.x 1".into();
+    order.text=either("1..300|%{Set-Content $env:LABTWIN_OUTPUT_DIR\\$_.txt $_}; Set-Content $env:LABTWIN_OUTPUT_DIR\\.x 1","cd $LABTWIN_OUTPUT_DIR; for i in {1..300}; do echo $i > $i.txt; done; echo 1 > .x");
     let v=run(&order).unwrap();
     assert!(v["files"].as_object().unwrap().len()==MOST&&v["left_on_this_pc"]["files"]==101&&v["left_on_this_pc"]["names"].as_array().unwrap().len()==20,"{v}");
     for name in ["../x","a\\b","c:d",".x",""]{
@@ -93,7 +99,7 @@ impl Drop for Robot{fn drop(&mut self){let _=fs::remove_dir_all(&self.dir);}}
     }
     // Without files nothing is left behind.
     let before=fs::read_dir(robot.dir.join("machine-work/scope")).unwrap().count();
-    robot.run("windows","1").unwrap();
+    robot.run("windows","echo 1").unwrap();
     assert_eq!(fs::read_dir(robot.dir.join("machine-work/scope")).unwrap().count(),before);
 }
 #[test] fn a_command_ends_with_the_right_with_a_stop_and_never_without_a_record(){
@@ -101,11 +107,11 @@ impl Drop for Robot{fn drop(&mut self){let _=fs::remove_dir_all(&self.dir);}}
     let start=Instant::now();
     thread::scope(|s|{
         s.spawn(||{thread::sleep(Duration::from_millis(1500));robot.sandbox(true)});
-        assert_eq!(robot.run("windows","ping -n 60 127.0.0.1").unwrap_err(),REVOKED);
+        assert_eq!(robot.run("windows",MINUTE).unwrap_err(),REVOKED);
     });
     assert_eq!(robot.rows().last().unwrap()["exit"],"revoked");
     robot.sandbox(false);
-    let (order,work)=(robot.order("windows","'begun'; ping -n 60 127.0.0.1"),Work::default());
+    let (order,work)=(robot.order("windows",&format!("echo begun; {MINUTE}")),Work::default());
     let v=thread::scope(|s|{
         s.spawn(||{thread::sleep(Duration::from_millis(2500));work.stop.store(true,Ordering::Release)});
         execute(&order,&work).unwrap()
@@ -116,19 +122,21 @@ impl Drop for Robot{fn drop(&mut self){let _=fs::remove_dir_all(&self.dir);}}
     fs::remove_file(base.join("history.log")).unwrap();
     fs::create_dir(base.join("history.log")).unwrap();
     let mark=robot.dir.join("ran");
-    assert_eq!(robot.run("windows",&format!("Set-Content '{}' x",mark.display())).unwrap_err(),UNLOGGED);
+    assert_eq!(robot.run("windows",&format!("echo x > '{}'",mark.display())).unwrap_err(),UNLOGGED);
     assert!(!mark.exists());
 }
 #[test] fn a_prepared_program_goes_on_without_the_right_and_an_earlier_robot_keeps_its_limit(){
     let robot=Robot::new();
     fs::create_dir(robot.dir.join("instruments")).unwrap();
     assert!(!prepared(&robot.dir));
-    fs::write(robot.dir.join("instruments/stage.ps1"),"# LabTwin: moves the stage\n$x=[Console]::In.ReadToEnd()|ConvertFrom-Json; Start-Sleep 3; \"moved $($x.mm)\"").unwrap();
+    let stage=either("stage.ps1","stage.sh");
+    fs::write(robot.dir.join("instruments").join(&stage),format!("# LabTwin: moves the stage\n{}",either("$x=[Console]::In.ReadToEnd()|ConvertFrom-Json; Start-Sleep 3; \"moved $($x.mm)\"",
+        "x=$(cat); sleep 3; echo moved ${${x##*:}%%\\}*}"))).unwrap();
     assert!(prepared(&robot.dir));
     let closed=AtomicBool::new(false);
     let v=handle(robot.order("instrument",r#"{"op":"list"}"#),"run",robot.lease(),&closed,&|_|()).unwrap();
-    assert_eq!(v,json!({"programs":[{"program":"stage.ps1","description":"moves the stage"}]}));
-    let call=r#"{"op":"run","program":"stage.ps1","input":{"mm":2}}"#;
+    assert_eq!(v,json!({"programs":[{"program":stage,"description":"moves the stage"}]}));
+    let call=&json!({"op":"run","program":stage,"input":{"mm":2}}).to_string();
     let v=thread::scope(|s|{
         s.spawn(||{thread::sleep(Duration::from_millis(1200));robot.sandbox(true)});
         handle(robot.order("instrument",call),"run",robot.lease(),&closed,&|_|()).unwrap()
@@ -136,7 +144,7 @@ impl Drop for Robot{fn drop(&mut self){let _=fs::remove_dir_all(&self.dir);}}
     assert_eq!((&v["status"],&v["output"]),(&json!(0),&json!("moved 2")));
     assert_eq!(handle(robot.order("instrument",call),"run",robot.lease(),&closed,&|_|()).unwrap_err(),DENIED);
     robot.sandbox(false);
-    let mut order=robot.order("windows","ping -n 30 127.0.0.1");
+    let mut order=robot.order("windows",MINUTE);
     order.seconds=1;
     assert_eq!(execute(&order,&Work::default()).unwrap_err(),UNCERTAIN);
     assert_eq!(robot.rows().last().unwrap()["exit"],"timeout");
@@ -146,7 +154,8 @@ impl Drop for Robot{fn drop(&mut self){let _=fs::remove_dir_all(&self.dir);}}
     let mark=robot.dir.join("done");
     let (closed,open)=(AtomicBool::new(false),AtomicBool::new(false));
     let order=|name:&str|{
-        let mut o=robot.order("windows",&format!("Start-Sleep 2; Add-Content '{}' x; Set-Content $env:LABTWIN_OUTPUT_DIR\\a.csv 7; 'read 7'",mark.display()));
+        let mut o=robot.order("windows",&format!("sleep 2; {}; echo 'read 7'",either(&format!("Add-Content '{}' x; Set-Content $env:LABTWIN_OUTPUT_DIR\\a.csv 7",mark.display()),
+            &format!("echo x >> '{}'; echo 7 > $LABTWIN_OUTPUT_DIR/a.csv",mark.display()))));
         (o.scope,o.task)=("lost".into(),name.repeat(32));
         o
     };

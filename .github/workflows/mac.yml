@@ -1,0 +1,119 @@
+name: LabTwin for Mac
+on:
+  push:
+    branches: [macos]
+    # None of these is part of the program.
+    paths-ignore: [README.md, VERIFICATION.md, tests/translated.py, .github/workflows/translated.yml]
+permissions:
+  contents: read
+jobs:
+  app:
+    runs-on: macos-26-intel
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Rust and the tools of the page
+        run: |
+          rustup toolchain install 1.99.1 --profile minimal --target aarch64-apple-darwin --target x86_64-apple-darwin
+          rustup default 1.99.1
+          npm ci
+      - run: node tools/mac.mjs dist/mac
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: LabTwin-macos
+          path: dist/mac/LabTwin-macos.zip
+  tests:
+    runs-on: macos-26-intel
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: |
+          rustup toolchain install 1.99.1 --profile minimal
+          rustup default 1.99.1
+          npm ci
+          node tools/ui.mjs
+          node tests/desktop_reader.mjs
+      - name: What a Mac does in its own way
+        run: |
+          cargo test --manifest-path native/Cargo.toml --locked -- os:: docker::machine:: docker::computer:: cli::tests model::tests:: update::tests \
+            compose_is_bound project_names_are authenticated_short_calls shell_values_are discover_and_review deeply_nested cleanup_snapshot \
+            robots_that_fail a_robot_consists_of invalid_ids_and_credentials committed_batch large_history_exports upgrade_repairs_static
+  use:
+    needs: app
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-26, macos-26-intel, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: LabTwin-macos
+          path: dist/mac
+      - name: Use it and take pictures
+        run: bash tests/mac_look.sh dist/mac/LabTwin-macos.zip pictures
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: pictures-${{ matrix.runner }}
+          path: pictures
+  update:
+    runs-on: macos-26-intel
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: |
+          rustup toolchain install 1.99.1 --profile minimal --target aarch64-apple-darwin --target x86_64-apple-darwin
+          rustup default 1.99.1
+          npm ci
+      - name: A later version takes the place of this one
+        run: python3 -B tests/mac_update.py pictures
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: update
+          path: pictures
+  robots:
+    needs: app
+    runs-on: macos-15-intel
+    timeout-minutes: 150
+    env:
+      KEPT: engine-1.0.4-2.0.1-r13-2
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: LabTwin-macos
+          path: dist/mac
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        id: kept
+        with:
+          path: kept
+          key: ${{ env.KEPT }}
+      - name: Robots in a real Linux engine
+        run: bash tests/mac_docker.sh dist/mac/LabTwin-macos.zip pictures kept
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: robots
+          path: pictures
+      - name: Keep the engine for the next trial
+        if: always() && steps.kept.outputs.cache-hit != 'true'
+        run: bash tests/mac_docker.sh keep kept
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        if: always() && steps.kept.outputs.cache-hit != 'true' && hashFiles('kept/engine.tar.zst') != ''
+        with:
+          path: kept
+          key: ${{ env.KEPT }}

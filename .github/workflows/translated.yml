@@ -1,0 +1,23 @@
+name: Robots on both chips
+on:
+  push:
+    branches: [macos]
+    paths: [tests/translated.py, tests/windows_runtime.py, tests/hermes_live.py, tests/model_client.py, tests/rabi_example.py, assets/image/**, assets/runtime/**, .github/workflows/translated.yml]
+permissions:
+  contents: read
+jobs:
+  translated:
+    strategy:
+      fail-fast: false
+      matrix:
+        # The image is made for Intel, as in a PC. A Mac with an Apple chip translates it, and so does the ARM computer.
+        computer: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.computer }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - if: endsWith(matrix.computer, 'arm')
+        run: docker run --privileged --rm tonistiigi/binfmt --install amd64
+      - run: python3 -B tests/translated.py
