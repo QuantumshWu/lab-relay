@@ -27,6 +27,11 @@ def until(what,test,seconds):
     shot("failed");raise AssertionError(f"{what} did not come in {seconds} s.\n{look('tree')[:5000]}")
 def seen(*words):
     tree=look("tree");return all(w in tree for w in words)
+def listed(*words):
+    """The list of the robots looks again by itself while Docker is slow. After two minutes it leaves that to the person."""
+    tree=look("tree")
+    if "稍后点「刷新」再看" in tree:speed();click("刷新")
+    return all(w in tree for w in words)
 def click(text):
     said=look("click",text);print("  "+said,flush=True)
     if not said.startswith("clicked"):shot("failed");raise AssertionError(look("tree")[:5000])
@@ -113,7 +118,7 @@ if __name__=="__main__":
       try:
         speed();material(server,TOOLS);opened();print(look("deny"))
         root=deploy();project=bind(root)
-        click("管理");until("The robot in the list",lambda:seen("R81 助手","启动"),40);shot("13-stopped")
+        click("管理");until("The robot in the list",lambda:listed("R81 助手","启动"),600);shot("13-stopped")
         start=time.monotonic();click("启动");until("The channel to the model",lambda:(root/"model.ready").is_file(),240)
         print(f"PASS: 启动 in the window, robot ready in {time.monotonic()-start:.0f} s",flush=True)
         time.sleep(8);shot("14-running");print(look("tree")[:2500])

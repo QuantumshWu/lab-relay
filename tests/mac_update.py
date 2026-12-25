@@ -2,7 +2,7 @@
 python3 -B tests/mac_update.py <folder for the pictures>
 Makes this version and a later one with a key of its own, and answers in the place of GitHub.
 """
-import functools,http.server,json,os,plistlib,re,shutil,ssl,subprocess,sys,threading,time
+import functools,http.server,json,os,plistlib,re,shutil,ssl,subprocess,sys,threading,time,uuid
 from pathlib import Path
 import mac_robot as window
 
@@ -51,11 +51,11 @@ def renew(name,folder,work,old,new):
     app=window.APP=folder/"LabTwin.app";shutil.rmtree(app,ignore_errors=True)
     run("ditto","-x","-k",work/"old/LabTwin-macos.zip",folder);before=set(os.listdir(folder));assert installed(app)==old
     if name=="downloaded":
-        # So macOS opens an app that nobody has moved out of the downloads: from a place that cannot be written to.
-        said=run("security","translocate-create",app,capture_output=True,text=True).stdout;print(said)
-        window.APP=Path(next(x.strip() for x in said.splitlines() if "/AppTranslocation/" in x))
-        print(run("security","translocate-original-path",window.APP,capture_output=True,text=True).stdout)
+        # It came through the browser and the person has allowed it, but nobody has moved it.
+        run("xattr","-w","com.apple.quarantine",f"00c1;{int(time.time()):x};Safari;{str(uuid.uuid4()).upper()}",app)
     print(window.look("deny"));window.opened();print(window.look("deny"));first=running();print(first)
+    # Then macOS runs it from a place that cannot be written to.
+    assert all(("/AppTranslocation/" in x)==(name=="downloaded") for x in first.values()),first
     window.until("The button in the bar",lambda:window.seen("v"+new),60);window.shot(name+"-1-offer")
     window.click(next(w.strip() for line in window.look("tree").splitlines() if "v"+new in line for w in line.split("  ",1)[1].split(" | ") if "v"+new in w))
     window.until("The question",lambda:window.seen("全部更新"),30);window.shot(name+"-2-question")

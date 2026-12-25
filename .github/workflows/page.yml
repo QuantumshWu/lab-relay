@@ -2,6 +2,7 @@ name: Pages as a Mac draws them
 on:
   push:
     branches: [macos]
+    paths: ['ui/**', tools/ui.mjs, tests/render.py, .github/workflows/page.yml]
 permissions:
   contents: read
 concurrency:

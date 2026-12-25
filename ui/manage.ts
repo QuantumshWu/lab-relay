@@ -9,7 +9,7 @@ type Robot={id:string;name:string;feishuName?:string;version?:number;hasBackups?
 type Preview=Robot&{ticket:string;containers:number;running:boolean;volumes:number;networks:number;offline:boolean}
 type LocalImage={tag:string;id:string;bytes:number;usedBy:string[]}
 type Op="start"|"stop"|"setup"
-type State={text:string;word:StatusWord;op?:Op;hint?:string;fault?:string;stopped?:boolean;busy?:boolean;offline?:boolean;pending?:boolean}
+type State={text:string;word:StatusWord;op?:Op;hint?:string;fault?:string;stopped?:boolean;busy?:boolean;offline?:boolean;late?:boolean;pending?:boolean}
 // What settles by itself is asked again every few seconds, for two minutes at most.
 const PAUSE=3000,PATIENCE=120_000,SOON="连上后，这里会自动更新。",LATER="稍后点「刷新」再看。"
 const ops:Record<Op,[string,string]>={start:["启动","正在启动…"],stop:["停止","正在停止…"],setup:["重新连接","正在连接…"]}
@@ -24,8 +24,10 @@ export async function robotState({id,runtimeCurrent,issue}:{id:string;runtimeCur
   let s:Result&{busy?:boolean}
   try{s=await api("status",{id})}
   catch(e){
-    const host=await api<Probe&{permissionDenied?:boolean}>("probe").catch(()=>undefined)
+    const host=await api<Probe&{permissionDenied?:boolean;late?:boolean}>("probe").catch(()=>undefined)
     if(host?.engine!==false)return {text:e instanceof Error?e.message:String(e),word:"warning",fault:"状态未知"}
+    const slow="Docker 还没有回答"
+    if(host.late)return {text:slow,word:"warning",fault:slow,hint:SOON,late:true,pending:true}
     const text=!host.installed?"未安装 Docker":host.permissionDenied?"无法访问 Docker":"Docker 未启动"
     return {text,word:"warning",hint:host.detail,fault:text,offline:true}
   }
@@ -164,7 +166,7 @@ export async function manageLocal(selected:string,onRemoved:(id:string)=>Promise
       }finally{paint(item,await read(item));void follow(generation)}
     },false)
   }
-  // One robot after the other. Without Docker one answer is enough for all.
+  // One robot after the other. While Docker does not answer, one of them speaks for all.
   async function survey(bots:Robot[],rev:number){
     let down:State|undefined
     for(const bot of bots){
@@ -172,9 +174,9 @@ export async function manageLocal(selected:string,onRemoved:(id:string)=>Promise
       const state=down??await read(bot)
       if(rev!==generation)return
       paint(bot,state)
-      if(state.offline)down=state
+      if(state.offline||state.late)down=state
     }
-    if(down?.hint&&!changing)feedback.textContent+=down.hint
+    if(down?.offline&&down.hint&&!changing)feedback.textContent+=down.hint
     void follow(rev)
   }
   function robotRow(item:Robot){
