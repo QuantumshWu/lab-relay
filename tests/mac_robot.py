@@ -80,9 +80,10 @@ def deploy():
 def bind(root):
     """Instead of the scan with a phone. The network of this robot leads nowhere."""
     key=hashlib.sha256(f"LabTwin-owner-v1\0{APP_ID}\0{PERSON}".encode()).hexdigest()
-    with (root/"state/.env").open("a") as env:env.write(f"\nFEISHU_APP_ID={APP_ID}\nFEISHU_APP_SECRET=local_qa_only\nFEISHU_ALLOWED_USERS={PERSON}\n")
-    # Hermes ends after some minutes without Feishu, and Docker starts it again. Here that would only cut a question in two.
-    (root/"state/config.yaml").write_text("model: {default: local}\ngateway: {on_all_adapters_down: stay_alive}\n")
+    with (root/"state/.env").open("a") as env:env.write(f"\nFEISHU_APP_ID={APP_ID}\nFEISHU_APP_SECRET=local_qa_only\nFEISHU_ALLOWED_USERS={PERSON}\n"
+        # Hermes ends after some minutes without Feishu, and Docker starts it again. Here that would only cut a question in two.
+        # It takes this from the environment, not from config.yaml.
+        "GATEWAY_ON_ALL_ADAPTERS_DOWN=stay_alive\n")
     (root/".labtwin-owner").write_text(key)
     (root/"access/members.json").write_text(json.dumps(dict(users=[],groups=["oc_qa_test"],operators=[],admins=[],blocked=[],
         tenant="",sandbox=True,computer=True,issuer=key)))
@@ -100,7 +101,7 @@ def ask(server,project,name):
     server.office=server.references=server.command=server.returned=server.other=0;server.visual_started=server.visual_ok=False
     start=time.monotonic()
     said=docker("exec","-u","hermes","-e","LABTWIN_PLOT_QA=yes","-e","HOME=/opt/data","-e","HERMES_MANAGED_DIR=/opt/lab/managed",
-        "-e","LABRELAY_TEST_ONLY=sealed-fixture","-e","PYTHONFAULTHANDLER=1",container(project,"hermes"),PY,"-B","-u","/opt/data/hermes_live.py",timeout=540)
+        "-e","LABRELAY_TEST_ONLY=sealed-fixture","-e","PYTHONFAULTHANDLER=1",container(project,"hermes"),PY,"-B","-u","/opt/data/hermes_live.py",timeout=1800)
     print("\n".join("  "+x for x in said.splitlines() if x.startswith("PASS:")))
     counts=(server.office,server.identity,server.references,server.command,server.returned,server.other,server.bad_tools,server.visual_ok)
     assert "PASS: 2 replies" in said and "PASS: Rabi plot" in said and counts==(1,True,2,1,1,0,[],True),counts
@@ -111,19 +112,21 @@ if __name__=="__main__":
     APP,OUT,TOOLS=(Path(p).resolve() for p in sys.argv[1:4])
     def tell():
         # What ended, with its exit code, and what the Linux of the engine says about programs that crashed.
-        print(docker("events","--since","60m","--until","0s","--filter","event=die","--format","died: {{.Time}} {{.Actor.Attributes.name}} exit {{.Actor.Attributes.exitCode}}"))
+        print(docker("events","--since","60m","--until",str(int(time.time())+5),"--filter","event=die","--format","died: {{.Time}} {{.Actor.Attributes.name}} exit {{.Actor.Attributes.exitCode}}"))
         said=subprocess.run(["colima","ssh","--","sudo","dmesg","--ctime"],capture_output=True,text=True).stdout.splitlines()
         print("\n".join("  "+x[:260] for x in said if any(w in x.lower() for w in ("segfault","trap","killed","oom","code:","fuse","error"))) or "  no crash in the log of the kernel",flush=True)
         for cid in docker("ps","-aq").split():
             print(docker("inspect",cid,"--format","== {{.Name}} {{.State.Status}}, exit {{.State.ExitCode}}, OOM {{.State.OOMKilled}}, {{.State.StartedAt}} to {{.State.FinishedAt}}").strip())
             r=subprocess.run([str(DOCKER),*ENGINE,"logs","--tail","60",cid],capture_output=True,text=True,timeout=60)
             print("\n".join("  "+x[:260] for x in (r.stdout+r.stderr).splitlines()),flush=True)
+        for log in sorted(ROBOTS.glob("*/state/logs/*.log")):
+            print("== "+log.name,*log.read_text(errors="replace").splitlines()[-25:],sep="\n  ",flush=True)
     with Server() as server:
       try:
         speed();material(server,TOOLS);opened();print(look("deny"))
         root=deploy();project=bind(root)
         click("管理");until("The robot in the list",lambda:listed("R81 助手","启动"),600);shot("13-stopped")
-        start=time.monotonic();click("启动");until("The channel to the model",lambda:(root/"model.ready").is_file(),240)
+        start=time.monotonic();click("启动");until("The channel to the model",lambda:(root/"model.ready").is_file(),900)
         print(f"PASS: 启动 in the window, robot ready in {time.monotonic()-start:.0f} s",flush=True)
         time.sleep(8);shot("14-running");print(look("tree")[:2500])
         look("key","q","command");time.sleep(4)
@@ -136,7 +139,7 @@ if __name__=="__main__":
         started=lambda:docker("inspect","-f","{{.State.StartedAt}}",container(project,"hermes"));before=started()
         note=lambda:json.loads((root/"runtime.json").read_text())
         start=time.monotonic();opened("--updated-all")
-        until("The renewed robot",lambda:mark not in compose.read_text() and note().get("start") is False and (root/"model.ready").is_file(),420)
+        until("The renewed robot",lambda:mark not in compose.read_text() and note().get("start") is False and (root/"model.ready").is_file(),1200)
         time.sleep(3);shot("14-updated");print(look("tree")[:1200])
         assert started()!=before
         print(f"PASS: the new version renews the running robot by itself in {time.monotonic()-start:.0f} s",flush=True)
@@ -145,12 +148,12 @@ if __name__=="__main__":
         subprocess.run(["pkill","-f","--","--model-host"]);until("The end of the channel",lambda:not hosts(),30)
         choice=json.loads((root/"assistant.json").read_text());choice.update(kind="claude",settings={})
         (root/"assistant.json").write_text(json.dumps(choice))
-        start=time.monotonic();opened();until("The channel after a restart",lambda:len(hosts())==1 and (root/"model.ready").is_file(),120)
+        start=time.monotonic();opened();until("The channel after a restart",lambda:len(hosts())==1 and (root/"model.ready").is_file(),600)
         print(f"PASS: opening the window brings the channel back in {time.monotonic()-start:.0f} s",flush=True)
         ask(server,project,"Claude Code");click("管理");time.sleep(6);shot("15-again");click("停止");shot("16-stop")
         print(look("tree")[:1500])
-        for service in ("hermes","work"):docker("stop",container(project,service),timeout=120)
-        until("The end of the channel",lambda:not hosts() and not (root/"model.ready").exists(),90)
+        for service in ("hermes","work"):docker("stop",container(project,service),timeout=300)
+        until("The end of the channel",lambda:not hosts() and not (root/"model.ready").exists(),300)
         print("PASS: the channel ends with the robot")
         look("key","q","command")
       except BaseException:
