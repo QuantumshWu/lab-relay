@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        what: [official, copied, noavx, qemu]
+        what: [nopcid]
     runs-on: macos-15-intel
     timeout-minutes: 45
     steps:
@@ -23,14 +23,9 @@ jobs:
           zstd -dc kept/engine.tar.zst | tar -C "$HOME" -xSf -; export PATH="$HOME/engine/bin:$PATH" DOCKER_HOST="unix://$HOME/.colima/default/docker.sock"; set -x
           colima start 2>&1 | tail -2; image=$(docker images --format '{{.Repository}}:{{.Tag}}' | head -1); py=/opt/hermes/.venv/bin/python; more=""
           real=$(docker run --rm --entrypoint readlink "$image" -f $py); echo "$real"
-          case $WHAT in
-            official) image=python:3.14.9-slim; py=python; docker pull -q $image;;
-            copied) docker create --name from "$image" >/dev/null; mkdir out; docker cp "from:$(dirname "$(dirname "$real")")" out/py; docker pull -q debian:trixie-slim
-              printf 'FROM debian:trixie-slim\nCOPY py /py\n' > out/Dockerfile; docker build -q -t alone out; image=alone; py=/py/bin/python3.14;;
-            noavx) more="-e GLIBC_TUNABLES=glibc.cpu.hwcaps=-AVX2,-AVX,-AVX_Fast_Unaligned_Load,-ERMS,-FSRM";;
-            qemu) docker save "$image" | zstd -T0 -1 -q > image.zst; colima stop; colima delete -f; brew install -q qemu 2>&1 | tail -1
-              colima start --cpu 3 --memory 8 --disk 40 --vm-type qemu 2>&1 | tail -3; zstd -dc image.zst | docker load | tail -1;;
-          esac
+          # Every switch between two programs empties the cache of addresses then.
+          colima ssh -- sudo sh -c 'cat /proc/cmdline; ls /etc/default/grub.d; echo "GRUB_CMDLINE_LINUX_DEFAULT=\"\$GRUB_CMDLINE_LINUX_DEFAULT nopcid\"" > /etc/default/grub.d/99-nopcid.cfg; cat /etc/default/grub.d/99-nopcid.cfg; update-grub 2>&1 | tail -2'
+          colima stop 2>&1 | tail -1; colima start 2>&1 | tail -2; colima ssh -- sh -c 'cat /proc/cmdline; grep -c -w pcid /proc/cpuinfo'
           sysctl -n machdep.cpu.brand_string kern.hv_support hw.ncpu; colima ssh -- sh -c 'uname -r; nproc; grep -m1 "model name" /proc/cpuinfo; grep -m1 flags /proc/cpuinfo'
           cat > work.py <<'PY'
           import glob,os,random,subprocess,sys,sysconfig,time
@@ -45,7 +40,7 @@ jobs:
                   try:compile(open(f,"rb").read(),f,"exec")
                   except (SyntaxError,ValueError):pass
               sys.stdout.flush();os._exit(0)
-          end,n,bad=time.time()+1500,0,[]
+          end,n,bad=time.time()+1200,0,[]
           while time.time()<end:
               some=[subprocess.Popen([sys.executable,"-X","faulthandler","-X","pycache_prefix=/nowhere","-B",__file__,str(n+k)],stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,text=True) for k in range(6)]
               for p in some:
