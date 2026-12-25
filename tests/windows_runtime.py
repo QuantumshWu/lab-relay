@@ -1,21 +1,23 @@
-"""Opt-in Windows Docker Desktop test. Never uses any member's instance or cloud.
+"""Opt-in Docker Desktop test, for Windows and for a Mac. Never uses any member's instance or cloud.
 python -B tests/windows_runtime.py dist/public/LabTwin.exe
 A preloaded public image is required. Only fresh QA projects can be removed.
 """
 from pathlib import Path
 import base64,hashlib,json,os,shutil,subprocess,sys,tempfile,time,uuid
+from local_codex import MAC,HIDDEN
 ROOT=Path(__file__).resolve().parents[1]
 BIN=Path(sys.argv[1]).resolve() if __name__=="__main__" and len(sys.argv)>1 else ROOT/"dist/public/LabTwin.exe"
-DOCKER=next(f for f in (Path(os.environ["LOCALAPPDATA"])/"Programs/DockerDesktop/resources/bin/docker.exe",
+DOCKER=Path("/Applications/Docker.app/Contents/Resources/bin/docker") if MAC else next(f for f in (
+    Path(os.environ["LOCALAPPDATA"])/"Programs/DockerDesktop/resources/bin/docker.exe",
     Path(os.environ["ProgramFiles"])/"Docker/Docker/resources/bin/docker.exe") if f.is_file())
-ENGINE=["--host","npipe:////./pipe/docker_engine"]
+ENGINE=["--host",f"unix://{Path.home()}/.docker/run/docker.sock" if MAC else "npipe:////./pipe/docker_engine"]
 ENV={k:v for k,v in os.environ.items() if not k.startswith(("DOCKER_","COMPOSE_","FEISHU_","HERMES_","LABRELAY_"))}
+if MAC:ENV["DOCKER_DEFAULT_PLATFORM"]="linux/amd64"
 ENV["PATH"]=str(DOCKER.parent)+os.pathsep+ENV["PATH"]
 PY="/opt/hermes/.venv/bin/python"
 
 def run(args,cwd=ROOT,code=0,timeout=300):
-    r=subprocess.run(args,cwd=cwd,env=ENV,capture_output=True,encoding="utf-8",errors="replace",timeout=timeout,
-                     creationflags=subprocess.CREATE_NO_WINDOW)
+    r=subprocess.run(args,cwd=cwd,env=ENV,capture_output=True,encoding="utf-8",errors="replace",timeout=timeout,**HIDDEN)
     if r.returncode!=code:
         raise RuntimeError(f"{args[0].name} exited {r.returncode}, expected {code}.\n{(r.stdout+r.stderr)[-1650:]}")
     return r.stdout
@@ -119,7 +121,7 @@ if __name__=="__main__":
     require(docker("image","inspect",TAG,"--format",'{{index .Config.Labels "io.labrelay.runtime"}}').strip()==meta["label"],"Preload the pinned image first")
     require(app("--prepare-image","--confirmed")["ready"],"Missing verified image")
     print("PASS: EXE detects Docker Desktop, Compose and release image")
-    parent=Path(os.environ["LOCALAPPDATA"])/"LabRelay-build"
+    parent=(Path.home() if MAC else Path(os.environ["LOCALAPPDATA"]))/"LabRelay-build"
     parent.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="runtime case ",dir=parent) as tmp:
         instances=[]

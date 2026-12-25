@@ -190,7 +190,7 @@ with sync_playwright() as playwright:
     page.get_by_text("保存后，也可以让机器人操作这台电脑",exact=False).wait_for()
     snap("permissions-older")
     btn("保存").click()
-    assert "当前 Windows 账号操作这台电脑" in page.locator("dialog").last.inner_text()
+    assert "用当前账户操作这台电脑" in page.locator("dialog").last.inner_text()
     snap("permissions-confirm")
     btn("确认保存").click()
     page.get_by_text("已保存「测试机器人」的成员权限。",exact=True).wait_for()

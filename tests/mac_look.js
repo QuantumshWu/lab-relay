@@ -1,4 +1,4 @@
-// Eyes and a hand for tests/mac_look.sh: osascript -l JavaScript mac_look.js tree | bounds | click <text> | key <letter> [command] | type <text>
+// Eyes and a hand for tests/mac_look.sh: osascript -l JavaScript mac_look.js tree | bounds | front | click <text> | key <letter> [command] | type <text>
 ObjC.import("CoreGraphics")
 function run(args){
   const events=Application("System Events"),app=events.processes.byName("LabTwin")
@@ -30,4 +30,10 @@ function run(args){
   }
   if(what==="key"){events.keystroke(rest[0],rest[1]?{using:rest[1]+" down"}:{});return "key "+rest.join(" ")}
   if(what==="type"){events.keystroke(rest[0]);return "typed"}
+  // The words of the question that macOS itself asks.
+  if(what==="front"){
+    let said=[];for(const name of ["CoreServicesUIAgent","UserNotificationCenter"])for(const w of (()=>{try{return events.processes.byName(name).windows()}catch{return []}})())
+      for(const e of (()=>{try{return w.entireContents()}catch{return []}})()){const t=[get(e,"title"),get(e,"value")].filter(Boolean).join(" | ");if(t)said.push(get(e,"role")+"  "+t)}
+    return said.join("\n")||"no question"
+  }
 }

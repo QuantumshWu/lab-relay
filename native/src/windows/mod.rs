@@ -325,6 +325,8 @@ pub fn curl()->Option<Command>{
     if kind==0{fs::write(at,b"MZ").unwrap();return}
     fs::copy(system([r"System32\where.exe",r"System32\whoami.exe",r"System32\ping.exe"][kind-1]).get_program(),at).unwrap();
 }
+/// A folder that is only a link to another one.
+#[cfg(test)] pub fn linked(link:&Path,to:&Path){assert!(system(r"System32\cmd.exe").args(["/c","mklink","/J"]).arg(link).arg(to).output().unwrap().status.success());}
 #[cfg(test)] pub fn scripted(file:&Path)->Command{let mut cmd=powershell();cmd.arg("-File").arg(file);cmd}
 
 #[cfg(test)]

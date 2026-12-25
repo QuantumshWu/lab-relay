@@ -369,6 +369,8 @@ pub fn curl()->Option<Command>{
     fs::write(at,["#!/no/such/shell\n","#!/bin/sh\nexit 2\n","#!/bin/sh\necho other\n","#!/bin/sh\nwhile :; do sleep 1; done\n"][kind]).unwrap();
     fs::set_permissions(at,fs::Permissions::from_mode(0o755)).unwrap();
 }
+/// A folder that is only a link to another one.
+#[cfg(test)] pub fn linked(link:&Path,to:&Path){std::os::unix::fs::symlink(to,link).unwrap();}
 #[cfg(test)] pub fn scripted(file:&Path)->Command{let mut cmd=Command::new("pwsh");cmd.args(["-NoLogo","-NoProfile","-File"]).arg(file);cmd}
 
 #[cfg(test)]

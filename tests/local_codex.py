@@ -3,7 +3,7 @@ No user account, network service or permanent settings are used."""
 import http.server
 import json
 import os
-import secrets,sys,contextlib
+import secrets,sys,contextlib,shlex
 import shutil
 import subprocess
 import tempfile
@@ -11,6 +11,8 @@ import threading
 from pathlib import Path
 
 
+MAC = sys.platform == "darwin"
+HIDDEN = {} if MAC else {"creationflags": subprocess.CREATE_NO_WINDOW}
 STEPS = [
     ("set_plan", {"steps": ["测试双向通信"]}),
     ("update_step", {"index": 1, "state": "running", "detail": "已连接到本机窗口"}),
@@ -31,7 +33,8 @@ def tool_call(body,n,task,step=None):
     tools=list(body.get("tools") or [])
     for part in body["input"]:
         if part.get("type")=="additional_tools": tools.extend(part["tools"])
-    command=args.get("cmd") or "Get-Content -LiteralPath '"+str(task/"native-proof.txt").replace("'","''")+"' -Raw"
+    proof=task/"native-proof.txt"
+    command=args.get("cmd") or ("cat "+shlex.quote(str(proof)) if MAC else "Get-Content -LiteralPath '"+str(proof).replace("'","''")+"' -Raw")
     tool="labrelay_"+name
     namespace=None
     if name=="native":
@@ -111,13 +114,30 @@ class Mock(http.server.BaseHTTPRequestHandler):
 def test_profile():
     # Match the ACL inheritance of a normal Windows user-created workspace.
     # Python 3.13 forces a special restrictive DACL on mode 0700 temp dirs.
-    base=Path(os.environ["LOCALAPPDATA"])/"LabRelay-build"
+    base=Path("/private/tmp" if MAC else os.environ["LOCALAPPDATA"])/"LabRelay-build"
     item=base/("cli-profile-"+secrets.token_hex(8))
     item.mkdir(parents=True,exist_ok=False)
     try:yield str(item)
     finally:
         if item.parent.resolve()==base.resolve() and not item.is_symlink() and item.name.startswith("cli-profile-"):
             shutil.rmtree(item,ignore_errors=True)
+
+
+def system(folder):
+    """No setting or login of the person, only what the system itself brings. All folders of a profile are this one."""
+    if MAC:
+        # As after npm or nvm: only the person's shell knows where the clients are, and it says something first.
+        (Path(folder)/".zshrc").write_text("echo welcome\nexport PATH="+shlex.quote(os.environ["LABTWIN_TEST_PATH"])+":$PATH\n")
+        return {"HOME": folder, "TMPDIR": folder, "SHELL": "/bin/zsh", "USER": os.environ["USER"], "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"}
+    env = {k: os.environ[k] for k in ("SystemRoot", "WINDIR", "SystemDrive", "ProgramFiles", "ProgramFiles(x86)", "PATHEXT", "OS",
+                                     "PROCESSOR_ARCHITECTURE", "COMSPEC") if k in os.environ}
+    env.update({k: folder for k in ("HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "TMP", "TEMP", "ProgramData")})
+    env["PATH"] = os.pathsep.join(str(Path(env["SystemRoot"])/x) for x in ("System32", "System32/WindowsPowerShell/v1.0"))
+    return env
+
+
+def data(folder):
+    return Path(folder)/("Library/Application Support/LabTwin" if MAC else "LabTwin")
 
 
 def main():
@@ -128,7 +148,7 @@ def main():
         exe = Path(sys.argv[1]).resolve() if len(sys.argv)>1 else Path(__file__).resolve().parents[1]/"dist/public/LabTwin.exe"
         server.expected=secrets.token_hex(24)
         server.command_ok=False
-        task=tmp/"LabTwin/dialog/connection-test"
+        task=data(tmp)/"dialog/connection-test"
         task.mkdir(parents=True)
         server.task=task
         (task/"native-proof.txt").write_text(server.expected)
@@ -151,20 +171,15 @@ env_key="LAB_MOCK_KEY"
 [analytics]
 enabled=false
 """)
-        # No inherited CLI settings or credentials. Only the Windows package
-        # registry is used to locate the real Codex binary.
-        env = {k: os.environ[k] for k in ("SystemRoot", "WINDIR", "SystemDrive", "ProgramFiles",
-                                         "OS", "PROCESSOR_ARCHITECTURE") if k in os.environ}
-        env.update({k: folder for k in ("HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA",
-                                        "TMP", "TEMP", "ProgramData")})
-        env.update(PATH=os.pathsep.join([str(Path(env["SystemRoot"])/x)for x in ["System32","System32/WindowsPowerShell/v1.0"]]), CODEX_HOME=str(home),
+        env = system(folder)
+        env.update(CODEX_HOME=str(home),
                    LAB_MOCK_KEY="test-only", OPENAI_BASE_URL=base + "/v1",
                    HTTP_PROXY=base, HTTPS_PROXY=base, ALL_PROXY=base,
                    NO_PROXY="localhost,127.0.0.1", LABRELAY_HOME=str(tmp / "instances"))
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
             p = subprocess.run([str(exe), "--check-agent", "codex"], env=env, cwd=tmp,
-                               capture_output=True, timeout=80, creationflags=subprocess.CREATE_NO_WINDOW)
+                               capture_output=True, timeout=80, **HIDDEN)
         finally:
             server.shutdown()
         result = json.loads(p.stdout or b"{}")

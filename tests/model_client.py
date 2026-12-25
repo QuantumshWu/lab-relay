@@ -3,7 +3,7 @@ No subscription files, network model or real Feishu credentials in this QA profi
 """
 import http.server,threading,subprocess,os,json,sys,uuid,time
 from pathlib import Path
-from local_codex import test_profile
+from local_codex import test_profile,system,HIDDEN
 
 def dump(data):return json.dumps(data,ensure_ascii=False)
 class Endpoint(http.server.BaseHTTPRequestHandler):
@@ -97,11 +97,11 @@ class Server(http.server.ThreadingHTTPServer):
         threading.Thread(target=self.serve_forever,daemon=True).start()
     def env(self,folder):
         root=Path(folder)
-        env={k:os.environ[k] for k in ("SystemRoot","WINDIR","SystemDrive","ProgramFiles","ProgramFiles(x86)","PATHEXT","OS","PROCESSOR_ARCHITECTURE","COMSPEC") if k in os.environ}
+        (root/"HOME").mkdir(exist_ok=True)
+        env=system(str(root/"HOME"))
         for key in ("HOME","USERPROFILE","LOCALAPPDATA","APPDATA","TMP","TEMP","ProgramData","LABRELAY_HOME","CODEX_HOME","CLAUDE_CONFIG_DIR"):
             p=root/key;p.mkdir(exist_ok=True);env[key]=str(p)
-        env.update(PATH=os.pathsep.join([str(Path(env["SystemRoot"])/p) for p in ["System32","System32/WindowsPowerShell/v1.0"]]),
-            CODEX_API_KEY="test-only",OPENAI_BASE_URL=self.base+"/v1",OPENAI_MODEL="gpt-5.4",
+        env.update(CODEX_API_KEY="test-only",OPENAI_BASE_URL=self.base+"/v1",OPENAI_MODEL="gpt-5.4",
             ANTHROPIC_BASE_URL=self.base,ANTHROPIC_API_KEY="test-only",CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1",
             DISABLE_AUTOUPDATER="1",HTTP_PROXY=self.base,HTTPS_PROXY=self.base,ALL_PROXY=self.base,NO_PROXY="localhost,127.0.0.1")
         return env
@@ -119,7 +119,7 @@ if __name__=="__main__":
             for note in [Path(env["CODEX_HOME"])/"AGENTS.md",Path(folder)/".claude/CLAUDE.md"]:
                 note.parent.mkdir(exist_ok=True);note.write_text("OWNER_PRIVATE_NOTE",encoding="utf8")
             r=subprocess.run([exe,"--check-model",name,path],cwd=folder,env=env,
-                timeout=75,capture_output=True,creationflags=subprocess.CREATE_NO_WINDOW)
+                timeout=75,capture_output=True,**HIDDEN)
             out=json.loads(r.stdout)
             print(name,r.returncode,out,server.probes,server.bad_tools)
             assert r.returncode==0 and out["ready"] and server.probes>before and not server.bad_tools and not server.exposed

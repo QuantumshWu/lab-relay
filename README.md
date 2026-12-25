@@ -1,6 +1,6 @@
 # LabTwin 1.7.8
 
-**[下载 LabTwin.exe · Windows x64](https://github.com/QuantumshWu/lab-relay/releases/latest/download/LabTwin.exe)**　[快速入门](docs/start.md) · [版本与校验值](VERIFICATION.md)
+**[下载 LabTwin.exe · Windows x64](https://github.com/QuantumshWu/lab-relay/releases/latest/download/LabTwin.exe)**　[在 Mac 上使用](docs/mac.md) · [快速入门](docs/start.md) · [版本与校验值](VERIFICATION.md)
 
 只需把 EXE 发给同学。首次部署会自动下载一个约 1.8 GB 的镜像，含 Hermes、飞书、Python 科学计算、XeLaTeX、中文字体和物理报告模板。同机多台机器人可复用。请将个人 `Knowledge` 和 `ChatGPT` 目录留在自己电脑上。
 
@@ -33,7 +33,7 @@ Owner 级成员可以说「安装需要的系统包和 Python 包，再跑一次
 
 ## 使用条件
 
-- Windows 10 或 11 x64 和 Microsoft Edge WebView2。委托任务需要已登录的 Codex CLI 或 Claude Code。LabTwin 会检查 Claude Code 版本不低于 2.1.248，桌面版内置 CLI 也可用。订阅或 API 由客户端自行管理。
+- Windows 10 或 11 x64 和 Microsoft Edge WebView2，或者 [macOS 14 以上](docs/mac.md)。委托任务需要已登录的 Codex CLI 或 Claude Code。LabTwin 会检查 Claude Code 版本不低于 2.1.248，桌面版内置 CLI 也可用。订阅或 API 由客户端自行管理。
 - 正式运行需要 Docker Desktop 的 Linux 引擎和 Compose v2 或以上版本，以及可用于该场景的本机客户端账号。配置助手与机器人可使用不同的本机客户端。飞书里的名称与头像由应用后台管理。
 - 运行数据默认在 `%LOCALAPPDATA%\LabTwin\robots\<id>`。不要上传整个目录。只将允许交给所选客户端的材料用于整理。共享主机须信任宿主机和 Docker 管理者。
 

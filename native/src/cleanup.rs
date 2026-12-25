@@ -213,7 +213,7 @@ mod tests{
         fs::write(root.join("headless/published/SOUL.md"),"改动").unwrap();
         fs::write(root.join("env/.env"),"HTTPS_PROXY=127.0.0.1:1").unwrap();
         fs::write(root.join("file"),"").unwrap();
-        std::process::Command::new("cmd").args(["/c","mklink","/J"]).arg(root.join("linked")).arg(root.join("fine")).output().unwrap();
+        crate::os::linked(&root.join("linked"),&root.join("fine"));
         let rows=local_robots().unwrap();
         let row=|id:&str|rows.as_array().unwrap().iter().find(|r|r["id"]==id).unwrap_or_else(||panic!("{id}: {rows}"));
         assert!(row("fine")["runtimeCurrent"]==true&&row("fine")["issue"].is_null());

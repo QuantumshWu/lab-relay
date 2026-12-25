@@ -265,6 +265,8 @@ fn boot()->Result<(),String>{
             Event::WindowEvent{event:WindowEvent::CloseRequested,..}=>{
                 let _=view.evaluate_script("if(window.tryClose)window.tryClose();else window.ipc.postMessage(JSON.stringify({op:'exit',args:{ok:true}}))");
             }
+            // Only the Dock sends this.
+            Event::Reopen{..}=>{window.set_minimized(false);window.set_visible(true);window.set_focus();}
             Event::UserEvent(Signal::Reply(s))=>{let _=view.evaluate_script(&format!("window.deliver({s})"));},
             Event::UserEvent(Signal::Attention)=>window.request_user_attention(Some(tao::window::UserAttentionType::Informational)),
             Event::UserEvent(Signal::Exit(n))=>{if smoke{std::process::exit(n)}*flow=ControlFlow::Exit},

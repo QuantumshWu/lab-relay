@@ -106,13 +106,13 @@ def fetch(tenant_only=False,query="",bot_name=False):
     (src/"roster.py").write_text(picker,encoding="utf8")
     # Remove every real installer and privilege-elevation code path before rustc
     # runs. main() below requires a symbol that ONLY the replacement provides.
-    (src / "prereqs.rs").write_text(FAKE_PREREQS, encoding="utf8")
-    path = src / "docker.rs"
+    (src / "windows/prereqs.rs").write_text(FAKE_PREREQS, encoding="utf8")
+    path = src / "windows/docker.rs"
     text = path.read_text(encoding="utf8")
-    head = text.index("fn executable()")
-    tail = text.index("fn cli(", head)
+    head = text.index("pub fn program()")
+    tail = text.index("pub fn environment(", head)
     text = text[:head] + '''
-fn executable() -> Option<PathBuf> {
+pub fn program() -> Option<PathBuf> {
     let p=PathBuf::from(env!("JOURNEY_ROOT"));
     if !p.join("docker_install").is_file(){return None}
     let shim=p.join("ProgramFiles/Docker/Docker/resources/bin/docker.exe");
@@ -122,12 +122,12 @@ fn executable() -> Option<PathBuf> {
 ''' + text[tail:]
     path.write_text(text, encoding="utf8")
     # Only the fixture executable is discoverable, even on hosts with an MSIX CLI.
-    path = src / "cli.rs"
+    path = src / "windows/clients.rs"
     text = path.read_text(encoding="utf8")
-    head = text.index("fn candidates(kind: Kind)")
-    tail = text.index("#[derive(Debug)]", head)
+    head = text.index("pub fn candidates(kind: Kind)")
+    tail = text.index("#[cfg(test)]", head)
     text = text[:head] + '''
-fn candidates(kind: Kind) -> Vec<PathBuf> {
+pub fn candidates(kind: Kind) -> Vec<PathBuf> {
     if kind==Kind::Codex {vec![PathBuf::from(env!("JOURNEY_ROOT")).join("codex.exe")]}
     else {vec![]}
 }
@@ -137,9 +137,9 @@ fn candidates(kind: Kind) -> Vec<PathBuf> {
     # local agent's model is a deterministic loopback server and the gateway
     # has no external network. The installer code is unreachable in both.
     if pilot:
-        for module in ("docker.rs", "cli.rs"):
+        for module in ("windows/docker.rs", "windows/clients.rs"):
             shutil.copyfile(project / "native/src" / module, src / module)
-        code=(project/"native/src/prereqs.rs").read_text(encoding="utf8")
+        code=(project/"native/src/windows/prereqs.rs").read_text(encoding="utf8")
         code=code[:code.index("pub fn perform(")].replace("sync::mpsc, ","")+"""
 pub fn perform(_: &str) -> Result<Value,String> {Err("No installers in QA".into())}
 pub fn assert_fixture(){
@@ -161,7 +161,7 @@ pub fn assert_fixture(){
             scanner=src/"materials.rs"
             scanner.write_text(scanner.read_text(encoding="utf8").replace('("CODEX_HOME",".codex")','("LABTWIN_EMPTY_TEST_HOME",".codex")'),encoding="utf8")
             code=code.replace('["LABRELAY_HOME", "CODEX_HOME", "USERPROFILE"]','["LABRELAY_HOME", "USERPROFILE"]')
-        (src/"prereqs.rs").write_text(code,encoding="utf8")
+        (src/"windows/prereqs.rs").write_text(code,encoding="utf8")
     # Sealed QA must never open a real permission page or request live grants.
     audit = src/"jobs/permissions.rs"
     gates=audit.read_text(encoding="utf8")
@@ -205,9 +205,11 @@ fn open_portal(url:&str)->bool{
     win.require(text.count("fn main(){") == 1, "Review changed entry point")
     text = text.replace("fn main(){", "fn main(){prereqs::assert_fixture();")
     if pilot:
-        old='PathBuf::from(env::var_os("LOCALAPPDATA").ok_or("缺少本机应用目录")?).join("LabTwin")'
-        win.require(text.count(old)==1,"Review the test data directory")
-        text=text.replace(old,'PathBuf::from(env!("JOURNEY_ROOT")).join("LOCALAPPDATA/LabTwin")')
+        old='PathBuf::from(env::var_os("LOCALAPPDATA")?).join("LabTwin")'
+        system=src/"windows/mod.rs"
+        body=system.read_text(encoding="utf8")
+        win.require(body.count(old)==1,"Review the test data directory")
+        system.write_text(body.replace(old,'PathBuf::from(env!("JOURNEY_ROOT")).join("LOCALAPPDATA/LabTwin")'),encoding="utf8")
     if pilot is True or pilot is False or pilot=="full":
         # Operator fixtures start from their own pre-existing synthetic instance.
         # Ordinary chat no longer creates an instance as a side effect.

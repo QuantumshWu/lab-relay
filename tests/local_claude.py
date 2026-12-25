@@ -4,7 +4,7 @@ No credentials are inherited. The only file in the test workspace is a random te
 """
 from pathlib import Path
 import os,subprocess,sys,threading,json,http.server,shutil,secrets
-from local_codex import test_profile,dump,STEPS
+from local_codex import test_profile,dump,STEPS,system,data,MAC,HIDDEN
 
 class ClaudeFixture(http.server.BaseHTTPRequestHandler):
     def log_message(self,*a):pass
@@ -63,31 +63,32 @@ class ClaudeFixture(http.server.BaseHTTPRequestHandler):
 def main():
     exe=Path(sys.argv[1]).resolve()
     cli=Path(sys.argv[2]).resolve()
-    assert cli.name=="claude.exe" and cli.is_file()
+    assert cli.name==("claude" if MAC else "claude.exe") and cli.is_file()
     with test_profile() as folder, http.server.ThreadingHTTPServer(("127.0.0.1",0),ClaudeFixture) as server:
         tmp=Path(folder)
-        dest=tmp/"Claude-Data/claude_pzs8sxrjxfjjc/claude-code/2.1.352/0123456789ab/claude.exe";dest.parent.mkdir(parents=True)
-        shutil.copyfile(cli,dest)
+        # Where the desktop app keeps it.
+        dest=tmp/("Library/Application Support/Claude/claude-code/2.1.352/claude" if MAC else "Claude-Data/claude_pzs8sxrjxfjjc/claude-code/2.1.352/0123456789ab/claude.exe");dest.parent.mkdir(parents=True)
+        shutil.copy(cli,dest)
         base=f"http://127.0.0.1:{server.server_port}"
-        server.task=tmp/"LabTwin/dialog/connection-test";server.task.mkdir(parents=True)
+        server.task=data(tmp)/"dialog/connection-test";server.task.mkdir(parents=True)
         server.expected=secrets.token_hex(20)
         (server.task/"native-proof.txt").write_text(server.expected)
         server.turn=0;server.lock=threading.Lock()
         server.command_ok=server.received=False
-        env={k:os.environ[k] for k in ["SystemRoot","WINDIR","SystemDrive","ProgramFiles","OS","PROCESSOR_ARCHITECTURE","COMSPEC","PATHEXT"] if k in os.environ}
-        env.update({k:folder for k in ["HOME","USERPROFILE","LOCALAPPDATA","APPDATA","TMP","TEMP","ProgramData"]})
+        env=system(folder)
+        if MAC:(tmp/".zshrc").unlink()  # Nothing but the copy of the desktop app is there.
+        else:env.update(PATH=os.pathsep.join([str(Path(env["SystemRoot"])/"System32"),str(Path(env["ProgramFiles"])/"Git/cmd")]),
+            CLAUDE_CODE_GIT_BASH_PATH=str(Path(env["ProgramFiles"])/"Git/bin/bash.exe"))
         env.update(CLAUDE_CONFIG_DIR=str(tmp/'claudecfg'),ANTHROPIC_API_KEY="test-only",
-            PATH=os.pathsep.join([str(Path(env["SystemRoot"])/"System32"),str(Path(env["ProgramFiles"])/"Git/cmd")]),
-            CLAUDE_CODE_GIT_BASH_PATH=str(Path(env["ProgramFiles"])/"Git/bin/bash.exe"),
             ANTHROPIC_BASE_URL=base,CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC='1',DISABLE_AUTOUPDATER='1',
             HTTP_PROXY=base,HTTPS_PROXY=base,ALL_PROXY=base,NO_PROXY='127.0.0.1,localhost',
             LABRELAY_HOME=str(tmp/"instances"))
-        detected=json.loads(subprocess.check_output([str(exe),"--list-agents"],env=env,cwd=tmp,timeout=25,creationflags=subprocess.CREATE_NO_WINDOW))
+        detected=json.loads(subprocess.check_output([str(exe),"--list-agents"],env=env,cwd=tmp,timeout=25,**HIDDEN))
         assert any(d["kind"]=="claude" and d["available"] and Path(d["path"])==dest for d in detected)
         print("PASS: discovered desktop-bundled Claude Code without PATH")
         threading.Thread(target=server.serve_forever,daemon=True).start()
         try:
-            p=subprocess.run([str(exe),"--check-agent","claude"],env=env,cwd=tmp,capture_output=True,timeout=85,creationflags=subprocess.CREATE_NO_WINDOW)
+            p=subprocess.run([str(exe),"--check-agent","claude"],env=env,cwd=tmp,capture_output=True,timeout=85,**HIDDEN)
         finally:server.shutdown()
         result=json.loads(p.stdout or b'{}');print(result,server.command_ok,server.received,server.turn)
         assert p.returncode==0 and result.get("status")=="completed" and server.received and server.command_ok

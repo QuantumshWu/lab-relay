@@ -58,7 +58,7 @@ def drain_lines(stream, events):
 
 class BridgeE2E(unittest.TestCase):
     def setUp(self):
-        self.assertTrue(EXE.is_file(), "Build the Windows executable before this test")
+        self.assertTrue(EXE.is_file(), "Build the program before this test")
         scratch = tempfile.TemporaryDirectory(prefix="labrelay-stdio-test-")
         self.addCleanup(scratch.cleanup)
         listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -72,6 +72,7 @@ class BridgeE2E(unittest.TestCase):
         # Never inherit an operator's CLI credentials or provider variables.
         env = {k: os.environ[k] for k in ("SystemRoot", "WINDIR", "OS") if k in os.environ}
         env.update({
+            "HOME": scratch.name, "TMPDIR": scratch.name,
             "USERPROFILE": scratch.name, "LOCALAPPDATA": scratch.name,
             "TEMP": scratch.name, "TMP": scratch.name,
             "LABRELAY_SESSION": f"{listener.getsockname()[1]}:{self.token.decode('ascii')}",
