@@ -155,6 +155,12 @@ if __name__=="__main__":
         for service in ("hermes","work"):docker("stop",container(project,service),timeout=300)
         until("The end of the channel",lambda:not hosts() and not (root/"model.ready").exists(),300)
         print("PASS: the channel ends with the robot")
+        # Everything of the robot goes with it.
+        click("删除机器人 R81 助手 "+root.name);shot("17-remove");click("确认删除")
+        until("The end of the robot",lambda:not root.exists(),600);time.sleep(3);shot("18-removed")
+        left=[docker(*words,"--filter","label=com.docker.compose.project="+project).split() for words in (["ps","-aq"],["volume","ls","-q"],["network","ls","-q"])]
+        assert left==[[],[],[]],left
+        print("PASS: the window removes the robot with its containers, volumes and network")
         look("key","q","command")
       except BaseException:
         tell();raise

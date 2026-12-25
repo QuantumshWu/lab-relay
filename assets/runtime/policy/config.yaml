@@ -9,6 +9,9 @@ model:
 timeouts:
   tools:
     sequential_call: 0  # No limit.
+# The database is in a folder that Linux shares with the PC. A write-ahead log can lose there what was written.
+database:
+  journal_mode: delete
 context_file_max_chars: 262144
 compression:
   target_ratio: 0.1  # What stays word for word. With more, a summary makes too little room and the next one follows soon.
