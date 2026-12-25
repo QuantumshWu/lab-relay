@@ -110,6 +110,9 @@ fn parts(version:&str)->Res<[u32;3]>{
     Ok(out)
 }
 
+/// Whether this version is a later one than the program that asks.
+pub(crate) fn later(version:&str)->bool{parts(version).ok().zip(parts(VERSION).ok()).is_some_and(|(v,own)|v>own)}
+
 struct Release { version:String, size:u64, hash:String, newer:bool }
 impl Release {
     fn verify(channel:&Channel,m:&Value)->Res<Self>{
@@ -224,7 +227,8 @@ pub fn clean(updated:bool){
 fn restart(exe:&Path)->Res<()>{
     let mut next=Command::new(exe);
     if let Some(dir)=exe.parent(){next.current_dir(dir);}
-    next.arg("--updated").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()
+    // Up to 1.7.7 it was "--updated", after a question that named neither the stopped robots nor what is running.
+    next.arg("--updated-all").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()
         .map(|_|()).map_err(|_|"新版已就位。请关闭窗口，再重新打开 LabTwin。".into())
 }
 

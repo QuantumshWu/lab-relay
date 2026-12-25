@@ -229,6 +229,43 @@ fn upgrade_repairs_static_templates_only_and_recovers_failed_swap() {
 }
 
 #[test]
+fn an_update_brings_everything_and_forgets_no_robot_that_ran() {
+    let t = TestHome::new();
+    t.create("a");
+    let p = t.0.join("a");
+    let look = || t.run("list",json!({}))[0].clone();
+    assert!(look()["behind"]==false && look()["newer"].is_null() && look()["busy"]==false);
+    // From 1.7.7: other files, no note of where they come from, and a level for experiments that meant less.
+    fs::remove_file(p.join(MARK)).unwrap();
+    fs::write(p.join("compose.yaml"),"previous").unwrap();
+    let list = json!({"users":[],"groups":[],"tenant":"","admins":["ou_admin"],"operators":["ou_one","ou_two"],"blocked":[],"sandbox":false});
+    fs::write(p.join("access/members.json"),list.to_string()).unwrap();
+    assert!(look()["behind"]==true && look()["newer"].is_null());
+    let done = t.run("upgrade",json!({"id":"a"}));
+    assert!(done["reach"]==2 && done["behind"]==false && done["runtimeCurrent"]==true,"{done}");
+    let after:Value = serde_json::from_str(&read(&p.join("access/members.json")).unwrap()).unwrap();
+    assert!(after["computer"]==true && after["operators"]==list["operators"] && after["sandbox"]==false);
+    assert_eq!(t.run("upgrade",json!({"id":"a"}))["reach"],0);
+    // A list alone is a reason as well, and nobody gets more while the sandbox is on.
+    fs::write(p.join("access/members.json"),list.to_string()).unwrap();
+    assert!(look()["behind"]==true && look()["runtimeCurrent"]==true);
+    let mut closed = list.clone(); closed["sandbox"] = json!(true);
+    fs::write(p.join("access/members.json"),closed.to_string()).unwrap();
+    assert!(look()["behind"]==false && t.run("upgrade",json!({"id":"a"}))["reach"]==0);
+    assert_eq!(read(&p.join("access/members.json")).unwrap(),closed.to_string());
+    // Stopped by an update that did not get to its end: it is still to be started, also after the files are in place.
+    set_mark(&p,"start",json!(true)).unwrap();
+    assert!(look()["behind"]==true && t.run("upgrade",json!({"id":"a"}))["behind"]==true);
+    set_mark(&p,"start",json!(false)).unwrap();
+    assert_eq!(look()["behind"],false);
+    // Files of a later program are named as such, but only while they are others.
+    set_mark(&p,"from",json!("99.0.0")).unwrap();
+    assert!(look()["newer"].is_null() && look()["behind"]==false);
+    fs::write(p.join("compose.yaml"),"later").unwrap();
+    assert!(look()["newer"]=="99.0.0" && look()["behind"]==true);
+}
+
+#[test]
 fn large_history_exports_a_bounded_portable_chain() {
     let t = TestHome::new();
     t.create("source");

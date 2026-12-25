@@ -206,7 +206,32 @@ fn recover(dir:&Path,stage:&Path,backups:&Path) -> Res<()> {
     fs::rename(stage,child(backups,&format!("interrupted-{}",stamp()))?).map_err(io_error)
 }
 
-fn upgrade(dir:&Path,id:&str) -> Res<()> {
+const MARK:&str="runtime.json";
+/// `from`: the LabTwin whose files this robot runs on, unknown up to 1.7.7. `start`: an update has stopped the robot and has
+/// not started it again. That stays on disk, so that nothing that comes between leaves a robot off that was in use.
+fn mark(dir:&Path)->Value{
+    child(dir,MARK).and_then(|p|read(&p)).ok().and_then(|raw|serde_json::from_str::<Value>(&raw).ok())
+        .filter(Value::is_object).unwrap_or_else(||json!({}))
+}
+fn set_mark(dir:&Path,key:&str,value:Value)->Res<()>{
+    let mut v=mark(dir);
+    if v[key]==value{return Ok(())}
+    v[key]=value;
+    replace(dir,&child(dir,MARK)?,v.to_string().as_bytes())
+}
+pub fn starts_after(id:&str)->Res<bool>{Ok(mark(&path_for(id)?)["start"]==true)}
+pub fn start_after(id:&str,on:bool)->Res<()>{
+    let dir=path_for(id)?;
+    if on||mark(&dir)["start"]==true{set_mark(&dir,"start",json!(on))?;}
+    Ok(())
+}
+/// Everything an update brings to a robot that is stopped. Says how many members can do more from now on.
+fn upgrade(dir:&Path,id:&str)->Res<usize>{
+    swap_files(dir,id)?;
+    set_mark(dir,"from",json!(env!("CARGO_PKG_VERSION")))?;
+    grants::widen(dir)
+}
+fn swap_files(dir:&Path,id:&str) -> Res<()> {
     fs::create_dir_all(child(dir,"resources")?).map_err(io_error)?;
     grants::prepare(dir)?;
     let backups = child(dir,"runtime-backups")?;
@@ -496,6 +521,7 @@ fn create(base:&Path,id:&str,args:&Value,restore:bool) -> Res<Value> {
             write_new(&file,bytes)?;
         }
         write_new(&child(&stage,".env")?,project(id).as_bytes())?;
+        set_mark(&stage,"from",json!(env!("CARGO_PKG_VERSION")))?;
         write_new(&child(&stage,SECRET)?,INITIAL.as_bytes())?;
         for p in &revisions {
             let n = p["version"].as_u64().ok_or("无效版本。")?;
@@ -755,6 +781,11 @@ fn summary(dir:&Path,mut p:Value) -> Value {
     p["configReadable"] = json!(settings.is_ok());
     p["runtimeCurrent"] = json!(verify_files(dir,p["id"].as_str().unwrap_or_default()).is_ok() &&
         child(dir,".upgrade").is_ok_and(|f| !f.exists()));
+    let note=mark(dir);
+    p["behind"]=json!(p["runtimeCurrent"]!=true||note["start"]==true||grants::limited(dir)>0);
+    // A program that was left over from before an update must not offer its own files as new.
+    p["newer"]=json!(note["from"].as_str().filter(|v|p["runtimeCurrent"]!=true&&crate::update::later(v)));
+    p["busy"]=json!(crate::docker::busy(dir));
     let count=|kind:&str|p["materials"].as_array().into_iter().flatten().filter(|x|x["kind"]==kind).count();
     let memories=count("memory");
     let skills=count("skill")+p["skills"].as_array().into_iter().flatten().filter(|x|x["enabled"]==true).count();
@@ -795,7 +826,7 @@ pub fn broker_path(id:&str,name:&str)->Res<PathBuf>{child(&path_for(id)?,name)}
 pub fn indicators(id:&str)->Res<Value>{
     let dir=path_for(id)?;
     let p=summary(&dir,current(&dir,id)?);
-    Ok(json!({"runtimeCurrent":p["runtimeCurrent"],"appReady":p["appReady"],
+    Ok(json!({"runtimeCurrent":p["runtimeCurrent"],"behind":p["behind"],"appReady":p["appReady"],
         "configReadable":p["configReadable"],"knowledgeVersion":p["version"],
         "userCount":p["users"].as_array().map(Vec::len),
         "hermesConfigPresent":child(&dir,"state/config.yaml")?.is_file(),
@@ -902,7 +933,12 @@ fn run(base:&Path,op:&str,args:&Value) -> Res<Value> {
             commit(&dir,prev,version,parent)?
         }
         "access" => { access(&dir,args)?; old }
-        "upgrade" => { upgrade(&dir,id)?; old }
+        "upgrade" => {
+            let reach=upgrade(&dir,id)?;
+            let mut p=summary(&dir,old);
+            p["reach"]=json!(reach);
+            return Ok(p)
+        }
         "backup" => return backup(&dir,id,old),
         _ => return Err("不支持的实例操作。".into()),
     };

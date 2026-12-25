@@ -45,7 +45,7 @@ export async function robotState({id,runtimeCurrent,issue}:{id:string;runtimeCur
   }
   // A changed template or text makes start and setup fail on purpose.
   if(runtimeCurrent===false||issue)state.op=stopped?undefined:"stop"
-  if(runtimeCurrent===false)state={...state,text:state.text+" · 需要应用新版",word:"warning",hint:"在主窗口选中它，点「应用新版」。"}
+  if(runtimeCurrent===false)state={...state,text:state.text+" · 还是旧版",word:"warning",hint:"在主窗口点「全部更新」。"}
   return state
 }
 
