@@ -1,3 +1,17 @@
+# LabTwin 1.7.9 · Windows x64 和 macOS 验证记录
+
+- 新增 macOS 版，需要 macOS 14 以上。一个文件同时适合 Apple 芯片和 Intel。
+- 两个系统用同一份代码：同一套页面、同一条标题栏、同样的三个按钮。界面里没有只给某个系统写的部分。
+- 23 个页面分别用 macOS 14、15、26 的网页引擎画出来，和 Windows 逐张比对。位置和大小相同，只有文字边缘的平滑不同。
+- 真实窗口在 GitHub 的三台 Mac 上试过：macOS 15 Intel、macOS 26 Intel、macOS 26 Apple 芯片。拖动、双击、三个按钮、下拉列表、复制粘贴、Command 快捷键、关闭前的询问和检查更新都正常。
+- Mac 上的更新在真实窗口里试过，发布页是模拟的：点一次「全部更新」，新版换掉「应用程序」里的旧版，自己重新打开。macOS 没有另外询问，旁边没有留下文件。
+- Windows 上用这一版的更新代码从真实的 GitHub 下载并替换，机器人自动换好，停着的仍然停着。Docker 是模拟的。
+- Windows 上的小变化：Docker 很久没有回答时会说明电脑可能正忙，不再说安装不完整。窗口很矮时整个对话框一起滚动，按钮不会被遮住。
+@@ROBOTS@@
+- 只运行与改动有关的测试，未运行全量测试。
+- 没有试过：真实的 Docker Desktop for Mac，在 Mac 上用自己账号登录的 Codex 和 Claude Code，真实的飞书。
+- SHA-256：`LabTwin.exe` 为 `@@EXE@@`，`LabTwin-macos.zip` 为 `@@ZIP@@`。继续使用 r13 公共镜像。
+
 # LabTwin 1.7.8 · Windows x64 验证记录
 
 - 两个问题来自实际使用：窗口找不到已经安装的 Codex，机器人用不了实验室自己的程序和 MCP。
