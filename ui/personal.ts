@@ -87,6 +87,7 @@ export class Preferences {
         p.access==="readonly"?"由 LabTwin 接收并保存蒸馏正文。":"以本机助手实际返回的权限为准。"
       box.replaceChildren(controls)
       if(this.role==="operator")box.append(note(hint))
+      if(this.role!=="operator"&&["ultra","persistent"].includes(p.effort))box.append(note("ultra 和 persistent 是 Codex 自己分工、长时间干活的方式，只在电脑上的任务里生效，聊天按 max 思考。"))
       if(["priority","ultrafast","fast"].includes(p.speed))box.append(note("加速可能额外计费。"))
     }
     paint()

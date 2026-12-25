@@ -25,6 +25,24 @@ pub(super) fn prepare(dir:&Path)->Res<()>{
     Ok(())
 }
 
+fn load(dir:&Path)->Res<Option<Value>>{
+    let path=child(dir,FILE)?;
+    if !path.try_exists().map_err(io_error)?{return Ok(None)}
+    serde_json::from_str::<Value>(&read(&path)?).ok().filter(Value::is_object).map(Some).ok_or_else(||BAD.into())
+}
+/// Members for experiments whose level still means the prepared programs only: their list was saved before 1.7.8.
+fn held(v:&Value)->usize{
+    if v["computer"]!=true&&v["sandbox"]==false{v["operators"].as_array().map_or(0,Vec::len)}else{0}
+}
+pub(super) fn limited(dir:&Path)->usize{load(dir).ok().flatten().map_or(0,|v|held(&v))}
+/// The yes to an update covers what the levels mean in the new version. Says how many members can do more from now on.
+pub(super) fn widen(dir:&Path)->Res<usize>{
+    let Some(mut v)=load(dir)? else{return Ok(0)};
+    let n=held(&v);
+    if n>0{v["computer"]=json!(true);replace(dir,&child(dir,FILE)?,v.to_string().as_bytes())?;}
+    Ok(n)
+}
+
 pub(super) fn editor(data:&Value,base:&[String],owner:Option<String>,revision:String,configured:bool)->Res<Value>{
     let mut v=json!({"base":base,"owner":owner,"revision":revision,"tenant":data["tenant"],
         "sandbox":data["sandbox"]!=false,"computer":data["computer"]==true,"configured":configured});
@@ -77,10 +95,7 @@ fn classify(v:&Value,app:&str,pin:&str,actor:&str)->(Role,Reach){
 
 pub(crate) fn execution(dir:&Path,actor:&str)->Res<(Role,Reach,Option<String>)>{
     let Some(pin)=owner_key(dir)?else{return Ok((Role::Member,Reach::Nothing,None))};
-    let path=child(dir,FILE)?;
-    let v:Value=if path.try_exists().map_err(io_error)?{
-        serde_json::from_str(&read(&path)?).map_err(|_|BAD)?
-    }else{Value::Null};
+    let v=load(dir)?.unwrap_or(Value::Null);
     let env=read(&child(dir,SECRET)?)?;
     let app=env.lines().filter_map(assignment).find(|(k,_)|*k=="FEISHU_APP_ID").map(|(_,v)|v).ok_or(BAD)?;
     let (role,reach)=classify(&v,app,&pin,actor);
@@ -107,10 +122,12 @@ mod tests{
             let mut locked=v.clone();locked["sandbox"]=json!(true);
             assert_eq!(classify(&locked,"cli_lab",&root,&key(who)),(role,Reach::Nothing));
         }
-        // A list that was saved before 1.7.8 gives no more than it did then.
+        // A list that was saved before 1.7.8 gives no more than it did then, until the robot is updated.
         let mut earlier=v.clone();earlier.as_object_mut().unwrap().remove("computer");
         assert_eq!(classify(&earlier,"cli_lab",&root,&key("ou_exp")),(Role::Operator,Reach::Programs));
         assert_eq!(classify(&earlier,"cli_lab",&root,&root),(Role::Admin,Reach::All));
+        assert_eq!((held(&earlier),held(&v)),(1,0));
+        earlier["sandbox"]=json!(true);assert_eq!(held(&earlier),0);
         assert_eq!(classify(&v,"cli_lab",&key("ou_next"),&key("ou_admin")),(Role::Member,Reach::Nothing));
         assert_eq!(classify(&Value::Null,"cli_lab",&root,&root),(Role::Admin,Reach::Nothing));
         v["blocked"]=json!(["ou_root"]);

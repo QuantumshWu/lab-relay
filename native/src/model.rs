@@ -149,15 +149,21 @@ fn preferences(reader:impl BufRead)->Vec<(String,String)>{
     prefs
 }
 
+fn codex_config()->Option<impl BufRead>{
+    let home=env::var_os("CODEX_HOME").map(PathBuf::from)
+        .or_else(||os::home().map(|p|p.join(".codex"))).filter(|p|p.is_absolute())?;
+    Some(BufReader::new(fs::File::open(home.join("config.toml")).ok()?.take(128*1024)))
+}
+/// The model that the user has set for Codex on this PC.
+pub fn own_model()->Option<String>{preferences(codex_config()?).into_iter().find(|(k,_)|k=="model").map(|(_,v)|v)}
 fn configured_model(cmd:&mut Command,settings:&Value){
-    let Some(home)=env::var_os("CODEX_HOME").map(PathBuf::from)
-        .or_else(||os::home().map(|p|p.join(".codex")))else{return};
-    if !home.is_absolute(){return}
-    if let Ok(file)=fs::File::open(home.join("config.toml")){
-        for (k,v) in preferences(BufReader::new(file.take(128*1024))){
-            if k=="service_tier"&&settings["speed"]=="standard"{continue}
-            cmd.args(["-c",&format!("{k}={}",json!(v))]);
-        }
+    if let Some(config)=codex_config(){carry_over(cmd,config,settings)}
+}
+fn carry_over(cmd:&mut Command,config:impl BufRead,settings:&Value){
+    for (k,v) in preferences(config){
+        if k=="service_tier"&&settings["speed"]=="standard"{continue}
+        let v=if k=="model_reasoning_effort"{crate::preferences::alone(&v,settings["quick"]==true)}else{&v};
+        cmd.args(["-c",&format!("{k}={}",json!(v))]);
     }
 }
 
@@ -274,8 +280,7 @@ fn complete(kind:&str,custom:&str,settings:&Value,request:&Value,closed:&AtomicB
 }
 fn step(kind:&str,custom:&str,settings:&Value,request:&Value,closed:&AtomicBool,preview:&dyn Fn(Value))->Res<Value>{
     let messages=request["messages"].as_array().filter(|m|!m.is_empty()).ok_or(INVALID)?;
-    let brief=if request["quick"]==true{crate::preferences::brief(settings)}else{settings.clone()};
-    let settings=&brief;
+    let settings=&crate::preferences::chat(settings,request["quick"]==true);
     let shell=request["shell"]==true;
     if !messages.iter().all(|m|m["content"].is_string()&&matches!(m["role"].as_str(),Some("system"|"developer"|"assistant"|"user"|"tool"))){
         return Err(INVALID.into())
@@ -709,7 +714,8 @@ mod tests{
         multiplex(&mut BufReader::new(std::io::stdin()),std::io::stdout(),4,|request,closed,preview|{
             let mut turn=request.clone();
             turn["coders"]=json!([&kind]);
-            complete(&kind,"",&Value::Null,&turn,closed,preview)
+            let settings=env::var("LABTWIN_LIVE_SETTINGS").ok().and_then(|s|serde_json::from_str(&s).ok()).unwrap_or(Value::Null);
+            complete(&kind,"",&settings,&turn,closed,preview)
         }).unwrap()
     }
     #[test] fn preferences_exclude_tools_keys_and_commands(){
@@ -724,6 +730,12 @@ model="private""#;
         assert_eq!(list.len(),3);
         assert!(!format!("{list:?}").contains("secret"));
         assert_eq!(list[0].1,"gpt-test");
+        // The level of the client on this PC, where the window chose none.
+        for (quick,level) in [(false,"max"),(true,"low")]{
+            let mut cmd=Command::new("codex");
+            carry_over(&mut cmd,&b"model='gpt-test'\nmodel_reasoning_effort = \"ultra\""[..],&crate::preferences::chat(&Value::Null,quick));
+            assert!(cmd.get_args().any(|a|a.to_string_lossy()==format!("model_reasoning_effort=\"{level}\"")),"{cmd:?}");
+        }
     }
     #[test] fn actions_are_data_and_unknown_responses_are_not_commands(){
         let actions=[("shell","printf ok"),("reference","v2-1"),("feishu","{}"),

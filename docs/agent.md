@@ -10,7 +10,7 @@
 
 Hermes 自主选择直接回答、运行容器命令或委托 Codex、Claude Code。它会按当前可用的 CLI 和任务选择，编程工具只收到必要背景、参数与验收要求。它们与 Hermes 共用本会话的工作目录，没有 Windows 或飞书工具，不会接管对话。另一客户端没有登录时不可作为备选。不同客户端可能使用不同账号、额度和模型服务。
 
-模型、推理强度、速度来自下拉菜单。Codex 优先使用本地模型目录，缺少缓存时读取 CLI 内置目录。Claude Code 自己列出模型和当前版本，保存的是别名，出新版本后自动跟随。加速开关采用会话设置，取决于账号与模型支持。详见 [Claude Code 加速模式](https://code.claude.com/docs/en/fast-mode)。
+模型、推理强度、速度来自下拉菜单。Codex 优先使用本地模型目录，缺少缓存时读取 CLI 内置目录。Claude Code 自己列出模型和当前版本，保存的是别名，出新版本后自动跟随。机器人在聊天里不分工，Codex 选了 ultra 或 persistent 时按 max 思考，这两档只在电脑上的任务里生效。加速开关采用会话设置，取决于账号与模型支持。详见 [Claude Code 加速模式](https://code.claude.com/docs/en/fast-mode)。
 
 命令行的 Claude Code 和 Claude 桌面应用分开登录。提示还没有登录时，点「登录 Claude Code」，在浏览器里确认一次。Claude Code 自己不读 Windows 的代理设置，LabTwin 启动它时会带上。可选的模型和名称由客户端提供。无需在对话中粘贴密钥或登录码。
 

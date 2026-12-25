@@ -1,7 +1,7 @@
 import type {HostState} from "./host.js"
 import {installInfo} from "./host.js"
 import {api,type Instance,type Release,type Result} from "./api.js"
-import {checkUpdate,installUpdate,permit,updateRobots} from "./updates.js"
+import {behind,checkUpdate,installUpdate,permit,updateRobots} from "./updates.js"
 import {Preferences,Review,type Saved} from "./personal.js"
 import {manageLocal,robotState} from "./manage.js"
 import {deploymentAudience,type Access} from "./audience.js"
@@ -361,13 +361,14 @@ export class AgentPanel{
     void this.look()
     void this.missing().catch(()=>{})
     const release=this.release
-    const update=release?[action("更新到 v"+release.version,()=>this.update(release))]:[]
+    const update=release?[action("更新到 v"+release.version,()=>this.update(release))]:
+      this.bots.some(behind)?[action("全部更新",()=>this.renew())]:[]
     this.bar.replaceChildren(wrap("field-control target-picker",this.picker.root),this.manager,...update,this.models)
     this.reply.placeholder="告诉 "+agentName(this.operator.kind)+" 要做什么…"
   }
-  /** After an update first renew the robots in use. Then look for a new version now and again. */
-  async updates(replaced:boolean){
-    if(replaced)await this.work(async()=>{await updateRobots(this.bots);await this.refresh()})
+  /** The robots first, also when somebody has put a new program here by hand. Then look for a new version now and again. */
+  async updates(asked:string){
+    if(asked||this.bots.some(b=>behind(b)&&!b.newer))await this.renew(asked)
     const look=async()=>{
       const found=await checkUpdate().catch(()=>undefined)
       if(!found?.available||found.version===this.release?.version)return
@@ -375,6 +376,9 @@ export class AgentPanel{
     }
     window.setInterval(()=>void look(),6*3_600_000)
     await look()
+  }
+  private async renew(asked=""){
+    if(!this.active)await this.work(async()=>{await updateRobots(asked);await this.refresh()})
   }
   private async update(release:Release){
     if(!this.active&&!this.busy&&await this.close())await installUpdate(release)
@@ -411,14 +415,14 @@ export class AgentPanel{
     if(!this.reply.value){this.template="";this.memoryRequest=undefined;this.reply.rows=2}
     this.templates.setCurrent(this.template||null)
     this.deploy.title="绑定后将一次申请标配飞书应用权限，包括群消息、文档管理与成员信息。"
-    const needsUpdate=this.current()?.runtimeCurrent===false
-    this.deploy.textContent=needsUpdate?"应用新版":this.resume?"续办":this.current()?.appReady?"重新部署":"部署"
+    const late=!!this.current()&&behind(this.current()!)
+    this.deploy.textContent=this.resume?"续办":this.current()?.appReady?"重新部署":"部署"
     this.reply.hidden=false;this.reply.disabled=false
     this.reply.placeholder="告诉 "+agentName(this.operator.kind)+" 要做什么…"
-    const unpermitted=this.current()?.appReady&&!this.current()!.permitted&&!needsUpdate&&!this.resume
+    const unpermitted=this.current()?.appReady&&!this.current()!.permitted&&!late&&!this.resume
     const pendingUpdate=this.current()?.appReady&&(this.review?.dirty||this.unstarted.has(this.selected))
     this.footer.replaceChildren(this.memory,this.counter,space(),...(this.snap?[this.logs]:[]),...(unpermitted?[this.permissions]:[]),
-      ...(pendingUpdate?[this.updateSelection]:needsUpdate||!this.current()?.appReady||this.resume?[this.deploy]:[]),this.submit)
+      ...(pendingUpdate?[this.updateSelection]:!late&&(!this.current()?.appReady||this.resume)?[this.deploy]:[]),this.submit)
     this.enabled()
   }
   private async settings(role:Role){
@@ -641,8 +645,8 @@ export class AgentPanel{
     const planning=!current&&!quick
     const draft=!current&&quick?this.formDraft():undefined
     const pending=quick?this.selections.get(this.selected||this.draft.id):undefined
+    // Nothing of a draft runs yet, so it simply gets the files of this version.
     const replaceRuntime=quick&&current?.runtimeCurrent===false
-    if(replaceRuntime&&!await ask("应用新版 · "+current!.name,"镜像准备好后会重启这台机器人，问答会短暂中断。保留知识、配置、工作文件、已安装的包和 Hermes 修改。源码冲突时保留本地稿，先用公共版本。","更新并启动"))return
     const args={...this.operator.value(),robot:this.robot.value(),operator:!quick,chat:!quick,replaceRuntime,
       task:planning?"plan":"deploy",prepare:quick||!!current,new:quick&&!current,resume:this.resume,
       ...(current?{id:current.id}:draft??this.formDraft()),instructions,

@@ -88,7 +88,7 @@ fn run(op:&str,a:&Value)->Result<Value,String>{
       },
       "probe"|"status"|"setup"|"feishu"|"check"|"start"|"stop"|"logs"|"pull"=>docker::handle(op,a),
       "channel"|"subscribe"|"checkUpdate"|"installUpdate"|"forget"=>update::handle(op,a),
-      "updateRobot"=>update_robot(id),
+      "updateRobot"=>renew(id,false),
       "permissions"=>jobs::permissions::renewed(id,a["open"]==true),
       "updateSkills"=>update::skills_update(),
       "skillsRevision"=>Ok(json!({"revision":update::active_skill("deploy")?.map(|s|s.0)})),
@@ -170,8 +170,8 @@ fn resource(_:wry::WebViewId, req:Request<Vec<u8>>)->Response<Cow<'static,[u8]>>
 enum Signal { Reply(String), Exit(i32), Caption(Value), PageReady, Attention }
 fn boot()->Result<(),String>{
     let smoke=env::args().nth(1).as_deref()==Some("--self-test");
-    let updated=env::args().nth(1).as_deref()==Some("--updated");
-    if !smoke{os::leave_terminal();os::install::clean(updated);model::restore();conversations::connection::start()}
+    let page=match env::args().nth(1).as_deref(){Some("--self-test")=>"#self-test",Some("--updated")=>"#updated",Some("--updated-all")=>"#updated-all",_=>""};
+    if !smoke{os::leave_terminal();os::install::clean(page.starts_with("#updated"));model::restore();conversations::connection::start()}
     let app_dir=if smoke {
       let p=os::temp().join(format!("labrelay-smoke-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos()));
       fs::create_dir(&p).map_err(|_|"无法创建隔离测试目录。")?;
@@ -224,7 +224,7 @@ fn boot()->Result<(),String>{
         tell(&proxy,Signal::Reply(answer(&req)));
       }
     });
-    let url=format!("{}{}",os::PAGE,if smoke{"#self-test"}else if updated{"#updated"}else{""});
+    let url=format!("{}{page}",os::PAGE);
     let ready_proxy=events.create_proxy();
     let _=WINDOW.set(events.create_proxy());
     let view=WebViewBuilder::new_with_web_context(&mut context)
@@ -232,7 +232,7 @@ fn boot()->Result<(),String>{
       .with_on_page_load_handler(move |phase,_|{
           if matches!(phase,wry::PageLoadEvent::Finished){tell(&ready_proxy,Signal::PageReady);}
       })
-      .with_navigation_handler(|s|matches!(s.strip_prefix(os::PAGE),Some(""|"#self-test"|"#updated")))
+      .with_navigation_handler(|s|s.split('#').next()==Some(os::PAGE))
       .with_download_started_handler(|_,_|false)
       .with_new_window_req_handler(|_,_|wry::NewWindowResponse::Deny)
       .with_ipc_handler(move|msg|{
@@ -240,7 +240,7 @@ fn boot()->Result<(),String>{
              let _=tx.send(msg.into_body());
           }
       })
-      .with_devtools(false).with_url(url).build(&window)
+      .with_devtools(false).with_url(&url).build(&window)
       .map_err(|_|os::NO_PAGE)?;
     frame::raise(&window);
     let timeout=Instant::now()+Duration::from_secs(35);
@@ -297,54 +297,39 @@ fn inspect_instance(id:&str)->Result<Value,String>{
 // Local maintenance only. The same guards and template transaction are used
 // by the window. A runtime refresh never submits Feishu scope requests or
 // claims a message was delivered.
-fn update_running_instance(id:&str)->Result<Value,String>{
+/// Bring one robot to this version. One that is in use is stopped for it and started again, one that was stopped stays so.
+/// `idle` refuses while a task runs. Otherwise the task ends.
+fn renew(id:&str,idle:bool)->Result<Value,String>{
     let _lock=jobs::operation_lock()?;
     let state=workspace::indicators(id)?;
-    if state["appReady"]!=true || state["userCount"].as_u64().unwrap_or(0)==0{
-        return Err("请先在窗口中完成飞书绑定与名单设置。".into())
+    if state["legacyPlugin"]==true{return Err("检测到独立旧插件，本版仅支持全新环境。请选择新建机器人。".into())}
+    let args=json!({"id":id,"version":state["knowledgeVersion"],"idle":idle});
+    let mut runs=false;
+    if state["runtimeCurrent"]!=true||workspace::starts_after(id)?{
+        // Nothing is interrupted before everything that the start needs is at hand.
+        let before=docker::handle("status",&json!({"id":id,"idle":true}))?;
+        runs=before["stopped"]!=true||workspace::starts_after(id)?;
+        if idle&&before["busy"]==true{return Err(docker::BUSY.into())}
+        if runs{
+            workspace::assistant(id)?.ok_or("此实例尚未选择模型。")?;
+            if !docker::image_ready()?{docker::prepare_public_image()?;}
+            workspace::start_after(id,true)?;
+        }
+        if before["stopped"]!=true||before["workRunning"]==true{
+            docker::handle("stop",&args)?;
+            let now=docker::handle("status",&args)?;
+            if now["stopped"]!=true||now["workRunning"]==true{return Err("未能核对停机状态，未替换运行模板。".into())}
+        }
+        let since=Instant::now();
+        while model::online(id)&&since.elapsed()<Duration::from_secs(30){std::thread::sleep(Duration::from_millis(250))}
+        if model::online(id){return Err("旧模型通道尚未关闭，请稍后再试。".into())}
     }
-    let args=json!({"id":id,"version":state["knowledgeVersion"],"idle":true});
-    let client=workspace::assistant(id)?.ok_or("此实例尚未选择模型。")?;
-    model::ready(client["kind"].as_str().unwrap_or(""),client["custom"].as_str().unwrap_or(""))?;
-    if !docker::image_ready()? {return Err("请先准备新版公共镜像。".into())}
-    let before=docker::handle("status",&args)?;
-    if before["running"]!=true || before["workRunning"]!=true{return Err("只更新正在运行的机器人，其他实例请从窗口续办。".into())}
-    if state["runtimeCurrent"]==true{return Ok(json!({"changed":false,"id":id}))}
-    docker::handle("stop",&args)?;
-    let stopped=docker::handle("status",&args)?;
-    if stopped["stopped"]!=true || stopped["workRunning"]==true{return Err("未能核对停机状态，未替换运行模板。".into())}
-    let since=Instant::now();
-    while model::online(id) && since.elapsed()<Duration::from_secs(30){std::thread::sleep(Duration::from_millis(250))}
-    if model::online(id){return Err("旧模型通道尚未关闭，请稍后从窗口续办。".into())}
-    workspace::handle("upgrade",&args)?;
+    let reach=workspace::handle("upgrade",&args)?["reach"].clone();
     workspace::verify_runtime(id)?;
-    docker::handle("launch",&args)?;
-    Ok(json!({"changed":true,"id":id,"image":image::TAG,"version":state["knowledgeVersion"]}))
+    if runs{docker::handle("launch",&args).map_err(|e|format!("新版已就位，还没有启动。{e}"))?;}
+    Ok(json!({"changed":state["behind"],"id":id,"image":image::TAG,"version":state["knowledgeVersion"],"running":runs,"reach":reach}))
 }
 
-/// The second half of an update. A robot in use gets the files of this version, one that is stopped waits for 「应用新版」.
-fn update_robot(id:&str)->Result<Value,String>{
-    let args=json!({"id":id});
-    if docker::handle("probe",&args)?["engine"]!=true || docker::handle("status",&args)?["running"]!=true{
-        return Ok(json!({"changed":false}))
-    }
-    if !docker::image_ready()?{docker::prepare_public_image()?;}
-    update_running_instance(id)
-}
-
-fn update_draft(id:&str)->Result<Value,String>{
-    let _lock=jobs::operation_lock()?;
-    let state=workspace::indicators(id)?;
-    let args=json!({"id":id,"version":state["knowledgeVersion"]});
-    let status=docker::handle("status",&args)?;
-    if state["appReady"]==true||state["userCount"]!=0||status["running"]==true||
-        status["workRunning"]==true||model::online(id){
-        return Err("仅更新未绑定且未启动的部署草稿。".into())
-    }
-    workspace::handle("upgrade",&args)?;
-    workspace::verify_runtime(id)?;
-    Ok(json!({"changed":state["runtimeCurrent"]!=true,"id":id,"image":image::TAG,"version":state["knowledgeVersion"]}))
-}
 fn main(){
     os::prepare();
     if env::args().nth(1).as_deref()==Some("--receive-selected-chats"){
@@ -356,8 +341,7 @@ fn main(){
     if matches!(env::args().nth(1).as_deref(),Some("--update-running"|"--update-draft")){
         let args:Vec<_>=env::args().collect();
         if args.len()!=4||args[3]!="--confirmed"{eprintln!("LabTwin --update-running <id> --confirmed");std::process::exit(2)}
-        let updated=if args[1]=="--update-draft"{update_draft(&args[2])}else{update_running_instance(&args[2])};
-        match updated{
+        match renew(&args[2],true){
             Ok(result)=>{println!("{result}");return},
             Err(e)=>{eprintln!("{}",output::clean(&e));std::process::exit(1)}
         }

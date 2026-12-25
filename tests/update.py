@@ -3,15 +3,16 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 root=Path(__file__).resolve().parents[1]
 STUB=r"""window.requests=[];window.release={version:"9.9.9",available:false,detail:"已是最新版本。"}
-const bot=(id,name,more)=>({id,name,users:["ou_one"],appReady:true,configReadable:true,runtimeCurrent:false,permitted:true,version:1,...more})
-window.bots=[bot("bot-a","甲"),bot("bot-b","乙"),bot("bot-c","丙",{runtimeCurrent:true}),bot("bot-d","草稿",{appReady:false})]
+const bot=(id,name,more)=>({id,name,users:["ou_one"],appReady:true,configReadable:true,runtimeCurrent:!!more?.now,behind:!more?.now,permitted:true,version:1,...more})
+window.bots=[bot("bot-a","甲"),bot("bot-b","乙"),bot("bot-c","丙",{now:true}),bot("bot-d","草稿",{appReady:false})]
 window.ipc={postMessage(raw){
   const {op,seq,args}=JSON.parse(raw);requests.push({op,args})
   const values={list:bots,localRobots:[],models:[],agentLast:null,discoverMaterials:{items:[]},materials:[],knowledgeOpen:{topics:[]},checkUpdate:release,
     installUpdate:window.blocked?{version:release.version,detail:"没有权限替换当前程序。",path:"C:/updates/LabTwin.exe"}:{version:release.version,installed:true},
-    agentDiscover:[{kind:"codex",version:"1",available:true,path:"C:/codex.exe"}],updateRobot:{changed:!!args?.id},permissions:{left:window.needs?.[args?.id]??0,declared:false,note:"",opened:args?.open===true}}
-  const error=op==="updateRobot"&&args.id==="bot-b"?"模型未登录。":op==="checkUpdate"&&window.offline?"无法连接 GitHub。":undefined
-  if(op==="updateRobot"&&!error)bots.find(b=>b.id===args.id).runtimeCurrent=true
+    agentDiscover:[{kind:"codex",version:"1",available:true,path:"C:/codex.exe"}],updateRobot:{changed:true,reach:window.reach?.[args?.id]??0},probe:{installed:true,engine:!window.asleep,compose:true,detail:"等待 Docker 启动。"},permissions:{left:window.needs?.[args?.id]??0,declared:false,note:"",opened:args?.open===true}}
+  if(op==="prepareEnvironment")setTimeout(()=>window.asleep=false,300)
+  const error=op==="updateRobot"&&args.id==="bot-b"?"文件被占用。":op==="checkUpdate"&&window.offline?"无法连接 GitHub。":undefined
+  if(op==="updateRobot"&&!error)Object.assign(bots.find(b=>b.id===args.id),{runtimeCurrent:true,behind:false})
   if(op==="permissions"&&!values.permissions.left)bots.find(b=>b.id===args.id).permitted=true
   setTimeout(()=>window.deliver(error?{seq,error}:{seq,value:Object.hasOwn(values,op)?structuredClone(values[op]):{}}))
 }}
@@ -25,9 +26,10 @@ with sync_playwright() as playwright:
         page.on("pageerror",lambda e:errors.append(str(e)))
         page.set_default_timeout(4000)
         page.add_init_script(STUB+extra)
+        if not hash:page.add_init_script("if(!window.keep)for(const b of bots)Object.assign(b,{runtimeCurrent:true,behind:false})")
         page.goto((root/"build/web/index.html").as_uri()+hash)
         page.get_by_role("button",name="管理",exact=True).wait_for()
-        if not hash:page.wait_for_function("requests.some(r=>r.op==='checkUpdate')")
+        if not hash and "keep" not in extra:page.wait_for_function("requests.some(r=>r.op==='checkUpdate')")
         page.wait_for_timeout(120)
         return page
     def calls(page,op):return page.evaluate("op=>requests.filter(r=>r.op===op).map(r=>r.args)",op)
@@ -51,8 +53,9 @@ with sync_playwright() as playwright:
         size=page.locator("#surface").evaluate("e=>[e.clientWidth,e.scrollWidth]");assert size[1]<=size[0]+2,size
         offer(page).click();page.get_by_role("button",name="取消",exact=True).click()
         assert not calls(page,"installUpdate")
-        offer(page).click();shot(page,f"ask-{width}")
-        page.get_by_role("button",name="更新",exact=True).click()
+        page.evaluate("bots[0].busy=true");offer(page).click()
+        page.get_by_text("「甲」正在执行任务，更新会让它中止。",exact=False).wait_for();shot(page,f"ask-{width}")
+        page.get_by_role("button",name="全部更新",exact=True).click()
         page.wait_for_function("requests.some(r=>r.op==='exit')")
         assert calls(page,"installUpdate")==[{"version":"9.9.9"}]
         page.close()
@@ -63,16 +66,46 @@ with sync_playwright() as playwright:
     page.get_by_role("button",name="管理",exact=True).click()
     page.get_by_role("button",name="检查更新",exact=True).click()
     offer(page).wait_for();shot(page,"manage");offer(page).click()
-    page.get_by_role("button",name="更新",exact=True).click()
+    page.get_by_role("button",name="全部更新",exact=True).click()
     page.get_by_text("C:/updates/LabTwin.exe",exact=False).wait_for()
     assert not calls(page,"exit");page.close()
 
-    # The new program renews the robots in use, one after the other, and names the one that failed.
-    page=start(hash="#updated")
-    page.get_by_text("乙：模型未登录。",exact=False).wait_for();shot(page,"robots")
-    assert [a["id"] for a in calls(page,"updateRobot")]==["bot-a","bot-b"]
+    # The new program renews all robots by itself, one after the other, says what the list of members means now, and names the
+    # one that failed. Its button stays until that one is done as well.
+    page=start("window.reach={'bot-a':2};",hash="#updated")
+    page.get_by_text("乙：文件被占用。",exact=False).wait_for();shot(page,"robots")
+    assert [a["id"] for a in calls(page,"updateRobot")]==["bot-a","bot-b"] and not calls(page,"prepareEnvironment")
+    page.get_by_role("button",name="知道了",exact=True).click()
+    page.get_by_text("「甲」的 2 位实验操作成员以前只能运行准备好的程序",exact=False).wait_for();shot(page,"reach")
     page.get_by_role("button",name="知道了",exact=True).click()
     page.get_by_text("机器人 甲 已换成新版。",exact=False).wait_for()
+    everything=page.get_by_role("button",name="全部更新",exact=True);everything.wait_for();shot(page,"left")
+    everything.click();page.get_by_text("「乙」还没有换成 v",exact=False).wait_for();shot(page,"again")
+    page.close()
+
+    # A running task was not named by the question of an older version, so this one asks. The later question has named it.
+    page=start("bots[0].busy=true;",hash="#updated")
+    page.get_by_text("「甲」正在执行任务，更新会让它中止。",exact=False).wait_for();shot(page,"busy")
+    assert not calls(page,"updateRobot")
+    page.get_by_role("button",name="取消",exact=True).click();page.wait_for_timeout(150)
+    assert not calls(page,"updateRobot");page.close()
+    page=start("bots[0].busy=true;",hash="#updated-all")
+    page.get_by_text("乙：文件被占用。",exact=False).wait_for();page.close()
+
+    # Somebody replaced the program by hand while Docker was off: one question when it opens, Docker is started for it.
+    page=start("window.keep=window.asleep=true;")
+    page.get_by_text("「甲」「乙」还没有换成 v",exact=False).wait_for();shot(page,"by-hand")
+    page.get_by_role("button",name="全部更新",exact=True).last.click()
+    page.get_by_text("正在启动 Docker Desktop",exact=False).wait_for()
+    page.get_by_text("乙：文件被占用。",exact=False).wait_for()
+    assert calls(page,"prepareEnvironment")==[{"action":"docker_start"}] and len(calls(page,"updateRobot"))==2
+    page.close()
+
+    # An old program that was opened again does not offer its own files, and warns whoever asks for them.
+    page=start("window.keep=true;bots.splice(1);bots[0].newer='99.0.0';")
+    everything=page.get_by_role("button",name="全部更新",exact=True);everything.wait_for()
+    assert page.locator("dialog[open]").count()==0
+    everything.click();page.get_by_text("「甲」用的是更新的 v99.0.0，这样会退回旧版。",exact=False).wait_for();shot(page,"older")
     page.close()
 
     # Both robots lack permissions this version needs: each page opens once by itself, in one dialog. Put off, the button

@@ -65,7 +65,8 @@ pub fn clean(updated:bool){
 pub fn restart(exe:&Path)->bool{
     let mut next=Command::new(exe);
     if let Some(dir)=exe.parent(){next.current_dir(dir);}
-    next.arg("--updated").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().is_ok()
+    // Up to 1.7.7 it was "--updated", after a question that named neither the stopped robots nor what is running.
+    next.arg("--updated-all").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().is_ok()
 }
 
 #[cfg(test)]

@@ -1,7 +1,6 @@
   try{
     await until("boot",()=>find("续办")||find("选择记忆与技能"),32000)
-    const upgrade=!!find("应用新版")
-    const resume=upgrade||!!find("续办")
+    const resume=!!find("续办")
     if(resume)await trace("quickresume")
     else{
       if("PILOT_ASSISTANT"==="Claude Code"&&!find("配置助手")?.textContent.includes("Codex"))throw Error("operator")
@@ -25,8 +24,7 @@
     }
     await trace("quickconfirm")
     const t=performance.now()
-    await click(upgrade?"应用新版":resume?"续办":"部署")
-    if(upgrade)await click("更新并启动")
+    await click(resume?"续办":"部署")
     await until("binding",()=>find("复用已有应用"),18000)
     marker("elapsed-"+Math.round(performance.now()-t))
     await trace("quickbinding")

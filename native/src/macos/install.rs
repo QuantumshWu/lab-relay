@@ -47,7 +47,7 @@ pub fn keep(dir:&Path,version:&str,bytes:&[u8])->Res<PathBuf>{
 /// `swap` leaves nothing behind.
 pub fn clean(_:bool){}
 pub fn restart(app:&Path)->bool{
-    super::system("/usr/bin/open").arg("-n").arg(app).args(["--args","--updated"]).status().is_ok_and(|s|s.success())
+    super::system("/usr/bin/open").arg("-n").arg(app).args(["--args","--updated-all"]).status().is_ok_and(|s|s.success())
 }
 
 #[cfg(test)]

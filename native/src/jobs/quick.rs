@@ -246,7 +246,7 @@ pub(super) fn run(job:&Session)->Res<()>{
     let info=workspace::indicators(&id)?;
     let replace=info["runtimeCurrent"]!=true;
     if info["legacyPlugin"]==true{return Err("检测到独立旧插件，本版仅支持全新环境。请选择新建机器人。".into())}
-    if replace&&c["replaceRuntime"]!=true{return Err("请在本机选中此机器人，点「应用新版」后继续。".into())}
+    if replace&&c["replaceRuntime"]!=true{return Err("这台机器人还在用旧版。请先点「全部更新」。".into())}
     if info["configReadable"]!=true{return Err("此实例的配置无法解析，请核对重复字段。".into())}
     let cached=docker::image_ready()?;
     if !cached{

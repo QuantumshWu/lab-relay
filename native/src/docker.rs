@@ -310,7 +310,7 @@ pub(crate) fn job_lease(root:&Path,maintenance:bool)->Res<std::fs::File>{
     Err(if maintenance{BUSY}else{"正在更新机器人，稍后再试。"}.into())
 }
 /// A job, or a program it started on this PC, is running. Never waits.
-fn busy(root:&Path)->bool{
+pub(crate) fn busy(root:&Path)->bool{
     workspace::child(root,".workers.lock").ok().and_then(|p|std::fs::File::open(p).ok()).is_some_and(|f|f.try_lock().is_err())
 }
 fn full_id(id:&str)->bool{id.len()==64&&id.bytes().all(|c|c.is_ascii_hexdigit())}
@@ -1042,6 +1042,7 @@ pub fn handle(op:&str, args:&Value) -> Res<Value> {
         }
         _ => unreachable!()
     };
+    if matches!(op,"start"|"launch"){let _=workspace::start_after(id,false);}
     Ok(json!({"detail":detail}))
 }
 

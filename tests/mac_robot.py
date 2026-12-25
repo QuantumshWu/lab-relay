@@ -29,9 +29,9 @@ def seen(*words):
 def click(text):
     said=look("click",text);print("  "+said,flush=True)
     if not said.startswith("clicked"):shot("failed");raise AssertionError(look("tree")[:5000])
-def opened():
+def opened(*args):
     # As the Finder does it: next to nothing in the environment.
-    subprocess.run(["open",str(APP)],check=True,env=dict({k:os.environ[k] for k in ("HOME","USER","LOGNAME","TMPDIR")},SHELL="/bin/zsh",PATH="/usr/bin:/bin:/usr/sbin:/sbin"))
+    subprocess.run(["open",*(["-n"] if args else []),str(APP),*(["--args",*args] if args else [])],check=True,env=dict({k:os.environ[k] for k in ("HOME","USER","LOGNAME","TMPDIR")},SHELL="/bin/zsh",PATH="/usr/bin:/bin:/usr/sbin:/sbin"))
     until("The page",lambda:seen("管理"),90)
 def hosts():return subprocess.run(["pgrep","-f","--","--model-host"],capture_output=True,text=True).stdout.split()
 
@@ -100,6 +100,16 @@ if __name__=="__main__":
         ask(server,project,"Codex, with the window closed")
         assert (root/"state/state.db").read_bytes()[18:20]==b"\x01\x01" and not (root/"state/state.db-wal").exists(),"write-ahead log"
         print("PASS: the database of Hermes is written without a write-ahead log")
+        # The second half of an update. The robot has the files of an earlier version and runs, and nobody clicks anything.
+        compose=root/"compose.yaml";compose.write_text(compose.read_text().replace("\n# LabTwin ","\n# LabTwin 0."))
+        started=lambda:docker("inspect","-f","{{.State.StartedAt}}",container(project,"hermes"));before=started()
+        note=lambda:json.loads((root/"runtime.json").read_text())
+        start=time.monotonic();opened("--updated-all")
+        until("The renewed robot",lambda:"\n# LabTwin 0." not in compose.read_text() and note().get("start") is False and (root/"model.ready").is_file(),420)
+        time.sleep(3);shot("14-updated");print(look("tree")[:1200])
+        assert started()!=before
+        print(f"PASS: the new version renews the running robot by itself in {time.monotonic()-start:.0f} s",flush=True)
+        look("key","q","command");time.sleep(4)
         # After a restart of the Mac the containers come back by themselves, and the channel with the window.
         subprocess.run(["pkill","-f","--","--model-host"]);until("The end of the channel",lambda:not hosts(),30)
         choice=json.loads((root/"assistant.json").read_text());choice.update(kind="claude",settings={})

@@ -14,7 +14,7 @@
 
 镜像分两层。底座包含上游 Hermes、中文排版所需的系统包和全部锁定的依赖，完整配方是 [base.Dockerfile](../assets/image/base.Dockerfile)，很少变动。运行镜像由 [Dockerfile](../assets/image/Dockerfile) 在底座上加入 LabTwin 自己的文件，已有旧版的成员只需下载这一小层。
 
-机器人策略 `assets/runtime` 随 EXE 分发并挂载进容器，改动后重建 EXE 即可，成员点「应用新版」生效。改动 `assets/runner`、`assets/tex` 或图表样式时，按下面的步骤发布运行镜像。
+机器人策略 `assets/runtime` 随 EXE 分发并挂载进容器，改动后重建 EXE 即可，成员更新时一起生效。改动 `assets/runner`、`assets/tex` 或图表样式时，按下面的步骤发布运行镜像。
 
 ### 发布运行镜像
 

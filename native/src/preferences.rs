@@ -17,12 +17,12 @@ pub fn validate(kind:&str,v:&Value)->Result<Value,String>{
     let get=|k:&str|v[k].as_str().unwrap_or("");
     let (model,effort,access,speed)=(get("model"),get("effort"),get("access"),get("speed"));
     let valid=match kind{
-        "codex"=>matches!(access,""|"full"|"workspace"|"readonly"|"inherit") && matches!(speed,""|"priority"|"ultrafast"|"standard")
-            && matches!(effort,""|"none"|"minimal"|"low"|"medium"|"high"|"xhigh"|"max"|"ultra"|"persistent"),
-        "claude"=>matches!(access,""|"auto"|"manual"|"acceptEdits"|"inherit") && matches!(speed,""|"standard"|"fast") && name(effort),
+        "codex"=>matches!(access,""|"full"|"workspace"|"readonly"|"inherit"),
+        "claude"=>matches!(access,""|"auto"|"manual"|"acceptEdits"|"inherit") && matches!(speed,""|"standard"|"fast"),
         _=>false
     };
-    if !valid||!(if kind=="claude"{model_name(model)}else{name(model)})||crate::workspace::looks_private(model){return Err("请重新选择此客户端支持的模型、权限和速度。".into())}
+    // Which levels and speeds there are is up to the client. Its own list decides in selection().
+    if !valid||!name(effort)||!name(speed)||!(if kind=="claude"{model_name(model)}else{name(model)})||crate::workspace::looks_private(model){return Err("请重新选择此客户端支持的模型、权限和速度。".into())}
     Ok(json!({"model":model,"effort":effort,"access":access,"speed":speed}))
 }
 
@@ -55,37 +55,43 @@ fn claude_list(models:&Value)->Vec<Value>{
     }).collect()
 }
 fn codex_models()->Vec<Value>{
-    let mut result=vec![];
     let data=crate::materials::home("codex").and_then(|home|fs::File::open(home.join("models_cache.json")).ok())
         .and_then(|file|serde_json::from_reader::<_,Value>(file.take(8*1024*1024)).ok())
         .filter(|v|v["models"].as_array().is_some_and(|a|a.iter().any(|m|m["visibility"]=="list")))
         .or_else(crate::model::bundled_catalog).unwrap_or(Value::Null);
-    if let Some(entries)=data["models"].as_array(){
-        for m in entries.iter().filter(|m|m["visibility"]=="list").take(80){
-            let Some(id)=m["slug"].as_str().filter(|s|name(s)&&!s.is_empty()) else{continue};
-            let values=|key:&str,k:&str|m[key].as_array().into_iter().flatten().filter_map(|x|x[k].as_str())
-                .filter(|s|name(s)).take(16).collect::<Vec<_>>();
-            result.push(json!({"model":id,"efforts":values("supported_reasoning_levels","effort"),
-                "speeds":values("service_tiers","id")}));
-        }
-    }
-    result
+    codex_list(&data,crate::model::own_model().as_deref())
+}
+/// `own` is the model in the settings of this PC. Without one Codex takes the model it puts first. That entry has no name here.
+fn codex_list(data:&Value,own:Option<&str>)->Vec<Value>{
+    let entries=data["models"].as_array().into_iter().flatten().filter(|m|m["visibility"]=="list").take(80)
+        .filter(|m|m["slug"].as_str().is_some_and(|s|name(s)&&!s.is_empty())).collect::<Vec<_>>();
+    let entry=|m:&Value,model:&Value|{
+        let values=|key:&str,k:&str|m[key].as_array().into_iter().flatten().filter_map(|x|x[k].as_str())
+            .filter(|s|name(s)).take(16).collect::<Vec<_>>();
+        json!({"model":model,"id":m["slug"],"efforts":values("supported_reasoning_levels","effort"),"speeds":values("service_tiers","id")})
+    };
+    let first=match own{
+        Some(own)=>entries.iter().find(|m|m["slug"]==own),
+        None=>entries.iter().min_by_key(|m|m["priority"].as_i64().unwrap_or(i64::MAX)),
+    };
+    first.map(|m|entry(m,&json!(""))).into_iter().chain(entries.iter().map(|m|entry(m,&m["slug"]))).collect()
 }
 
 pub fn selection(kind:&str,custom:&str,v:&Value)->Result<Value,String>{
-    let mut p=validate(kind,v)?;
-    if p["model"]!=""{
-        let options=if kind=="codex"{codex_models()}else{claude_models(custom,false)};
-        // Without a list Claude Code judges the name itself.
-        if kind=="claude"&&options.is_empty(){return Ok(p)}
-        let item=options.iter().find(|m|m["model"]==p["model"]||m["model"]!=""&&m["id"]==p["model"])
-            .ok_or("此模型不在当前客户端的列表中，请重新选择。")?;
-        p["model"]=item["model"].clone();
-        if kind=="claude"{return Ok(p)}
-        if p["effort"]!="" && !item["efforts"].as_array().is_some_and(|a|a.contains(&p["effort"])) ||
-           p["speed"]!="" && p["speed"]!="standard" && !item["speeds"].as_array().is_some_and(|a|a.contains(&p["speed"])){
-            return Err("该模型不支持所选强度或速度，请重新选择。".into())
-        }
+    let p=validate(kind,v)?;
+    if ["model","effort","speed"].iter().all(|k|p[*k]==""){return Ok(p)}
+    fits(kind,p,&if kind=="codex"{codex_models()}else{claude_models(custom,false)})
+}
+/// Only what the client itself lists for the model.
+fn fits(kind:&str,mut p:Value,options:&[Value])->Result<Value,String>{
+    let Some(item)=options.iter().find(|m|m["model"]==p["model"]||m["model"]!=""&&m["id"]==p["model"]) else{
+        // Without a list, and for a model that only the settings of this PC name, the client judges itself.
+        return if p["model"]==""||kind=="claude"&&options.is_empty(){Ok(p)}else{Err("此模型不在当前客户端的列表中，请重新选择。".into())}
+    };
+    p["model"]=item["model"].clone();
+    let lists=|key:&str,v:&Value|item[key].as_array().is_some_and(|a|a.contains(v));
+    if p["effort"]!=""&&!lists("efforts",&p["effort"])||p["speed"]!=""&&p["speed"]!="standard"&&!lists("speeds",&p["speed"]){
+        return Err("该模型不支持所选强度或速度，请重新选择。".into())
     }
     Ok(p)
 }
@@ -107,10 +113,17 @@ pub fn codex(params:&mut Value,p:&Value){
     }
 }
 
-/// For a question that needs no long thinking. A model without such a choice keeps its own way.
-pub fn brief(p:&Value)->Value{
-    let mut p=p.clone();
-    if p["effort"].as_str().is_some_and(|s|!s.is_empty()){p["effort"]=json!("low")}
+/// The thinking level of a step in a chat, where nothing is handed to helpers. Codex's Ultra and Persistent are ways to work
+/// with helpers of its own: alone, the newest models think less with them than with Max, or not at all.
+/// `quick` is a question that needs no long thinking.
+pub fn alone(effort:&str,quick:bool)->&str{
+    match effort{""=>"",_ if quick=>"low","ultra"|"persistent"=>"max",e=>e}
+}
+/// What a step in a chat is asked with. A model without a choice of levels keeps its own way.
+pub fn chat(p:&Value,quick:bool)->Value{
+    let mut p=if p.is_object(){p.clone()}else{json!({})};
+    p["effort"]=json!(alone(p["effort"].as_str().unwrap_or(""),quick));
+    p["quick"]=json!(quick);
     p
 }
 pub fn command(cmd:&mut Command,kind:&str,p:&Value,operator:bool){
@@ -153,6 +166,31 @@ mod tests{
         let mut cmd=Command::new("claude");command(&mut cmd,"claude",&p,false);
         assert!(!format!("{cmd:?}").contains("--permission-mode"));
         assert!(format!("{cmd:?}").contains("fastMode"));
+    }
+    #[test] fn a_chat_thinks_as_deep_as_the_choice_says(){
+        let level=|e:&str,quick:bool|chat(&json!({"effort":e}),quick)["effort"].as_str().unwrap().to_owned();
+        for (chosen,sent) in [("","") ,("low","low"),("xhigh","xhigh"),("max","max"),("ultra","max"),("persistent","max")]{
+            assert_eq!(level(chosen,false),sent);
+            assert_eq!(level(chosen,true),if chosen.is_empty(){""}else{"low"});
+        }
+        assert_eq!(chat(&Value::Null,false)["effort"],"");
+    }
+    #[test] fn levels_and_speeds_come_from_the_client(){
+        let model=|slug:&str,priority:u8,levels:&[&str],tiers:&[&str]|json!({"slug":slug,"visibility":"list","priority":priority,
+            "supported_reasoning_levels":levels.iter().map(|l|json!({"effort":l})).collect::<Vec<_>>(),"service_tiers":tiers.iter().map(|t|json!({"id":t})).collect::<Vec<_>>()});
+        // Names that this program has never heard of count as well.
+        let data=json!({"models":[model("old",7,&["low","high"],&[]),model("new",1,&["low","max","beyond"],&["priority","warp"])]});
+        let first=|own:Option<&str>|codex_list(&data,own).into_iter().find(|m|m["model"]=="").map(|m|m["id"].clone());
+        assert_eq!((first(None),first(Some("old")),first(Some("elsewhere"))),(Some(json!("new")),Some(json!("old")),None));
+        let try_=|own:Option<&str>,v:Value|fits("codex",validate("codex",&v).unwrap(),&codex_list(&data,own)).is_ok();
+        assert!(try_(None,json!({"model":"new","effort":"beyond","speed":"warp"}))&&try_(None,json!({"effort":"beyond"})));
+        assert!(!try_(Some("old"),json!({"effort":"beyond"}))&&!try_(None,json!({"model":"old","effort":"max"}))&&!try_(None,json!({"model":"gone"})));
+        assert!(try_(Some("elsewhere"),json!({"effort":"beyond"})));
+        assert!(validate("codex",&json!({"effort":"high\" x"})).is_err()&&validate("codex",&json!({"speed":"a b"})).is_err());
+        assert_eq!(chat(&json!({"effort":"beyond"}),false)["effort"],"beyond");
+        let list=claude_list(&json!([{"value":"opus","displayName":"Opus","supportedEffortLevels":["low","max"]}]));
+        let try_=|v:Value|fits("claude",validate("claude",&v).unwrap(),&list).is_ok();
+        assert!(try_(json!({"model":"opus","effort":"max"}))&&!try_(json!({"model":"opus","effort":"ultra"}))&&!try_(json!({"model":"opus","speed":"fast"})));
     }
     #[test] fn claude_names_come_from_the_client(){
         let list=claude_list(&json!([

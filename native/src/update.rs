@@ -83,6 +83,9 @@ pub(crate) fn parts(version:&str)->Res<[u32;3]>{
     Ok(out)
 }
 
+/// Whether this version is a later one than the program that asks.
+pub(crate) fn later(version:&str)->bool{parts(version).ok().zip(parts(VERSION).ok()).is_some_and(|(v,own)|v>own)}
+
 struct Release { version:String, size:u64, hash:String, newer:bool }
 impl Release {
     fn verify(channel:&Channel,m:&Value)->Res<Self>{
