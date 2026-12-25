@@ -101,11 +101,11 @@ if __name__=="__main__":
         assert (root/"state/state.db").read_bytes()[18:20]==b"\x01\x01" and not (root/"state/state.db-wal").exists(),"write-ahead log"
         print("PASS: the database of Hermes is written without a write-ahead log")
         # The second half of an update. The robot has the files of an earlier version and runs, and nobody clicks anything.
-        compose=root/"compose.yaml";compose.write_text(compose.read_text().replace("\n# LabTwin ","\n# LabTwin 0."))
+        compose,mark=root/"compose.yaml","# Files of an earlier version\n";compose.write_text(mark+compose.read_text())
         started=lambda:docker("inspect","-f","{{.State.StartedAt}}",container(project,"hermes"));before=started()
         note=lambda:json.loads((root/"runtime.json").read_text())
         start=time.monotonic();opened("--updated-all")
-        until("The renewed robot",lambda:"\n# LabTwin 0." not in compose.read_text() and note().get("start") is False and (root/"model.ready").is_file(),420)
+        until("The renewed robot",lambda:mark not in compose.read_text() and note().get("start") is False and (root/"model.ready").is_file(),420)
         time.sleep(3);shot("14-updated");print(look("tree")[:1200])
         assert started()!=before
         print(f"PASS: the new version renews the running robot by itself in {time.monotonic()-start:.0f} s",flush=True)

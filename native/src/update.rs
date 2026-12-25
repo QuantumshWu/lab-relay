@@ -21,6 +21,7 @@ const MAX_META:u64 = 16 * 1024;
 const INVALID:&str = "发布清单格式或来源不正确。";
 pub(crate) const DISK:&str = "更新文件读写失败。请检查本机权限和可用空间。";
 const NETWORK:&str = "连不上 GitHub 的发布页。请检查网络或代理，稍后重试。";
+const ABSENT:&str = "GitHub 上最新的发布里还没有这台电脑用的文件，请过些时候再检查。";
 
 struct Channel { repo:String, modulus:Vec<u8>, auto:bool }
 impl Channel {
@@ -143,7 +144,9 @@ fn fetch(url:&str,limit:u64)->Res<Vec<u8>>{
         let _=process.kill(); let _=process.wait();
         return Err(NETWORK.into());
     }
-    if !process.wait().map_err(|_|NETWORK)?.success(){return Err(NETWORK.into())}
+    let end=process.wait().map_err(|_|NETWORK)?;
+    // 22: GitHub has answered, and the file is not there.
+    if !end.success(){return Err(if end.code()==Some(22){ABSENT}else{NETWORK}.into())}
     Ok(data)
 }
 
