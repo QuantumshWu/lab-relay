@@ -15,7 +15,7 @@ ENV={k:v for k,v in os.environ.items() if not k.startswith(("DOCKER_","COMPOSE_"
 if MAC:ENV["DOCKER_DEFAULT_PLATFORM"]="linux/amd64"
 ENV["PATH"]=str(DOCKER.parent)+os.pathsep+ENV["PATH"]
 PY="/opt/hermes/.venv/bin/python"
-START=160  # Seconds for a robot to start.
+START,STEP=160,30  # Seconds for a robot to start, and for a command.
 
 def run(args,cwd=ROOT,code=0,timeout=300):
     r=subprocess.run(args,cwd=cwd,env=ENV,capture_output=True,encoding="utf-8",errors="replace",timeout=timeout,**HIDDEN)
@@ -101,7 +101,7 @@ class Instance:
         command="test ! -e /opt/data/.env && test ! -e /var/run/docker.sock && test -x /workspace/.venv/bin/pip && "
         command+='test "$(cat /references/selected.txt)" = '+self.name+' && ! (touch /references/probe 2>/dev/null) && '
         if save:command+="printf '%s' "+self.name+" > /workspace/test-marker && "
-        payload=json.dumps({"command":command+"cat /workspace/test-marker","timeout":30})
+        payload=json.dumps({"command":command+"cat /workspace/test-marker","timeout":STEP})
         def private(role,sub,dest,ro=False):
             return ["--mount",f"type=volume,source={self.name}_{role},destination={dest},volume-subpath={sub},volume-nocopy"+(",readonly" if ro else "")]
         args=["run","--rm","--pull","never","--network","none","-i","--user","0:0",
@@ -111,8 +111,8 @@ class Instance:
               *private("work-link",".labtwin-python","/.labtwin-python",True),
               "--mount",f"type=bind,source={self.root/'resources'},destination=/references,readonly",
               "--entrypoint","/usr/bin/python3",TAG,"-IBS","/opt/labrelay/root/runner.py"]
-        data=json.loads(subprocess.check_output([DOCKER,*ENGINE,*args],input=payload.encode(),timeout=120))
-        require(data.get("status")==0 and data.get("uid")==uid and data["output"].strip()==self.name,"Mixed work data")
+        data=json.loads(subprocess.check_output([DOCKER,*ENGINE,*args],input=payload.encode(),timeout=4*STEP))
+        require(data.get("status")==0 and data.get("uid")==uid and data["output"].strip()==self.name,"Mixed work data "+json.dumps(data)[:900])
         require(ask({"file":"test-marker"})["data"]==base64.b64encode(self.name.encode()).decode(),"Artifact mismatch")
     def tell(self):
         """Why did it fail? The identity in these containers is made up."""

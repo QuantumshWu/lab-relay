@@ -1,0 +1,18 @@
+name: Robots on an ARM chip
+on:
+  push:
+    branches: [macos]
+    paths: [tests/translated.py, tests/windows_runtime.py, assets/image/**, assets/runtime/**, .github/workflows/translated.yml]
+permissions:
+  contents: read
+jobs:
+  translated:
+    # Robots on a Mac with an Apple chip, as near as GitHub comes to it: the image is made for Intel, this computer translates it.
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: docker run --privileged --rm tonistiigi/binfmt --install amd64
+      - run: python3 -B tests/translated.py
