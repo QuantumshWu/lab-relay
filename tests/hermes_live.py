@@ -56,7 +56,8 @@ async def sample():
     adapter._resolve_sender_profile=profile
     adapter._enqueue_text_event=enqueue
     dm=event('p2p',text=quick)
-    for e in (dm,dm,event('p2p','ou_denied'),event('group'),event('group',mention=True,text=question),event('group','ou_denied',True),event('group','ou_other_bot',True,'bot')):
+    # What nobody has said to the robot itself is judged by the model: tests/test_room.py and tests/live_talk.py.
+    for e in (dm,dm,event('p2p','ou_denied'),event('group',mention=True,text=question),event('group','ou_denied',True)):
         await adapter._handle_message_event_data(e)
     assert len(events)==2,len(events)
     print("PASS: r13 bot-only CLI and official doc skill")
@@ -82,7 +83,7 @@ async def sample():
         await asyncio.sleep(.02)
         assert log[-1]==(e.message_id,"qa_reaction")
     print("PASS: asynchronous Feishu reaction lifecycle on real adapter")
-    print("PASS: 7 native adapter events -> 2 admitted; DM and group mention only")
+    print("PASS: 5 native adapter events -> 2 admitted; one DM and one mention of a member")
     return events
 admitted=asyncio.run(sample())
 from gateway.run import GatewayRunner

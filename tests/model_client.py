@@ -6,6 +6,47 @@ from pathlib import Path
 from local_codex import test_profile,system,HIDDEN
 
 def dump(data):return json.dumps(data,ensure_ascii=False)
+def decide(server,prompt):
+    """What the made-up model says next. `server` counts what it was asked for."""
+    if 'RABI_REQUEST' in prompt:
+        if 'LABTWIN_RABI_DONE' in prompt:
+            import re
+            files=sorted(set(re.findall(r"output-[\w-]+/(?:rabi\.png|population\.csv)",prompt)))
+            server.visual_ok=len(files)==2
+            response={"action":"answer","files":files,"value":"理想模型计算。π 脉冲 5 μs，振荡周期 10 μs。"}
+        elif not getattr(server,'visual_started',False):
+            from pathlib import Path
+            server.visual_started=True
+            program=(Path(__file__).parent/"rabi_example.py").read_text(encoding="utf8")
+            response={"action":"shell","value":"python - <<'PY'\n"+program+"\nPY"}
+        else:
+            response={"action":"answer","value":"PLOT_FAILED"}
+    elif 'LABRELAY_MODEL_OK' in prompt:
+        response={"action":"answer","value":"LABRELAY_MODEL_OK"}
+        server.probes+=1
+    elif "R81" in prompt and "37 ohm" in prompt and "What is the value" in prompt:
+        if "R81 procedure card" in prompt and not server.office:
+            assert "identity" in prompt and "feishu" in prompt
+            response={"action":"feishu","value":dump({"op":"identity"})}
+            server.office+=1
+        elif "R81 procedure card" in prompt and "HERMES_VERIFIED_VALUE" not in prompt:
+            server.identity=("Tester" in prompt and "ou_permitted_fixture" in prompt)
+            response={"action":"reference","value":getattr(server,"revision","v1")+"-1"}
+            server.references+=1
+        elif "R81 procedure card" in prompt and "APPROVED_SKILL_QA" not in prompt:
+            response={"action":"reference","value":getattr(server,"revision","v1")+"-2"}
+            server.references+=1
+        elif "10027" in prompt:
+            response={"action":"answer","value":"37 ohm, 10027"}
+            server.returned+=1
+        else:
+            response={"action":"shell","value":"python -c 'print(37 * 271)' > /workspace/R81-result.txt && cat /workspace/R81-result.txt"}
+            server.command+=1
+    else:
+        response={"action":"answer","value":"LabTwin QA"}
+        server.other+=1
+    return response
+
 class Endpoint(http.server.BaseHTTPRequestHandler):
     def log_message(self,*args):pass
     def do_GET(self):self.send_error(404)
@@ -30,43 +71,7 @@ class Endpoint(http.server.BaseHTTPRequestHandler):
             self.server.bad_tools=names
             return self.send_error(400)
         prompt=dump(body.get('input') or body.get('messages'))
-        if 'RABI_REQUEST' in prompt:
-            if 'LABTWIN_RABI_DONE' in prompt:
-                import re
-                files=sorted(set(re.findall(r"output-[\w-]+/(?:rabi\.png|population\.csv)",prompt)))
-                self.server.visual_ok=len(files)==2
-                response={"action":"answer","files":files,"value":"理想模型计算。π 脉冲 5 μs，振荡周期 10 μs。"}
-            elif not getattr(self.server,'visual_started',False):
-                from pathlib import Path
-                self.server.visual_started=True
-                program=(Path(__file__).parent/"rabi_example.py").read_text(encoding="utf8")
-                response={"action":"shell","value":"python - <<'PY'\n"+program+"\nPY"}
-            else:
-                response={"action":"answer","value":"PLOT_FAILED"}
-        elif 'LABRELAY_MODEL_OK' in prompt:
-            response={"action":"answer","value":"LABRELAY_MODEL_OK"}
-            self.server.probes+=1
-        elif "R81" in prompt and "37 ohm" in prompt and "What is the value" in prompt:
-            if "R81 procedure card" in prompt and not self.server.office:
-                assert "identity" in prompt and "feishu" in prompt
-                response={"action":"feishu","value":dump({"op":"identity"})}
-                self.server.office+=1
-            elif "R81 procedure card" in prompt and "HERMES_VERIFIED_VALUE" not in prompt:
-                self.server.identity=("Tester" in prompt and "ou_permitted_fixture" in prompt)
-                response={"action":"reference","value":getattr(self.server,"revision","v1")+"-1"}
-                self.server.references+=1
-            elif "R81 procedure card" in prompt and "APPROVED_SKILL_QA" not in prompt:
-                response={"action":"reference","value":getattr(self.server,"revision","v1")+"-2"}
-                self.server.references+=1
-            elif "10027" in prompt:
-                response={"action":"answer","value":"37 ohm, 10027"}
-                self.server.returned+=1
-            else:
-                response={"action":"shell","value":"python -c 'print(37 * 271)' > /workspace/R81-result.txt && cat /workspace/R81-result.txt"}
-                self.server.command+=1
-        else:
-            response={"action":"answer","value":"LabTwin QA"}
-            self.server.other+=1
+        response=decide(self.server,prompt)
         reply=dump(response)
         id=uuid.uuid4().hex
         if codex:
