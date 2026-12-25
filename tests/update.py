@@ -127,6 +127,26 @@ with sync_playwright() as playwright:
     page.get_by_role("button",name="以后再说",exact=True).wait_for();seen=len(calls(page,"permissions"))
     page.evaluate("window.tryClose()");page.wait_for_function("requests.some(r=>r.op==='exit')")
     assert len(calls(page,"permissions"))==seen
-    page.close();browser.close()
+    page.close()
+
+    # Docker that only takes its time is not one that is off. The list looks again by itself.
+    slow="""const send=window.ipc.postMessage;window.docker=""
+window.ipc={postMessage(raw){const {op,seq}=JSON.parse(raw),answer=(value,error)=>setTimeout(()=>window.deliver(error?{seq,error}:{seq,value}))
+  if(op==="localRobots")return answer(bots.slice(0,2).map(b=>({...b,bound:true,runtimeCurrent:true})))
+  if(op==="status"){requests.push({op});return window.docker?answer(undefined,"Docker 操作超时。"):answer({running:true,stopped:false,modelOnline:true,workRunning:true,feishu:"connected",detail:"运行中。"})}
+  if(op==="probe")return answer({installed:true,engine:!window.docker,compose:true,late:window.docker==="late",detail:"Docker 说明。"})
+  send(raw)}}
+"""
+    page=start(slow);page.evaluate("requests.length=0;window.docker='late'");page.get_by_role("button",name="管理",exact=True).click()
+    dialog=page.locator("dialog[open]");dialog.get_by_text("Docker 还没有回答",exact=True).nth(1).wait_for()
+    assert dialog.get_by_text("连上后，这里会自动更新。",exact=True).count()==2 and not dialog.get_by_text("Docker 说明",exact=False).count();shot(page,"slow")
+    assert page.evaluate("requests.filter(r=>r.op==='status').length")<=2
+    page.evaluate("window.docker=''")
+    dialog.get_by_text("运行中 · 飞书已连接 · 模型已连接",exact=True).nth(1).wait_for(timeout=15000);assert dialog.get_by_text("Docker 还没有回答",exact=True).count()==0
+    page.close()
+    page=start(slow);page.evaluate("window.docker='off'");page.get_by_role("button",name="管理",exact=True).click()
+    dialog=page.locator("dialog[open]");dialog.get_by_text("Docker 未启动",exact=True).nth(1).wait_for()
+    assert dialog.get_by_text("Docker 说明。",exact=False).count()==1;page.close()
+    browser.close()
     assert not errors,errors
 print("update UI ok")

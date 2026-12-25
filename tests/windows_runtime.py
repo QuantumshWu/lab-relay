@@ -45,7 +45,8 @@ class Instance:
         self.soul.write_text(body,encoding="utf8")
         state=self.root/"state";state.mkdir()
         for test in ["hermes_live.py","binding.py"]:shutil.copyfile(ROOT/"tests"/test,state/test)
-        (state/"config.yaml").write_text("model: {default: local}\n")
+        # Hermes ends after some minutes without Feishu, and these containers are not started again.
+        (state/"config.yaml").write_text("model: {default: local}\ngateway: {on_all_adapters_down: stay_alive}\n")
         self.identity="cli_fixture_"+self.name[-14:]
         self.secrets=state/".env"
         self.secrets.write_text(f"FEISHU_APP_ID={self.identity}\nFEISHU_APP_SECRET=synthetic_only\nFEISHU_ALLOWED_USERS=ou_permitted_fixture\n")
@@ -77,16 +78,11 @@ class Instance:
         require(status[:2]==["none","true"],"QA gateway inaccessible")
         require(Path(status[2])==self.root, f"Compose working directory label mismatch {status[2]}")
         return cid
-    def awake(self):
-        """Without a network the gateway gives up after some minutes, on a slow machine sooner than the test gets here."""
-        docker("start",self.cid)
     def check_isolation(self,expected):
-        self.awake()
         read=docker("exec","-u","hermes",self.cid,"sh","-ec",
             "test ! -e /var/run/docker.sock && test ! -w /opt/data/SOUL.md && cat /opt/data/local-marker && echo && cat /opt/data/SOUL.md")
         require(read.strip()==self.name+"\n"+expected,"State or knowledge crossed project boundaries")
     def work(self,save=False):
-        self.awake()
         cid=self.compose("ps","-q","work").strip()
         require(cid and docker("inspect",cid,"--format","{{.HostConfig.NetworkMode}}").strip()=="none","Work network must be sealed")
         scope=hashlib.sha256(b"same-qa-session").hexdigest()
