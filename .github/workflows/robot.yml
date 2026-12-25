@@ -1,0 +1,38 @@
+name: One question
+on:
+  push:
+    branches: [macos]
+    paths: [.github/workflows/robot.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  robot:
+    strategy:
+      fail-fast: false
+      matrix:
+        first: [Codex, Claude Code]
+        window: [closed, open]
+    runs-on: macos-15-intel
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: gh run download 51828831970 --repo "$GITHUB_REPOSITORY" -n LabTwin-macos -D dist/mac
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: kept
+          key: engine-1.0.4-2.0.1-r13-2
+      - run: bash tests/mac_docker.sh dist/mac/LabTwin-macos.zip pictures kept
+        env:
+          FIRST: ${{ matrix.first }}
+          WINDOW: ${{ matrix.window }}
+          SHORT: "yes"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: robot-${{ matrix.first == 'Codex' && 'codex' || 'claude' }}-${{ matrix.window }}
+          path: pictures
