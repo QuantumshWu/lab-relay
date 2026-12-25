@@ -110,6 +110,7 @@ class Instance:
               *private("workspace",".labtwin-system/state","/.labtwin",True),
               *private("work-link",".labtwin-python","/.labtwin-python",True),
               "--mount",f"type=bind,source={self.root/'resources'},destination=/references,readonly",
+              *(w for f in ("runner.py","layer.py") for w in ("--mount",f"type=bind,source={self.root/'policy'/f},destination=/opt/labrelay/root/{f},readonly")),
               "--entrypoint","/usr/bin/python3",TAG,"-IBS","/opt/labrelay/root/runner.py"]
         data=json.loads(subprocess.check_output([DOCKER,*ENGINE,*args],input=payload.encode(),timeout=4*STEP))
         require(data.get("status")==0 and data.get("uid")==uid and data["output"].strip()==self.name,"Mixed work data "+json.dumps(data)[:900])
