@@ -6,7 +6,7 @@ from pathlib import Path
 place=Path(tempfile.mkdtemp());docker=place/"Programs/DockerDesktop/resources/bin/docker.exe";docker.parent.mkdir(parents=True);docker.symlink_to(shutil.which("docker"))
 os.environ.update(LOCALAPPDATA=str(place),ProgramFiles=str(place));subprocess.CREATE_NO_WINDOW=0
 import windows_runtime as w
-w.ENGINE,w.HIDDEN,w.START=[],{},1200;w.ENV["DOCKER_DEFAULT_PLATFORM"]="linux/amd64"
+w.ENGINE,w.HIDDEN,w.START,w.STEP=[],{},1200,300;w.ENV["DOCKER_DEFAULT_PLATFORM"]="linux/amd64"
 BODY="# QA\nSample R81 measured 37 ohm."
 
 def step(name,do):
