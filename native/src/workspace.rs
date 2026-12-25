@@ -488,6 +488,8 @@ fn create(base:&Path,id:&str,args:&Value,restore:bool) -> Res<Value> {
         }
         write_new(&child(&stage,".env")?,project(id).as_bytes())?;
         write_new(&child(&stage,SECRET)?,INITIAL.as_bytes())?;
+        // SOUL.md is mounted into the state folder. Docker Desktop for Mac could not make a place for it from 4.59 to 4.67.
+        write_new(&child(&stage,"state/SOUL.md")?,b"")?;
         for p in &revisions {
             let n = p["version"].as_u64().ok_or("无效版本。")?;
             write_new(&child(&stage,&history(n))?,p.to_string().as_bytes())?;
