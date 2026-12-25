@@ -15,6 +15,7 @@ ENV={k:v for k,v in os.environ.items() if not k.startswith(("DOCKER_","COMPOSE_"
 if MAC:ENV["DOCKER_DEFAULT_PLATFORM"]="linux/amd64"
 ENV["PATH"]=str(DOCKER.parent)+os.pathsep+ENV["PATH"]
 PY="/opt/hermes/.venv/bin/python"
+START=160  # Seconds for a robot to start.
 
 def run(args,cwd=ROOT,code=0,timeout=300):
     r=subprocess.run(args,cwd=cwd,env=ENV,capture_output=True,encoding="utf-8",errors="replace",timeout=timeout,**HIDDEN)
@@ -70,7 +71,7 @@ class Instance:
         cid=self.compose("ps","-a","-q","hermes").strip()
         require(len(cid)>=12,"No service container")
         self.cid=cid
-        until=time.monotonic()+160
+        until=time.monotonic()+START
         while time.monotonic()<until:
             if "LABRELAY_OK" in docker("logs","--tail","150",cid):break
             require(docker("inspect",cid,"--format","{{.State.Running}}").strip()=="true","Unexpected gateway exit")
