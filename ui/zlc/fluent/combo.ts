@@ -176,10 +176,11 @@ export function comboList(select: HTMLSelectElement): void {
   });
   select.addEventListener("keydown", event => {
     if (event.defaultPrevented) return;
+    const letter = event.key.length === 1 && !event.ctrlKey && !event.metaKey;
+    // The browser's own box would pick behind the operator's back, open or closed.
+    if (letter || /^(Arrow|Page)/.test(event.key)) event.preventDefault();
     if (!open()) {
       if (["ArrowUp", "ArrowDown", "Home", "End", "Enter", " ", "F4"].includes(event.key)) { event.preventDefault(); show(); }
-      // The closed box answers no letter (the browser's would pick behind the operator's back).
-      else if (event.key.length === 1 && !event.ctrlKey && !event.metaKey) event.preventDefault();
       return;
     }
     switch (event.key) {
@@ -191,7 +192,7 @@ export function comboList(select: HTMLSelectElement): void {
       case "F4": hidePopup(list); break;
       case "Tab": hidePopup(list); return;
       default: {
-        if (event.key.length !== 1 || event.ctrlKey || event.metaKey) return;
+        if (!letter) return;
         // QAbstractItemView.keyboardSearch: the next row starting with what was typed.
         const now = performance.now();
         typed = now - typedAt < 400 ? typed + event.key : event.key;

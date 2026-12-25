@@ -547,11 +547,22 @@ fn task_config(a:&Value)->Res<Value>{
 }
 
 fn prompt(c:&Value)->Res<String>{crate::guidance::render(c)}
-// Keep the CLI and its MCP helper together. Do not put the separately
-// approved Docker commands here: they must reach a known end even if the agent exits.
-pub(crate) fn contain(child:&Child)->Res<crate::os::Group>{
-    crate::os::Group::of(child).ok_or_else(||"无法为该助手建立可取消的进程组。".into())
+/// A program that ends with this value, and with it everything it has started. The separately approved Docker commands do not
+/// belong here: they must reach a known end even if the agent exits.
+pub(crate) struct Held{pub child:Child,group:Option<crate::os::Group>}
+impl Held{
+    pub fn of(child:Child)->Res<Self>{
+        let held=Self{group:crate::os::Group::of(&child),child};
+        if held.group.is_none(){return Err("无法为该助手建立可取消的进程组。".into())}
+        Ok(held)
+    }
+    /// The group goes first: what the program has started is found by way of the program.
+    pub fn end(&mut self){
+        self.group=None;
+        let _=self.child.kill();let _=self.child.wait();
+    }
 }
+impl Drop for Held{fn drop(&mut self){self.end()}}
 fn tail(mut pipe:impl Read+Send+'static)->Arc<Mutex<Vec<u8>>>{
     let data=Arc::new(Mutex::new(Vec::new()));let dest=data.clone();
     thread::spawn(move||{

@@ -99,19 +99,16 @@ impl Size{
 /// One program with one conversation. It stays open between two steps, so a step sends only what is new, and the model
 /// service still has everything before it in its cache.
 pub(super) struct Client{
-    codex:bool,settings:Value,child:Child,tree:Option<crate::os::Group>,to:ChildStdin,from:mpsc::Receiver<Value>,
+    codex:bool,settings:Value,held:Held,to:ChildStdin,from:mpsc::Receiver<Value>,
     errors:Option<thread::JoinHandle<Vec<u8>>>,thread:String,asked:u64,size:Size,
 }
 impl Client{
     pub(super) fn start(mut cmd:Command,codex:bool,settings:&Value)->Res<Self>{
-        let mut child=cmd.current_dir(work()?).stdin(Stdio::piped()).stdout(Stdio::piped())
-            .stderr(Stdio::piped()).spawn().map_err(|_|LAUNCH)?;
-        let tree=match crate::jobs::contain(&child){
-            Ok(h)=>Some(h),Err(_)=>{let _=child.kill();let _=child.wait();return Err(LAUNCH.into())}
-        };
-        let errors=Some(stream(child.stderr.take().ok_or(INVALID)?));
-        let to=child.stdin.take().ok_or(INVALID)?;
-        let output=child.stdout.take().ok_or(INVALID)?;
+        let mut held=Held::of(cmd.current_dir(work()?).stdin(Stdio::piped()).stdout(Stdio::piped())
+            .stderr(Stdio::piped()).spawn().map_err(|_|LAUNCH)?).map_err(|_|LAUNCH)?;
+        let errors=Some(stream(held.child.stderr.take().ok_or(INVALID)?));
+        let to=held.child.stdin.take().ok_or(INVALID)?;
+        let output=held.child.stdout.take().ok_or(INVALID)?;
         let (tx,from)=mpsc::sync_channel(96);
         thread::spawn(move||{
             let mut reader=BufReader::new(output);
@@ -119,7 +116,7 @@ impl Client{
                 if tx.send(msg).is_err(){break}
             }
         });
-        Ok(Self{codex,settings:settings.clone(),child,tree,to,from,errors,thread:String::new(),asked:0,size:Size::default()})
+        Ok(Self{codex,settings:settings.clone(),held,to,from,errors,thread:String::new(),asked:0,size:Size::default()})
     }
 
     /// How much the model had to read and write in the last step, if the client said it. It counts the whole conversation.
@@ -128,7 +125,7 @@ impl Client{
     /// The raw text the program answers to this input. After a failure the program is gone, and with it the conversation.
     pub(super) fn step(&mut self,input:&str,media:&[Value],closed:&AtomicBool,seconds:u64,preview:&dyn Fn(Value))->Res<String>{
         let result=self.exchange(input,media,closed,seconds,preview);
-        if result.is_err(){self.end()}
+        if result.is_err(){self.held.end()}
         if result.as_ref().err().is_some_and(|s|s==INVALID)&&let Some(errors)=self.errors.take(){
             // The pipe ends shortly after the process tree.
             for _ in 0..50{if errors.is_finished(){break}thread::sleep(Duration::from_millis(20));}
@@ -244,11 +241,7 @@ impl Client{
         }
         Err(if closed.load(Ordering::Acquire){STOPPED}else if start.elapsed().as_secs()>=seconds{SLOW}else{INVALID}.into())
     }
-
-    /// Everything the program has started ends with it.
-    fn end(&mut self){let _=self.child.kill();let _=self.child.wait();self.tree=None;}
 }
-impl Drop for Client{fn drop(&mut self){self.end()}}
 
 #[cfg(test)]
 mod tests{

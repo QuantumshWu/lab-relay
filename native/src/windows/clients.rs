@@ -70,7 +70,12 @@ fn is_pe(path: &Path) -> bool {
     path.is_file() && File::open(path).and_then(|mut file| file.read_exact(&mut magic))
         .is_ok() && magic == *b"MZ"
 }
-pub fn node() -> Option<PathBuf> { roots().into_iter().map(|root| root.join("node.exe")).find(|p| is_pe(p)) }
+/// The one that has installed this client lies beside it, where there are several.
+pub fn node(client: &Path) -> Option<PathBuf> {
+    client.parent().map(Path::to_owned).into_iter().chain(roots()).map(|dir| dir.join("node.exe")).find(|p| is_pe(p))
+}
+/// What is said when there is no client.
+pub fn nowhere() -> &'static str { "没有找到。请先安装，或者填写它的完整路径。" }
 
 fn roots() -> Vec<PathBuf> {
     let mut roots = Vec::new();

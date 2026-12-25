@@ -256,7 +256,7 @@ fn fetch_public<F:FnMut(&str)->Res<()>>(exe:&Path,reference:&str,mut tick:F)->Re
             if status.success(){return Ok(())}
             if attempt!=3{thread::sleep(Duration::from_millis(800*attempt));}
         }
-        Err(format!("公共镜像下载未完成。请检查 Docker 到 ghcr.io 的连接，点「续办」复用已下载的层，或把同版离线包放在{}。无需登录 GitHub。",os::BESIDE))
+        Err(format!("公共镜像下载未完成。请检查 Docker 到 ghcr.io 的连接，点「续办」复用已下载的层，或把同版离线包解压到{}。无需登录 GitHub。",os::beside!()))
     })();
     let _=std::fs::remove_dir(&dir);
     result
@@ -830,7 +830,7 @@ mod removal {
         }
         Ok(plan)
     }
-    fn never_started(root:&Path)->bool{
+    pub(super) fn never_started(root:&Path)->bool{
         let Ok(entries)=fs::read_dir(root)else{return false};
         for e in entries{
             let Ok(e)=e else{return false};
@@ -843,11 +843,10 @@ mod removal {
         let Ok(entries)=fs::read_dir(state)else{return false};
         for e in entries{
             let Ok(e)=e else{return false};
-            if e.file_name()!=".env"||workspace::check_link(&e.path()).is_err()||
-                !e.metadata().is_ok_and(|m|m.is_file()&&m.len()<=256){return false}
-            let Ok(config)=fs::read_to_string(e.path())else{return false};
-            let initial="FEISHU_ALLOW_ALL_USERS=false\nGATEWAY_ALLOW_ALL_USERS=false";
-            if !config.trim().is_empty()&&config.replace("\r\n","\n").trim()!=initial{return false}
+            let Some((_,first))=workspace::FIRST.iter().find(|(name,_)|e.file_name()==*name)else{return false};
+            if workspace::check_link(&e.path()).is_err()||!e.metadata().is_ok_and(|m|m.is_file()&&m.len()<=256){return false}
+            let Ok(text)=fs::read_to_string(e.path())else{return false};
+            if !text.trim().is_empty()&&text.replace("\r\n","\n").trim()!=first.trim(){return false}
         }
         true
     }
@@ -951,6 +950,8 @@ mod removal {
     }
 }
 
+#[cfg(test)]
+pub(crate) fn never_started(root:&Path)->bool{removal::never_started(root)}
 pub fn removal_info(id:&str)->Res<Value>{removal::inspect(id,None)}
 pub fn remove_instance(id:&str,expected:&Value)->Res<()>{removal::inspect(id,Some(expected)).map(|_|())}
 

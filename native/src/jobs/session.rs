@@ -685,12 +685,8 @@ pub(super) fn run(job:&Session,work:&std::path::Path,initial:&str)->Res<()>{
         Some(bridge::listen(move|op,v|j.dispatch(op,v))?)
     }else{None};
     job.lock().ready()?;
-    let mut child=cli::spawn(&field(&job.cfg,"kind"),&field(&job.cfg,"custom"),work,ui.as_ref().map(|b|b.session.as_str()),&job.cfg["settings"])?;
-    let _group=match contain(&child){Ok(h)=>h,Err(e)=>{let _=child.kill();let _=child.wait();return Err(e)}};
-    let res=protocol(job,&mut child,work,initial);
-    if child.try_wait().ok().flatten().is_none(){let _=child.kill();}
-    let _=child.wait();
-    res
+    let mut held=Held::of(cli::spawn(&field(&job.cfg,"kind"),&field(&job.cfg,"custom"),work,ui.as_ref().map(|b|b.session.as_str()),&job.cfg["settings"])?)?;
+    protocol(job,&mut held.child,work,initial)
 }
 
 

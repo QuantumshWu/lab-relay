@@ -200,7 +200,7 @@ export class AgentPanel{
     this.templates.setChoices([["deploy","部署机器人"],["memory","更新记忆与技能"],["check","检查与维护"]])
     this.reply.rows=2
     this.reply.addEventListener("keydown",e=>{
-      if(e.key==="Enter"&&!e.shiftKey&&!e.isComposing){e.preventDefault();this.submit.click()}
+      if(e.key==="Enter"&&!e.shiftKey){e.preventDefault();this.submit.click()}
     })
     this.reply.oninput=()=>this.enabled()
     this.picker.root.setAttribute("aria-label","当前机器人")

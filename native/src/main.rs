@@ -269,7 +269,7 @@ fn boot()->Result<(),String>{
             // Only the Dock sends this.
             Event::Reopen{..}=>{window.set_minimized(false);window.set_visible(true);window.set_focus();}
             Event::UserEvent(Signal::Reply(s))=>{let _=view.evaluate_script(&format!("window.deliver({s})"));},
-            Event::UserEvent(Signal::Attention)=>window.request_user_attention(Some(tao::window::UserAttentionType::Informational)),
+            Event::UserEvent(Signal::Attention)=>window.request_user_attention(Some(frame::CALL)),
             Event::UserEvent(Signal::Exit(n))=>{if smoke{std::process::exit(n)}*flow=ControlFlow::Exit},
             _=>{}
         }

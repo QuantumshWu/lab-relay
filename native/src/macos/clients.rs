@@ -11,13 +11,22 @@ pub fn native(kind:Kind,path:&Path)->bool{
     let name=path.file_name().and_then(|n|n.to_str()).unwrap_or("");
     (name==kind.name()||name.starts_with(&format!("{}-",kind.name()))&&name.ends_with("-apple-darwin"))&&super::executable(path)
 }
-pub fn node()->Option<PathBuf>{roots().into_iter().map(|root|root.join("node")).find(|p|super::executable(p))}
+/// The one that has installed this client lies beside it, where there are several.
+pub fn node(client:&Path)->Option<PathBuf>{
+    client.parent().map(Path::to_owned).into_iter().chain(roots()).map(|dir|dir.join("node")).find(|p|super::executable(p))
+}
+/// What is said when there is no client.
+pub fn nowhere()->&'static str{
+    if super::alone(){"没有找到，也没能读到终端里的设置。请重新打开 LabTwin；还是没有，就先安装，或者填写它的完整路径。"}
+    else{"没有找到。请先安装，或者填写它的完整路径。"}
+}
 
+/// First what a terminal would take, then where programs usually are.
 fn roots()->Vec<PathBuf>{
     let own=super::home();
-    let mut roots:Vec<_>=[".local/bin",".volta/bin",".bun/bin",".npm-global/bin"].iter().filter_map(|p|Some(own.as_ref()?.join(p))).collect();
+    let mut roots:Vec<_>=env::split_paths(&env::var_os("PATH").unwrap_or_default()).collect();
+    roots.extend([".local/bin",".volta/bin",".bun/bin",".npm-global/bin"].iter().filter_map(|p|Some(own.as_ref()?.join(p))));
     roots.extend(["/opt/homebrew/bin","/usr/local/bin"].map(PathBuf::from));
-    roots.extend(env::split_paths(&env::var_os("PATH").unwrap_or_default()));
     let mut seen=std::collections::HashSet::new();
     roots.retain(|p|local(p)&&seen.insert(p.clone()));
     roots

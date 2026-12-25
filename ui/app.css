@@ -168,7 +168,7 @@ h1.step-title{margin:0;font-size:inherit}
 .composer .segmented[hidden]{display:none}
 .import-dialog .topics .check{max-width:100%}
 
-@media(max-height:500px){
+@media(max-height:425px){
   .composer{padding-block:var(--row-gap)}
   .composer textarea{height:calc(var(--control) * 1.35)}
   .composer .note-long{display:none}

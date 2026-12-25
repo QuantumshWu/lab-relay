@@ -6,7 +6,7 @@ pub mod install;
 pub mod prereqs;
 use crate::evidence::Choice;
 use std::{env,ffi::{OsStr,OsString},fs,io::{self,Read,Write},os::unix::{ffi::{OsStrExt,OsStringExt},fs::PermissionsExt,process::CommandExt},
-    path::{Path,PathBuf},process::{Child,Command,Stdio},thread,time::{Duration,Instant,SystemTime,UNIX_EPOCH}};
+    net::{Ipv6Addr,SocketAddrV6,UdpSocket},path::{Path,PathBuf},process::{Child,Command,Stdio},thread,time::{Duration,Instant,SystemTime,UNIX_EPOCH}};
 
 type Res<T>=Result<T,String>;
 /// In a sentence for a model: work on this Mac, run a script in zsh, leave a program running with nohup.
@@ -16,7 +16,8 @@ pub const DETACH:&str="nohup … &";
 /// A folder as an example.
 pub const FOLDER:&str="/Users/lab/control";
 /// Where the person puts files for LabTwin.
-pub const BESIDE:&str="个人文件夹的 LabTwin 里";
+macro_rules! beside{()=>{"个人文件夹的 LabTwin 里"}}
+pub(crate) use beside;
 /// The reference for the assistant that sets up a robot, and its way to print a word.
 pub const GUIDE:&str="macos.md";
 pub const ECHO:&str="zsh 用 echo LABRELAY_NATIVE_OK";
@@ -40,17 +41,21 @@ pub fn prepare(){
     }
     // SAFETY: no thread runs yet.
     let set=|k:&OsStr,v:&OsStr|unsafe{env::set_var(k,v)};
-    if env::var_os("TERM").is_none()&&env::var_os(KNOWN).is_none(){
-        for (k,v) in login_environment().unwrap_or_default(){
+    if alone()&&let Some(all)=login_environment(){
+        for (k,v) in all{
             if !["_","PWD","OLDPWD","SHLVL","TERM"].iter().any(|own|k==*own)&&!k.as_bytes().starts_with(b"XPC_"){set(&k,&v)}
         }
         set(KNOWN.as_ref(),"1".as_ref());
     }
+    // Terminal sets this, a login shell does not. Without it pbcopy and others take Chinese for Latin letters.
+    if ["LC_ALL","LC_CTYPE","LANG"].iter().all(|name|env::var_os(name).is_none()){set("LANG".as_ref(),"en_US.UTF-8".as_ref())}
     // Here the names of variables know capitals, and proxies are often set without.
     for name in ["HTTPS_PROXY","HTTP_PROXY","ALL_PROXY","NO_PROXY"]{
         if env::var_os(name).is_none()&&let Some(v)=env::var_os(name.to_lowercase()){set(name.as_ref(),&v)}
     }
 }
+/// Neither a terminal nor a login shell has told anything.
+fn alone()->bool{env::var_os("TERM").is_none()&&env::var_os(KNOWN).is_none()}
 fn login_environment()->Option<Vec<(OsString,OsString)>>{
     let shell=env::var_os("SHELL").map(PathBuf::from).filter(|p|p.is_absolute()).unwrap_or_else(||"/bin/zsh".into());
     let own=quoted(env::current_exe().ok()?.to_str()?);
@@ -94,7 +99,12 @@ pub fn user()->Option<String>{env::var("USER").ok()}
 /// What LabTwin keeps for itself. Nobody else on this Mac can look into Library.
 pub fn data()->Option<PathBuf>{Some(home()?.join("Library/Application Support/LabTwin"))}
 /// The folder with the person's own files, such as Knowledge. A program on a Mac must not have files beside it.
-pub fn own()->Option<PathBuf>{Some(home()?.join("LabTwin"))}
+/// Every account of this Mac may look into the home folder itself, and this one holds what the person knows.
+pub fn own()->Option<PathBuf>{
+    let dir=home()?.join("LabTwin");
+    if fs::metadata(&dir).is_ok_and(|m|m.permissions().mode()&0o077!=0){let _=fs::set_permissions(&dir,fs::Permissions::from_mode(0o700));}
+    Some(dir)
+}
 /// Without the link that leads there.
 pub fn temp()->PathBuf{let p=env::temp_dir();p.canonicalize().unwrap_or(p)}
 /// A place on this Mac.
@@ -107,6 +117,18 @@ pub fn reserved(path:&Path)->bool{
     let names:Vec<_>=path.components().filter_map(|c|match c{std::path::Component::Normal(n)=>Some(n.to_string_lossy().to_lowercase()),_=>None}).collect();
     matches!(names.first().map(String::as_str),Some("applications"|"system"))||
         names.iter().position(|n|n=="library").is_some_and(|n|!matches!(names.get(n+1).map(String::as_str),Some("mobile documents"|"cloudstorage")))
+}
+
+/// macOS asks the person at this Mac once whether LabTwin may look into these folders and speak to the local network. That is
+/// to happen while somebody sits here: later a script would wait for the answer, or be refused at once.
+pub fn ask_early(){
+    thread::spawn(||{
+        for name in ["Desktop","Documents","Downloads"]{let _=home().map(|dir|fs::read_dir(dir.join(name)).map(|mut all|all.next().is_some()));}
+        // The way Apple recommends (TN3179), on every network of this Mac. Nobody has the address, and to connect sends nothing.
+        for net in 1..64{
+            let _=UdpSocket::bind("[::]:0").and_then(|s|s.connect(SocketAddrV6::new(Ipv6Addr::new(0xfe80,0,0,0,0x4c61,0x6254,0x7769,0x6e),9,0,net)));
+        }
+    });
 }
 
 /// A program of macOS itself.
@@ -217,16 +239,21 @@ pub fn shell()->Command{
     cmd
 }
 fn executable(path:&Path)->bool{fs::metadata(path).is_ok_and(|m|m.is_file()&&m.permissions().mode()&0o111!=0)}
+/// It runs by itself: a program of macOS, or a script that names what runs it. The mode alone says little, a disk that was
+/// written on Windows gives it to every file.
+fn by_itself(path:&Path)->bool{
+    let mut head=[0;4];
+    executable(path)&&fs::File::open(path).and_then(|mut f|f.read_exact(&mut head)).is_ok()&&(head.starts_with(b"#!")||
+        matches!(head,[0xcf|0xce,0xfa,0xed,0xfe]|[0xca,0xfe,0xba,0xbe|0xbf]))
+}
 /// Which program runs a file that cannot run by itself.
 fn interpreter(path:&Path)->Option<&'static str>{
-    let mut head=[0;2];
-    if executable(path)&&(path.extension().is_none()||fs::File::open(path).and_then(|mut f|f.read_exact(&mut head)).is_ok()&&&head==b"#!"){return None}
     match path.extension()?.to_str()?{"py"=>Some("python"),"sh"|"zsh"|"command"=>Some("/bin/zsh"),_=>None}
 }
 /// What counts as a program in the robot's folder of prepared programs.
-pub fn is_program(path:&Path)->bool{executable(path)||interpreter(path).is_some()}
+pub fn is_program(path:&Path)->bool{by_itself(path)||interpreter(path).is_some()}
 pub fn program(path:&Path)->Res<Command>{
-    Ok(match interpreter(path){
+    Ok(match interpreter(path).filter(|_|!by_itself(path)){
         Some("python")=>{let mut c=python()?;c.args(["-B","-X","utf8"]).arg(path);c}
         Some(shell)=>{let mut c=system(shell);c.arg(path);c}
         None=>Command::new(path)
@@ -391,12 +418,19 @@ mod tests{
         let inner=format!("while :; do echo x >> {}; sleep 0.1; done",quoted(mark.to_str().unwrap()));
         let begin=||quiet(Command::new("/bin/zsh").args(["-c",&format!("setopt monitor; ( {inner} ) & wait")])).spawn().unwrap();
         for (n,by_guard) in [(0,false),(1,true)]{
-            let mut child=begin();
-            let mut group=Group::of(&child).unwrap();
-            while steps()<=n*5+3{thread::sleep(Duration::from_millis(50));}
-            // What happens if this process is gone: the pipe closes without a word.
-            if by_guard{drop(group.guard.stdin.take());let _=group.guard.wait();}else{drop(group);}
-            let _=child.wait();
+            let wait=||while steps()<=n*5+3{thread::sleep(Duration::from_millis(50));};
+            if by_guard{
+                // What happens if this process is gone: the pipe closes without a word.
+                let mut child=begin();
+                let mut group=Group::of(&child).unwrap();
+                wait();
+                drop(group.guard.stdin.take());let _=group.guard.wait();
+                let _=child.wait();
+            }else{
+                let held=crate::jobs::Held::of(begin()).unwrap();
+                wait();
+                drop(held);
+            }
             let now=steps();
             thread::sleep(Duration::from_millis(500));
             assert_eq!(steps(),now,"{by_guard}");
@@ -437,7 +471,8 @@ mod tests{
         assert_eq!(first(&own),own.to_str().unwrap());
         assert_eq!(first(&place("bare.sh","#!/bin/bash\n",false)),"/bin/zsh");
         assert_eq!(first(&place("plain.sh","echo 1\n",true)),"/bin/zsh");
-        assert!(is_program(&place("tool","",true))&&is_program(&place("a.py","",false))&&!is_program(&place("notes.txt","",false)));
+        assert!(is_program(&place("tool","#!/bin/sh\n",true))&&is_program(&place("a.py","",false))&&is_program(Path::new("/bin/zsh")));
+        assert!(!is_program(&place("notes.txt","read me\n",true))&&!is_program(&place("tool2","#!/bin/sh\n",false)));
         fs::remove_dir_all(dir).unwrap();
     }
     #[test] fn settings_of_the_system_are_read(){

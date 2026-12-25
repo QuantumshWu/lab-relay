@@ -5,7 +5,7 @@ use sha2::{Sha256,Digest};
 use std::{fs,path::{Path,PathBuf}};
 type Res<T>=Result<T,String>;
 fn hash(text:&str)->String{format!("{:x}",Sha256::digest(text.as_bytes()))}
-const IO:&str="请检查 LabTwin 的 Knowledge 文件夹的写入权限和可用空间。";
+const IO:&str=concat!("请检查",crate::os::beside!(),"的 Knowledge 文件夹能否写入，以及可用空间。");
 pub const LOCAL:&str="library";
 pub fn folder(a:&Value)->Res<PathBuf>{
     let id=a["id"].as_str().ok_or("缺少机器人编号。")?;

@@ -216,7 +216,7 @@ fn raw_projection(mut scan:Scan)->Value{
         bytes+=body.len();true
     });
     let mut result=json!({"skipped":scan.skipped+scan.limited+all-count,
-        "available":{"memory":memory,"skill":skill,"limited":scan.limited,"excluded":excluded},"beside":crate::os::BESIDE});
+        "available":{"memory":memory,"skill":skill,"limited":scan.limited,"excluded":excluded},"beside":crate::os::beside!()});
     for x in &mut scan.items{if let Some(o)=x.as_object_mut(){o.remove("thread");}}
     result["items"]=Value::Array(scan.items);
     result

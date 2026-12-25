@@ -117,6 +117,20 @@ with sync_playwright() as playwright:
             &&disk[oldId].notes==="untouched"&&!requests.some(r=>r.op==="create")""",count)
     btn("选择记忆与技能").wait_for()
     snap("home")
+    # The keys of an input method are not for the page. WebKit tells the Enter that takes a word by its number alone.
+    enter="(e,code)=>e.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',keyCode:code,bubbles:true,cancelable:true}))"
+    box=page.get_by_label("对话",exact=True);box.fill("双光子")
+    before=page.evaluate("requests.length");box.evaluate(enter,229)
+    page.wait_for_timeout(60);assert box.input_value()=="双光子" and page.evaluate("requests.length")==before
+    box.fill("")
+    # A drop-down never changes its choice behind its list, open or closed.
+    choice=page.locator("select:visible").first;choice.focus()
+    value=choice.evaluate("e=>e.selectedIndex");assert choice.evaluate("e=>e.length")>1
+    for opened in (False,True):
+        if opened:choice.press("ArrowDown");page.locator(".select-list:visible").wait_for()
+        for key in ("ArrowRight","ArrowLeft","PageDown","PageUp"):
+            choice.press(key);assert choice.evaluate("e=>e.selectedIndex")==value,(opened,key)
+    choice.press("F4")
     def select_contact(lookup):
         page.locator("button.manage-local").click()
         if not lookup:

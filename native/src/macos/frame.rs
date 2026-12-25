@@ -6,10 +6,12 @@ use objc2_app_kit::{NSApplication,NSAutoresizingMaskOptions,NSEvent,NSEventModif
     NSTrackingAreaOptions,NSView,NSWindow,NSWindowCollectionBehavior,NSWindowDidResizeNotification};
 use objc2_foundation::{NSAppleEventDescriptor,NSAppleEventManager,NSNotification,NSNotificationCenter,NSPoint,NSRect,NSSize,NSString};
 use serde_json::Value;
-use tao::{platform::macos::{WindowBuilderExtMacOS,WindowExtMacOS},window::{Theme,Window,WindowBuilder}};
+use tao::{platform::macos::{WindowBuilderExtMacOS,WindowExtMacOS},window::{Theme,UserAttentionType,Window,WindowBuilder}};
 use crate::caption::{BAR,Button,Caption};
 
 const NO:&str="无法创建窗口菜单。";
+/// A task needs its owner. The icon in the Dock moves until LabTwin is in front, another way would show it for a second only.
+pub const CALL:UserAttentionType=UserAttentionType::Critical;
 
 /// The Dock, the menu, and macOS itself when the person logs out, all ask here. The page decides, as it does for its own
 /// button. Logging out waits for it only while something runs. 0: not now, 1: go on.
@@ -20,7 +22,8 @@ extern "C-unwind" fn may_end(_:&AnyObject,_:Sel,app:&NSApplication)->usize{
         why.is_some()
     });
     if leaving&&!crate::jobs::active(){return 1}
-    let Some(window)=app.windows().iter().find(|w|w.isVisible()||w.isMiniaturized())else{return 1};
+    let Some(window)=BAND.with(|b|b.get().and_then(|band|band.window()))else{return 1};
+    if app.isHidden(){app.unhide(None)}
     if window.isMiniaturized(){window.deminiaturize(None)}
     window.makeKeyAndOrderFront(None);
     window.performClose(None);

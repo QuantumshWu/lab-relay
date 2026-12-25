@@ -13,12 +13,13 @@ use windows_sys::{core::w,Win32::{Security::Cryptography::*,System::{JobObjects:
 type Res<T>=Result<T,String>;
 /// In a sentence for a model: work on this Windows PC, run a command in PowerShell, leave a program running with Start-Process.
 pub const PC:&str="Windows PC";
-pub const SHELL:&str="PowerShell";
+pub const SHELL:&str="Windows PowerShell";
 pub const DETACH:&str="Start-Process";
 /// A folder as an example.
 pub const FOLDER:&str="D:/lab/control";
 /// Where the person puts files for LabTwin.
-pub const BESIDE:&str="LabTwin.exe 旁边";
+macro_rules! beside{()=>{"LabTwin.exe 旁边"}}
+pub(crate) use beside;
 /// The reference for the assistant that sets up a robot, and its way to print a word.
 pub const GUIDE:&str="windows.md";
 pub const ECHO:&str="Windows PowerShell 用 Write-Output 'LABRELAY_NATIVE_OK'";
@@ -33,6 +34,8 @@ const NEW_CONSOLE:u32=0x00000010;
 
 /// First of all, before any thread runs.
 pub fn prepare(){}
+/// Windows does not ask the person whether a program may look into a folder.
+pub fn ask_early(){}
 /// A window has no terminal. Handles left by whatever started it, such as the empty ones after an update,
 /// would reach the sign-in consoles opened later and end them at once.
 pub fn leave_terminal(){
