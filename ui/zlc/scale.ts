@@ -77,7 +77,9 @@
       const baseline = Math.round(((labelH - line) / 2 + ascent) * dpr);
       root.style.setProperty("--tab-close-top", `${Math.floor(baseline - capital.actualBoundingBoxAscent * dpr / 2 - disk / 2 + 0.5) / dpr}px`);
       // A line box, rounded up to a whole Qt px as a QTextDocument line is.
-      root.style.setProperty("--font-line", `${Math.ceil(line / qt - 1e-6) * qt}px`);
+      // On a Mac it is the one that app.css gives to the font there.
+      const row = CSS.supports("appearance", "base-select") ? line : 1.33 * fontPx;
+      root.style.setProperty("--font-line", `${Math.ceil(row / qt - 1e-6) * qt}px`);
       // v2 sizes by QFontMetrics.horizontalAdvance: a whole Qt px.
       const advance = (text: string): string => `${Math.round(context.measureText(text).width / qt) * qt}px`;
       root.style.setProperty("--number-text", advance(NUMBER_SAMPLE));

@@ -15,7 +15,7 @@ jobs:
       fail-fast: false
       matrix:
         # The WebKit of macOS 14, of macOS 15, and a new one.
-        playwright: ["1.45.1", "1.50.0", "1.66.1"]
+        playwright: ["1.45.1", "1.51.0", "1.66.1"]
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
