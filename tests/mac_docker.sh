@@ -26,4 +26,6 @@ docker context use default >/dev/null
 "$bin" --check-host
 say "image"; time "$bin" --prepare-image --confirmed
 say "two robots"; python3 -B tests/windows_runtime.py "$bin"; code=$?
+say "a question on its whole way"; npm install --silent --global --prefix "$HOME/own tools" @openai/codex @anthropic-ai/claude-code 2>&1 | tail -3
+python3 -B tests/mac_robot.py "$app" "$out" "$HOME/own tools/bin" || code=1
 echo "done, $code"; exit $code

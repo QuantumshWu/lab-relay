@@ -30,26 +30,26 @@ try "Codex and Claude Code answer as the robot's model" env LABRELAY_CLAUDE_TEST
 try "Codex as the assistant: plan, command, question, report" within 100 python3 -B tests/local_codex.py "$bin"
 try "Claude Code as the assistant, from the folder of the desktop app" within 130 python3 -B tests/local_claude.py "$bin" "$own/bin/claude"
 
-say "as the Finder starts it, with next to nothing"
+look deny; say "as the Finder starts it, with next to nothing"
 start(){ env -i HOME="$HOME" USER="$USER" LOGNAME="$USER" SHELL=/bin/zsh TMPDIR="$TMPDIR" PATH=/usr/bin:/bin:/usr/sbin:/sbin "$@"; }
 time start "$bin" --list-agents
-time open "$app"
+time start open "$app"
 for n in $(seq 40); do case "$(look bounds)" in *,*) break;; esac; sleep 0.5; done
 shot 01-first 4; look tree | head -60
 screencapture -x "$out/02-desktop.png"
 say "menu"; osascript -e 'tell application "System Events" to tell process "LabTwin" to get name of every menu item of every menu of (menu bar items 2 thru -1 of menu bar 1)'
 
 for page in 配置助手 机器人模型 管理 选择记忆与技能; do
-  say "$page"; look click "$page"; shot "03-$page" 4; look tree | head -70; look click 关闭; sleep 1
+  say "$page"; look click "$page"; shot "03-$page" 4; look tree | head -70; look close; sleep 1
 done
-say "部署"; look click 部署; shot 04-deploy 6; look tree | head -80; look click 关闭; sleep 1
+say "部署"; look click 部署; shot 04-deploy 6; look tree | head -80; look close; sleep 1
 
 say "typing, copying and pasting with Command"
 look click 对话; printf 'pasted 温度 12 uK' | pbcopy; look key v command; look type " typed"; shot 05-paste 1; look key a command; look key c command; sleep 1; pbpaste; echo
 
 say "ends: Command+M, the Dock, Command+Q"
 look key m command; sleep 2; echo "minimized: $(osascript -e 'tell application "System Events" to get value of attribute "AXMinimized" of window 1 of process "LabTwin"')"
-open "$app"; sleep 2; echo "minimized after opening again: $(osascript -e 'tell application "System Events" to get value of attribute "AXMinimized" of window 1 of process "LabTwin"')"
+start open "$app"; sleep 2; echo "minimized after opening again: $(osascript -e 'tell application "System Events" to get value of attribute "AXMinimized" of window 1 of process "LabTwin"')"
 shot 06-again 1; look key q command; sleep 3; echo "after Command+Q: $(alive)"
 pkill -f 'LabTwin.app/Contents/MacOS/LabTwin'; sleep 1
 

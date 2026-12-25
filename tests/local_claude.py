@@ -63,7 +63,7 @@ class ClaudeFixture(http.server.BaseHTTPRequestHandler):
 def main():
     exe=Path(sys.argv[1]).resolve()
     cli=Path(sys.argv[2]).resolve()
-    assert cli.name==("claude" if MAC else "claude.exe") and cli.is_file()
+    assert cli.is_file() and (MAC or cli.name=="claude.exe")
     with test_profile() as folder, http.server.ThreadingHTTPServer(("127.0.0.1",0),ClaudeFixture) as server:
         tmp=Path(folder)
         # Where the desktop app keeps it.

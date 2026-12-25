@@ -1,0 +1,114 @@
+"""One question on its whole way on a Mac: the window, a robot in a real Linux engine, the real Codex and Claude Code.
+python3 -B tests/mac_robot.py <LabTwin.app> <folder for the pictures> <folder with codex and claude>
+The Feishu account and the model are made up, and the robot has no way out to the network. tests/mac_docker.sh starts this.
+"""
+import hashlib,json,os,shutil,subprocess,sys,time
+from pathlib import Path
+from model_client import Server
+from windows_runtime import PY,docker
+
+HERE,HOME=Path(__file__).resolve().parent,Path.home()
+ROBOTS=HOME/"Library/Application Support/LabTwin/robots"
+APP_ID,PERSON="cli_fixture_pilot","ou_permitted_fixture"
+
+def look(*args):
+    r=subprocess.run(["osascript","-l","JavaScript",str(HERE/"mac_look.js"),*args],capture_output=True,text=True,timeout=120)
+    return (r.stdout+r.stderr).strip()
+def shot(name):
+    time.sleep(1);place=look("bounds")
+    subprocess.run(["screencapture","-x",*(["-R",place] if place.count(",")==3 else []),str(OUT/(name+".png"))])
+def until(what,test,seconds):
+    end=time.monotonic()+seconds
+    while time.monotonic()<end:
+        value=test()
+        if value:return value
+        time.sleep(1)
+    shot("failed");raise AssertionError(f"{what} did not come in {seconds} s.\n{look('tree')[:5000]}")
+def seen(*words):
+    tree=look("tree");return all(w in tree for w in words)
+def click(text):
+    said=look("click",text);print("  "+said,flush=True)
+    if not said.startswith("clicked"):shot("failed");raise AssertionError(look("tree")[:5000])
+def opened():
+    # As the Finder does it: next to nothing in the environment.
+    subprocess.run(["open",str(APP)],check=True,env=dict({k:os.environ[k] for k in ("HOME","USER","LOGNAME","TMPDIR")},SHELL="/bin/zsh",PATH="/usr/bin:/bin:/usr/sbin:/sbin"))
+    until("The page",lambda:seen("管理"),90)
+def hosts():return subprocess.run(["pgrep","-f","--","--model-host"],capture_output=True,text=True).stdout.split()
+
+def material(server,tools):
+    """What a person has on this Mac: a memory, a skill, and the settings of the clients in the profile of the shell."""
+    for file,text in {
+        ".agents/skills/demo/SKILL.md":"---\nname: R81 procedure\ndescription: R81 procedure card\n---\nAPPROVED_SKILL_QA\n",
+        ".claude/projects/demo/memory/profile.md":"# R81 reference\nRead the card for details.\n\n## Record\nCheck the units.\nConfirm the specimen.\nHERMES_VERIFIED_VALUE\n",
+    }.items():(HOME/file).parent.mkdir(parents=True,exist_ok=True);(HOME/file).write_text(text)
+    lines=dict(CODEX_API_KEY="test-only",OPENAI_BASE_URL=server.base+"/v1",OPENAI_MODEL="gpt-5.4",ANTHROPIC_BASE_URL=server.base,
+        ANTHROPIC_API_KEY="test-only",CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1",DISABLE_AUTOUPDATER="1",
+        PATH=f"{tools}:{Path(shutil.which('node')).parent}:$PATH")
+    with (HOME/".zshrc").open("a") as rc:rc.write("\n"+"".join(f'export {k}="{v}"\n' for k,v in lines.items()))
+
+def deploy():
+    click("机器人模型");click("Codex");click("保存")
+    click("选择记忆与技能");click("原始资料");click("R81 reference");click("R81 procedure");shot("10-choice");click("确认选择 · 2")
+    until("The choice",lambda:seen("已选 2 项"),30)
+    subprocess.run(["pbcopy"],input="机器人名称：R81 助手\nSample R81 measured 37 ohm.",text=True,check=True,env=dict(os.environ,LANG="en_US.UTF-8"))
+    click("对话");look("key","v","command");shot("11-before")
+    start=time.monotonic();click("部署");until("The choice of a Feishu app",lambda:seen("复用已有应用"),150)
+    print(f"PASS: the window made a robot in {time.monotonic()-start:.0f} s",flush=True)
+    shot("12-binding");click("稍后绑定");until("The saved robot",lambda:seen("续办"),40)
+    return next(p for p in ROBOTS.iterdir() if (p/"compose.yaml").is_file())
+
+def bind(root):
+    """Instead of the scan with a phone. The network of this robot leads nowhere."""
+    key=hashlib.sha256(f"LabTwin-owner-v1\0{APP_ID}\0{PERSON}".encode()).hexdigest()
+    with (root/"state/.env").open("a") as env:env.write(f"\nFEISHU_APP_ID={APP_ID}\nFEISHU_APP_SECRET=local_qa_only\nFEISHU_ALLOWED_USERS={PERSON}\n")
+    (root/"state/config.yaml").write_text("model: {default: local}\n")
+    (root/".labtwin-owner").write_text(key)
+    (root/"access/members.json").write_text(json.dumps(dict(users=[],groups=["oc_qa_test"],operators=[],admins=[],blocked=[],
+        tenant="",sandbox=True,computer=True,issuer=key)))
+    shutil.copyfile(HERE/"hermes_live.py",root/"state/hermes_live.py")
+    project="labrelay-"+root.name;net=project+"_default"
+    if net in docker("network","ls","--format","{{.Name}}").split():docker("network","rm",net)
+    docker("network","create","--internal","--label","com.docker.compose.project="+project,"--label","com.docker.compose.network=default",net)
+    return project
+
+def container(project,service):
+    return docker("ps","-q","--filter","label=com.docker.compose.project="+project,"--filter","label=com.docker.compose.service="+service).strip()
+
+def ask(server,project,name):
+    """The exact adapter and model of the running robot. Only the message and what goes back to Feishu are made up."""
+    server.office=server.references=server.command=server.returned=server.other=0;server.visual_started=server.visual_ok=False
+    start=time.monotonic()
+    said=docker("exec","-u","hermes","-e","LABTWIN_PLOT_QA=yes","-e","HOME=/opt/data","-e","HERMES_MANAGED_DIR=/opt/lab/managed",
+        "-e","LABRELAY_TEST_ONLY=sealed-fixture",container(project,"hermes"),PY,"-B","-u","/opt/data/hermes_live.py",timeout=540)
+    print("\n".join("  "+x for x in said.splitlines() if x.startswith("PASS:")))
+    counts=(server.office,server.identity,server.references,server.command,server.returned,server.other,server.bad_tools,server.visual_ok)
+    assert "PASS: 2 replies" in said and "PASS: Rabi plot" in said and counts==(1,True,2,1,1,0,[],True),counts
+    print(f"PASS: {name} answers a question from Feishu with Python, its files and a plot, {time.monotonic()-start:.0f} s",flush=True)
+
+if __name__=="__main__":
+    assert os.environ.get("GITHUB_ACTIONS")=="true","Only for a Mac that is thrown away afterwards."
+    APP,OUT,TOOLS=(Path(p).resolve() for p in sys.argv[1:4])
+    with Server() as server:
+        material(server,TOOLS);opened();print(look("deny"))
+        root=deploy();project=bind(root)
+        click("管理");until("The robot in the list",lambda:seen("R81 助手","启动"),40);shot("13-stopped")
+        start=time.monotonic();click("启动");until("The channel to the model",lambda:(root/"model.ready").is_file(),240)
+        print(f"PASS: 启动 in the window, robot ready in {time.monotonic()-start:.0f} s",flush=True)
+        time.sleep(8);shot("14-running");print(look("tree")[:2500])
+        look("key","q","command");time.sleep(4)
+        assert len(hosts())==1,hosts()
+        ask(server,project,"Codex, with the window closed")
+        assert (root/"state/state.db").read_bytes()[18:20]==b"\x01\x01" and not (root/"state/state.db-wal").exists(),"write-ahead log"
+        print("PASS: the database of Hermes is written without a write-ahead log")
+        # After a restart of the Mac the containers come back by themselves, and the channel with the window.
+        subprocess.run(["pkill","-f","--","--model-host"]);until("The end of the channel",lambda:not hosts(),30)
+        choice=json.loads((root/"assistant.json").read_text());choice.update(kind="claude",settings={})
+        (root/"assistant.json").write_text(json.dumps(choice))
+        start=time.monotonic();opened();until("The channel after a restart",lambda:len(hosts())==1 and (root/"model.ready").is_file(),120)
+        print(f"PASS: opening the window brings the channel back in {time.monotonic()-start:.0f} s",flush=True)
+        ask(server,project,"Claude Code");click("管理");time.sleep(6);shot("15-again");click("停止");shot("16-stop")
+        print(look("tree")[:1500])
+        for service in ("hermes","work"):docker("stop",container(project,service),timeout=120)
+        until("The end of the channel",lambda:not hosts() and not (root/"model.ready").exists(),90)
+        print("PASS: the channel ends with the robot")
+        look("key","q","command")

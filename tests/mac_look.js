@@ -1,4 +1,4 @@
-// Eyes and a hand for tests/mac_look.sh: osascript -l JavaScript mac_look.js tree | bounds | front | click <text> | key <letter> [command] | type <text>
+// Eyes and a hand for the tests on a Mac: osascript -l JavaScript mac_look.js tree | bounds | front | click <text> | close | deny | key <letter> [command] | type <text>
 ObjC.import("CoreGraphics")
 function run(args){
   const events=Application("System Events"),app=events.processes.byName("LabTwin")
@@ -21,12 +21,25 @@ function run(args){
   if(what==="click"){
     app.frontmost=true
     for(let n=0;n<20;n++){
-      const found=all().filter(x=>x.text.split(" | ").some(t=>t.trim()===rest[0]))
+      const things=all(),words=x=>x.text.split(" | ").map(t=>t.trim())
+      const found=[t=>t===rest[0],t=>t.startsWith(rest[0])].map(fits=>things.filter(x=>words(x).some(fits))).find(x=>x.length)??[]
       const hit=found.find(x=>/Button|Link|Radio|Check|PopUp/.test(x.role))??found[0]
       if(hit){const [x,y]=hit.e.position(),[w,h]=hit.e.size();mouse(x+w/2,y+h/2);return "clicked "+hit.role+" "+rest[0]}
       delay(0.5)
     }
     return "not there: "+rest[0]
+  }
+  // Out of whatever dialog of LabTwin is open.
+  if(what==="close"){
+    const hit=all().find(x=>/Button/.test(x.role)&&["关闭","取消","完成"].includes(x.text.split(" | ")[0].trim()))
+    if(!hit)return "nothing to close"
+    const [x,y]=hit.e.position(),[w,h]=hit.e.size();mouse(x+w/2,y+h/2);return "closed with "+hit.text
+  }
+  // The question about the network that macOS asks because of the Python of these tests.
+  if(what==="deny"){
+    let said="no question";try{for(const w of events.processes.byName("UserNotificationCenter").windows())
+      for(const e of w.entireContents())if(/^Don.t Allow$/.test(get(e,"title"))){e.click();said="denied";break}}catch{}
+    return said
   }
   if(what==="key"){events.keystroke(rest[0],rest[1]?{using:rest[1]+" down"}:{});return "key "+rest.join(" ")}
   if(what==="type"){events.keystroke(rest[0]);return "typed"}
