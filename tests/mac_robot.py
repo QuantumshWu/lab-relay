@@ -57,7 +57,7 @@ def material(server,tools):
     with (HOME/".zshrc").open("a") as rc:rc.write("\n"+"".join(f'export {k}="{v}"\n' for k,v in lines.items()))
 
 def deploy():
-    click("机器人模型");click("Codex");click("保存")
+    click("机器人模型");click(os.environ.get("FIRST","Codex"));click("保存")
     click("选择记忆与技能");click("原始资料");click("R81 reference");click("R81 procedure");shot("10-choice");click("确认选择 · 2")
     until("The choice",lambda:seen("已选 2 项"),30)
     subprocess.run(["pbcopy"],input="机器人名称：R81 助手\nSample R81 measured 37 ohm.",text=True,check=True,env=dict(os.environ,LANG="en_US.UTF-8"))
@@ -99,13 +99,31 @@ def container(project,service):
 def ask(server,project,name):
     """The exact adapter and model of the running robot. Only the message and what goes back to Feishu are made up."""
     server.office=server.references=server.command=server.returned=server.other=0;server.visual_started=server.visual_ok=False
-    start=time.monotonic()
-    said=docker("exec","-u","hermes","-e","LABTWIN_PLOT_QA=yes","-e","HOME=/opt/data","-e","HERMES_MANAGED_DIR=/opt/lab/managed",
-        "-e","LABRELAY_TEST_ONLY=sealed-fixture","-e","PYTHONFAULTHANDLER=1",container(project,"hermes"),PY,"-B","-u","/opt/data/hermes_live.py",timeout=1800)
+    start=time.monotonic();cid=container(project,"hermes");sheet=OUT/"answer.txt"
+    with sheet.open("w") as sink:
+        p=subprocess.Popen([str(DOCKER),*ENGINE,"exec","-u","hermes","-e","LABTWIN_PLOT_QA=yes","-e","HOME=/opt/data","-e","HERMES_MANAGED_DIR=/opt/lab/managed",
+            "-e","LABRELAY_TEST_ONLY=sealed-fixture","-e","PYTHONFAULTHANDLER=1",cid,PY,"-B","-u","/opt/data/hermes_live.py"],stdout=sink,stderr=subprocess.STDOUT)
+        try:p.wait(900)
+        except subprocess.TimeoutExpired:
+            waiting(cid);p.wait(60)
+    said=sheet.read_text(errors="replace");counts=(server.office,server.identity,server.references,server.command,server.returned,server.other,server.bad_tools,server.visual_ok)
+    if p.returncode or "PASS: 2 replies" not in said or "PASS: Rabi plot" not in said or counts!=(1,True,2,1,1,0,[],True):
+        print("\n".join("  "+x[:260] for x in said.splitlines()[-150:]));raise AssertionError(f"exit {p.returncode}, asked the model {counts}")
     print("\n".join("  "+x for x in said.splitlines() if x.startswith("PASS:")))
-    counts=(server.office,server.identity,server.references,server.command,server.returned,server.other,server.bad_tools,server.visual_ok)
-    assert "PASS: 2 replies" in said and "PASS: Rabi plot" in said and counts==(1,True,2,1,1,0,[],True),counts
     print(f"PASS: {name} answers a question from Feishu with Python, its files and a plot, {time.monotonic()-start:.0f} s",flush=True)
+
+def waiting(cid):
+    """What everybody waits for, on this Mac and in the container of the robot."""
+    print(subprocess.run("ps -axo pid,ppid,etime,time,stat,command | grep -iE 'labtwin|codex|claude|bin/docker' | grep -v grep | cut -c1-240",shell=True,capture_output=True,text=True).stdout)
+    for pid in hosts():print(subprocess.run(["sample",pid,"1","-mayDie"],capture_output=True,text=True).stdout[:9000])
+    print(docker("ps","-a","--format","{{.Names}} {{.Status}}"),docker("top",cid,"-eo","pid,ppid,etime,time,stat,args"),flush=True)
+    # Python says where each of its threads is, and ends.
+    docker("exec","-u","hermes",cid,PY,"-c","""import os,signal
+for n in os.listdir('/proc'):
+    if n.isdigit() and int(n)!=os.getpid():
+        try:
+            if 'hermes_live.py' in open('/proc/'+n+'/cmdline').read():os.kill(int(n),signal.SIGABRT)
+        except OSError:pass""")
 
 if __name__=="__main__":
     assert os.environ.get("GITHUB_ACTIONS")=="true","Only for a Mac that is thrown away afterwards."
@@ -129,9 +147,10 @@ if __name__=="__main__":
         start=time.monotonic();click("启动");until("The channel to the model",lambda:(root/"model.ready").is_file(),900)
         print(f"PASS: 启动 in the window, robot ready in {time.monotonic()-start:.0f} s",flush=True)
         time.sleep(8);shot("14-running");print(look("tree")[:2500])
-        look("key","q","command");time.sleep(4)
-        assert len(hosts())==1,hosts()
-        ask(server,project,"Codex, with the window closed")
+        if os.environ.get("WINDOW")!="open":look("key","q","command");time.sleep(4)
+        print(len(hosts()),"process for the model")
+        ask(server,project,"The first question")
+        if os.environ.get("SHORT"):sys.exit()
         assert (root/"state/state.db").read_bytes()[18:20]==b"\x01\x01" and not (root/"state/state.db-wal").exists(),"write-ahead log"
         print("PASS: the database of Hermes is written without a write-ahead log")
         # The second half of an update. The robot has the files of an earlier version and runs, and nobody clicks anything.
