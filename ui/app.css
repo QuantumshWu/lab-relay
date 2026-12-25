@@ -158,9 +158,10 @@ h1.step-title{margin:0;font-size:inherit}
 .composer textarea{resize:none;min-height:0;max-height:23vh}
 .composer .note-long{font-size:.88em}
 .dialog .dialog-content.settings-dialog,.dialog .dialog-content.import-dialog,.dialog .dialog-content.skill-dialog{
-  display:flex;flex-direction:column;gap:var(--row-gap);width:calc(min(34em,75vw) + 2 * var(--side));min-width:0;max-height:70vh;overflow:auto
+  display:flex;flex-direction:column;gap:var(--row-gap);width:calc(min(34em,75vw) + 2 * var(--side));min-width:calc(100% + 2 * var(--side));max-height:70vh;overflow:auto
 }
 .dialog .dialog-content.import-dialog{width:calc(min(47em,83vw) + 2 * var(--side))}
+/* A dialog keeps its width when the window becomes narrower, so what it holds reaches to its edges at least. */
 /* A dialog goes up and down, never sideways. The WebKit of macOS 15 counts the side of a box once more behind a part that
  * reaches to its edge, as these do. */
 dialog.dialog,.dialog .dialog-content{overflow-x:hidden!important}
@@ -295,7 +296,11 @@ dialog.dialog,.dialog .dialog-content{overflow-x:hidden!important}
 /* Before macOS 26 WebKit has no scroll timeline to tell that a bar is there. The room of the bar is then always kept,
  * so that the words end at the same edge with a bar and without: in the list where a dialog has one, else in the dialog. */
 @supports not (animation-timeline:scroll()){
-  .conversation,.local-manager .local-resources,.audience-editor>.ruled,.import-dialog .review-list>.ruled:not(.topics),.import-dialog .chapter-list,.dialog .dialog-content.chat-picker>.chat-list{--bar:var(--scrollbar);overflow-y:scroll}
-  .conversation .audience-editor>.ruled{--bar:0px}
-  .dialog .dialog-content:not(:has(.local-resources,.audience-editor>.ruled,.review-list>.ruled:not(.topics),.chapter-list,.chat-list)){--bar:var(--scrollbar);overflow-y:scroll!important}
+  .conversation{--bar:var(--scrollbar);overflow-y:scroll}
+  .dialog .dialog-content{--bar:var(--scrollbar);overflow-y:scroll!important}
+  @media not (max-height:425px){
+    .local-manager .local-resources,.audience-editor>.ruled,.import-dialog .review-list>.ruled:not(.topics),.import-dialog .chapter-list,.dialog .dialog-content.chat-picker>.chat-list{--bar:var(--scrollbar);overflow-y:scroll}
+    .conversation .audience-editor>.ruled{--bar:0px;overflow:visible}
+    .dialog .dialog-content:has(.local-resources,.audience-editor>.ruled,.review-list>.ruled:not(.topics),.chapter-list,.chat-list){--bar:0px;overflow-y:auto!important}
+  }
 }
