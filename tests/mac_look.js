@@ -1,4 +1,4 @@
-// Eyes and a hand for the tests on a Mac: osascript -l JavaScript mac_look.js tree | bounds | front | click <text> | drag <right> <down> | double | bar <minimize|maximize|close|over> | close | deny | key <letter> [command] | type <text>
+// Eyes and a hand for the tests on a Mac: osascript -l JavaScript mac_look.js tree | bounds | front | click <text> | drag <right> <down> | double | bar <minimize|maximize|close|over> | close | deny | allow | key <letter> [command] | type <text>
 ObjC.import("CoreGraphics")
 function run(args){
   const events=Application("System Events"),app=events.processes.byName("LabTwin")
@@ -54,9 +54,9 @@ function run(args){
     const [x,y]=hit.e.position(),[w,h]=hit.e.size();mouse(x+w/2,y+h/2);return "closed with "+hit.text
   }
   // The question about the network that macOS asks because of the Python of these tests.
-  if(what==="deny"){
+  if(what==="deny"||what==="allow"){
     let said="no question";try{for(const w of events.processes.byName("UserNotificationCenter").windows())
-      for(const e of w.entireContents())if(/^Don.t Allow$/.test(get(e,"title"))){e.click();said="denied";break}}catch{}
+      for(const e of w.entireContents())if((what==="deny"?/^Don.t Allow$/:/^(Allow|OK)$/).test(get(e,"title"))){said=w.entireContents().map(x=>get(x,"value")).filter(Boolean).join(" ")||what;e.click();break}}catch{}
     return said
   }
   if(what==="key"){events.keystroke(rest[0],rest[1]?{using:rest[1]+" down"}:{});return "key "+rest.join(" ")}

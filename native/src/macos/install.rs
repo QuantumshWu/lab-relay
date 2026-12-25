@@ -9,7 +9,13 @@ pub const FEED:&str="labrelay-macos.json";
 pub fn genuine(bytes:&[u8])->bool{bytes.starts_with(b"PK")}
 
 /// LabTwin.app, whatever its name and place are.
-fn app()->Option<PathBuf>{bundle(&env::current_exe().ok()?.canonicalize().ok()?)}
+fn app()->Option<PathBuf>{
+    let here=bundle(&env::current_exe().ok()?.canonicalize().ok()?)?;
+    // macOS runs a downloaded app that was not moved yet from a copy that nobody can write to. The person's own is meant.
+    let said=super::system("/usr/bin/security").arg("translocate-original-path").arg(&here).output().ok()
+        .filter(|o|o.status.success()).map(|o|String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+    Some(said.lines().map(|line|PathBuf::from(line.trim())).find(|p|p.is_absolute()&&p.join("Contents/MacOS").is_dir()).unwrap_or(here))
+}
 fn bundle(exe:&Path)->Option<PathBuf>{
     exe.ancestors().nth(3).filter(|p|p.extension().is_some_and(|e|e=="app")).map(Path::to_owned)
 }
