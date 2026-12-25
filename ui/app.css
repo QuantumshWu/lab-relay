@@ -293,9 +293,9 @@ dialog.dialog,.dialog .dialog-content{overflow-x:hidden!important}
 }
 
 /* Before macOS 26 WebKit has no scroll timeline to tell that a bar is there. The room of the bar is then always kept,
- * so that the words end at the same edge with a bar and without. */
+ * so that the words end at the same edge with a bar and without: in the list where a dialog has one, else in the dialog. */
 @supports not (animation-timeline:scroll()){
-  .dialog .dialog-content{--bar:var(--scrollbar)!important;overflow-y:scroll!important}
   .conversation,.local-manager .local-resources,.audience-editor>.ruled,.import-dialog .review-list>.ruled:not(.topics),.import-dialog .chapter-list,.dialog .dialog-content.chat-picker>.chat-list{--bar:var(--scrollbar);overflow-y:scroll}
   .conversation .audience-editor>.ruled{--bar:0px}
+  .dialog .dialog-content:not(:has(.local-resources,.audience-editor>.ruled,.review-list>.ruled:not(.topics),.chapter-list,.chat-list)){--bar:var(--scrollbar);overflow-y:scroll!important}
 }
