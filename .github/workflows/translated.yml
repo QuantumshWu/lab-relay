@@ -2,7 +2,7 @@ name: Robots on both chips
 on:
   push:
     branches: [macos]
-    paths: [tests/translated.py, tests/windows_runtime.py, assets/image/**, assets/runtime/**, .github/workflows/translated.yml]
+    paths: [tests/translated.py, tests/windows_runtime.py, tests/hermes_live.py, tests/model_client.py, tests/rabi_example.py, assets/image/**, assets/runtime/**, .github/workflows/translated.yml]
 permissions:
   contents: read
 jobs:
