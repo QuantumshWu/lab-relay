@@ -8,7 +8,7 @@ os.environ.update(LOCALAPPDATA=str(place),ProgramFiles=str(place));subprocess.CR
 import windows_runtime as w
 w.ENGINE,w.HIDDEN,w.START,w.STEP=[],{},1200,300;w.ENV["DOCKER_DEFAULT_PLATFORM"]="linux/amd64"
 # The runner only names an error. Here it also says where.
-LOOK="import json,os,sys;sys.path.insert(0,'/opt/labrelay/root');import runner;print([os.statvfs(p).f_flag for p in ('/.labtwin','/.labtwin-python','/workspace')],[l.split()[4:6] for l in open('/proc/self/mountinfo') if 'labtwin' in l],file=sys.stderr);print(json.dumps(runner.run(json.loads(sys.stdin.readline()))))"
+LOOK="import json,os,sys;sys.path.insert(0,'/opt/labrelay/root');import runner;print(json.dumps(runner.run(json.loads(sys.stdin.readline()))))"
 output=w.subprocess.check_output
 w.subprocess.check_output=lambda args,**more:output([*args[:-2],"-IBSc",LOOK],**more)
 BODY="# QA\nSample R81 measured 37 ohm."
