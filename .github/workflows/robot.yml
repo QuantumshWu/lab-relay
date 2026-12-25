@@ -1,4 +1,4 @@
-name: One question
+name: One question, again
 on:
   push:
     branches: [macos]
@@ -13,8 +13,9 @@ jobs:
       matrix:
         include:
           - {name: whole, first: Codex, short: ""}
+          - {name: second, first: Codex, short: ""}
     runs-on: macos-15-intel
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:

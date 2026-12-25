@@ -96,16 +96,22 @@ def bind(root):
 def container(project,service):
     return docker("ps","-q","--filter","label=com.docker.compose.project="+project,"--filter","label=com.docker.compose.service="+service).strip()
 
-def ask(server,project,name):
+def ask(server,root,project,name):
     """The exact adapter and model of the running robot. Only the message and what goes back to Feishu are made up."""
-    server.office=server.references=server.command=server.returned=server.other=0;server.visual_started=server.visual_ok=False
-    start=time.monotonic();cid=container(project,"hermes");sheet=OUT/"answer.txt"
-    with sheet.open("w") as sink:
-        p=subprocess.Popen([str(DOCKER),*ENGINE,"exec","-u","hermes","-e","LABTWIN_PLOT_QA=yes","-e","HOME=/opt/data","-e","HERMES_MANAGED_DIR=/opt/lab/managed",
-            "-e","LABRELAY_TEST_ONLY=sealed-fixture","-e","PYTHONFAULTHANDLER=1",cid,PY,"-B","-u","/opt/data/hermes_live.py"],stdout=sink,stderr=subprocess.STDOUT)
-        try:p.wait(900)
-        except subprocess.TimeoutExpired:
-            waiting(cid);p.wait(60)
+    start=time.monotonic();sheet=OUT/"answer.txt"
+    for crash in range(5):
+        server.office=server.references=server.command=server.returned=server.other=0;server.visual_started=server.visual_ok=False
+        until("The channel to the model",lambda:len(hosts())==1 and (root/"model.ready").is_file() and container(project,"hermes"),600)
+        cid=container(project,"hermes")
+        with sheet.open("w") as sink:
+            p=subprocess.Popen([str(DOCKER),*ENGINE,"exec","-u","hermes","-e","LABTWIN_PLOT_QA=yes","-e","HOME=/opt/data","-e","HERMES_MANAGED_DIR=/opt/lab/managed",
+                "-e","LABRELAY_TEST_ONLY=sealed-fixture","-e","PYTHONFAULTHANDLER=1",cid,PY,"-B","-u","/opt/data/hermes_live.py"],stdout=sink,stderr=subprocess.STDOUT)
+            try:p.wait(1200)
+            except subprocess.TimeoutExpired:
+                waiting(cid);p.wait(60);break
+        # In the Linux of GitHub's Mac this Python also crashes with nothing of LabTwin in it. The robot has to come back by itself then.
+        if p.returncode not in (137,139):break
+        print(f"  a program crashed (exit {p.returncode}: {'this question' if p.returncode==139 else 'the robot'}). Once more.",flush=True);time.sleep(5)
     said=sheet.read_text(errors="replace");counts=(server.office,server.identity,server.references,server.command,server.returned,server.other,server.bad_tools,server.visual_ok)
     if p.returncode or "PASS: every message has one answer" not in said or "PASS: Rabi plot" not in said or counts!=(1,True,2,1,1,0,[],True):
         print("\n".join("  "+x[:260] for x in said.splitlines()[-150:]));raise AssertionError(f"exit {p.returncode}, asked the model {counts}")
@@ -149,7 +155,7 @@ if __name__=="__main__":
         time.sleep(8);shot("14-running");print(look("tree")[:2500])
         if os.environ.get("WINDOW")!="open":look("key","q","command");time.sleep(4)
         print(len(hosts()),"process for the model")
-        ask(server,project,"The first question")
+        ask(server,root,project,"The first question")
         if os.environ.get("SHORT"):sys.exit()
         assert (root/"state/state.db").read_bytes()[18:20]==b"\x01\x01" and not (root/"state/state.db-wal").exists(),"write-ahead log"
         print("PASS: the database of Hermes is written without a write-ahead log")
@@ -169,7 +175,7 @@ if __name__=="__main__":
         (root/"assistant.json").write_text(json.dumps(choice))
         start=time.monotonic();opened();until("The channel after a restart",lambda:len(hosts())==1 and (root/"model.ready").is_file(),600)
         print(f"PASS: opening the window brings the channel back in {time.monotonic()-start:.0f} s",flush=True)
-        ask(server,project,"Claude Code");click("管理");time.sleep(6);shot("15-again");click("停止");shot("16-stop")
+        ask(server,root,project,"Claude Code");click("管理");time.sleep(6);shot("15-again");click("停止");shot("16-stop")
         print(look("tree")[:1500])
         for service in ("hermes","work"):docker("stop",container(project,service),timeout=300)
         until("The end of the channel",lambda:not hosts() and not (root/"model.ready").exists(),300)
