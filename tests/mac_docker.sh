@@ -5,7 +5,7 @@
 set -u
 [ "${GITHUB_ACTIONS:-}" = true ] || { echo 'Only for a Mac that is thrown away afterwards.'; exit 1; }
 if [ "$1" = keep ]; then
-  export PATH="$HOME/engine/bin:$PATH"; docker images --format '{{.Repository}}:{{.Tag}} {{.Size}}'; docker images -q | grep -q . || exit 0
+  export PATH="$HOME/engine/bin:$PATH" DOCKER_HOST="unix://$HOME/.colima/default/docker.sock"; docker images --format '{{.Repository}}:{{.Tag}} {{.Size}}'; docker images -q | grep -q . || exit 0
   docker ps -aq | xargs docker rm -f >/dev/null 2>&1; docker volume prune -af; docker network prune -f; colima stop; mkdir -p "$2"
   time tar -C "$HOME" --exclude '*.sock' -cf - engine .docker .colima | zstd -T0 -3 -q -o "$2/engine.tar.zst"; ls -la "$2"; exit 0
 fi
@@ -41,9 +41,8 @@ sudo chmod 755 /Applications/Docker.app/Contents/Resources/bin/docker
 mkdir -p "$HOME/.docker/run"
 ln -sf "$(docker context inspect --format '{{.Endpoints.docker.Host}}' | sed 's#^unix://##')" "$HOME/.docker/run/docker.sock"; ls -la "$HOME/.docker/run"
 docker context use default >/dev/null
-"$bin" --check-host
-say "image"; time "$bin" --prepare-image --confirmed
-uptime; say "two robots"; python3 -B tests/windows_runtime.py "$bin"; code=$?
+time "$bin" --check-host; uptime
 say "a question on its whole way"; npm install --silent --global --prefix "$HOME/own tools" @openai/codex @anthropic-ai/claude-code 2>&1 | tail -3
-python3 -B tests/mac_robot.py "$app" "$out" "$HOME/own tools/bin" || code=1
+python3 -B tests/mac_robot.py "$app" "$out" "$HOME/own tools/bin"; code=$?
+uptime; say "two robots"; python3 -B tests/windows_runtime.py "$bin" || code=1
 echo "done, $code"; exit $code

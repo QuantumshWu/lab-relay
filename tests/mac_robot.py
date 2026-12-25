@@ -18,11 +18,12 @@ def shot(name):
     time.sleep(1);place=look("bounds")
     subprocess.run(["screencapture","-x",*(["-R",place] if place.count(",")==3 else []),str(OUT/(name+".png"))])
 def until(what,test,seconds):
-    end=time.monotonic()+seconds
-    while time.monotonic()<end:
+    start=time.monotonic()
+    while (waited:=time.monotonic()-start)<seconds:
         value=test()
         if value:return value
-        time.sleep(1)
+        # Reading the whole window is work for this Mac too.
+        time.sleep(min(15,1+waited/20))
     shot("failed");raise AssertionError(f"{what} did not come in {seconds} s.\n{look('tree')[:5000]}")
 def seen(*words):
     tree=look("tree");return all(w in tree for w in words)
@@ -33,6 +34,10 @@ def opened(*args):
     # As the Finder does it: next to nothing in the environment.
     subprocess.run(["open",*(["-n"] if args else []),str(APP),*(["--args",*args] if args else [])],check=True,env=dict({k:os.environ[k] for k in ("HOME","USER","LOGNAME","TMPDIR")},SHELL="/bin/zsh",PATH="/usr/bin:/bin:/usr/sbin:/sbin"))
     until("The page",lambda:seen("管理"),90)
+def speed():
+    print("  "+subprocess.run(["uptime"],capture_output=True,text=True).stdout.strip())
+    for words in (["info","--format","{{.OSType}}"],["compose","version","--short"],["ps","-q"]):
+        start=time.monotonic();docker(*words);print(f"  docker {words[0]}: {time.monotonic()-start:.1f} s",flush=True)
 def hosts():return subprocess.run(["pgrep","-f","--","--model-host"],capture_output=True,text=True).stdout.split()
 
 def material(server,tools):
@@ -52,7 +57,17 @@ def deploy():
     until("The choice",lambda:seen("已选 2 项"),30)
     subprocess.run(["pbcopy"],input="机器人名称：R81 助手\nSample R81 measured 37 ohm.",text=True,check=True,env=dict(os.environ,LANG="en_US.UTF-8"))
     click("对话");look("key","v","command");shot("11-before")
-    start=time.monotonic();click("部署");until("The choice of a Feishu app",lambda:seen("复用已有应用"),400)
+    start=time.monotonic();click("部署");time.sleep(20);shot("12-image");busy=0
+    def answered():
+        # Without a kept engine the window also fetches the image. A Mac of GitHub is many times slower than one on a desk,
+        # so it does what the window tells a person to do: wait a little and go on.
+        nonlocal busy
+        tree=look("tree");now=tree.count("请稍等一会儿再试")
+        if now>busy:
+            busy=now;print(f"  after {time.monotonic()-start:.0f} s: Docker took longer than the window waits",flush=True);speed()
+            time.sleep(30);click("续办")
+        return "复用已有应用" in tree
+    until("The choice of a Feishu app",answered,4200)
     print(f"PASS: the window made a robot in {time.monotonic()-start:.0f} s",flush=True)
     shot("12-binding");click("稍后绑定");until("The saved robot",lambda:seen("续办"),40)
     return next(p for p in ROBOTS.iterdir() if (p/"compose.yaml").is_file())
@@ -95,7 +110,7 @@ if __name__=="__main__":
             print("\n".join("  "+x[:260] for x in (r.stdout+r.stderr).splitlines()),flush=True)
     with Server() as server:
       try:
-        material(server,TOOLS);opened();print(look("deny"))
+        speed();material(server,TOOLS);opened();print(look("deny"))
         root=deploy();project=bind(root)
         click("管理");until("The robot in the list",lambda:seen("R81 助手","启动"),40);shot("13-stopped")
         start=time.monotonic();click("启动");until("The channel to the model",lambda:(root/"model.ready").is_file(),240)

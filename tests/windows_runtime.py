@@ -77,11 +77,16 @@ class Instance:
         require(status[:2]==["none","true"],"QA gateway inaccessible")
         require(Path(status[2])==self.root, f"Compose working directory label mismatch {status[2]}")
         return cid
+    def awake(self):
+        """Without a network the gateway gives up after some minutes, on a slow machine sooner than the test gets here."""
+        docker("start",self.cid)
     def check_isolation(self,expected):
+        self.awake()
         read=docker("exec","-u","hermes",self.cid,"sh","-ec",
             "test ! -e /var/run/docker.sock && test ! -w /opt/data/SOUL.md && cat /opt/data/local-marker && echo && cat /opt/data/SOUL.md")
         require(read.strip()==self.name+"\n"+expected,"State or knowledge crossed project boundaries")
     def work(self,save=False):
+        self.awake()
         cid=self.compose("ps","-q","work").strip()
         require(cid and docker("inspect",cid,"--format","{{.HostConfig.NetworkMode}}").strip()=="none","Work network must be sealed")
         scope=hashlib.sha256(b"same-qa-session").hexdigest()
