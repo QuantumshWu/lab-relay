@@ -110,8 +110,6 @@ pub fn temp()->PathBuf{let p=env::temp_dir();p.canonicalize().unwrap_or(p)}
 /// A place on this Mac.
 pub fn plain(path:&Path)->bool{path.is_absolute()}
 pub fn link(meta:&fs::Metadata)->bool{meta.is_symlink()}
-/// A socket is nothing that check_link would refuse here.
-pub fn socket(_:&Path)->bool{false}
 /// Folders of the system and of programs. Nobody keeps research material there, except in the clouds that live in Library.
 pub fn reserved(path:&Path)->bool{
     let names:Vec<_>=path.components().filter_map(|c|match c{std::path::Component::Normal(n)=>Some(n.to_string_lossy().to_lowercase()),_=>None}).collect();

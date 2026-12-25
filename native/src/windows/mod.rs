@@ -5,7 +5,7 @@ pub mod frame;
 pub mod install;
 pub mod prereqs;
 use crate::evidence::Choice;
-use std::{env,fs,os::windows::{ffi::OsStrExt,fs::MetadataExt,io::{AsRawHandle,FromRawHandle,OwnedHandle},process::CommandExt},
+use std::{env,fs,os::windows::{fs::MetadataExt,io::{AsRawHandle,FromRawHandle,OwnedHandle},process::CommandExt},
     path::{Path,PathBuf},process::{Child,Command,Stdio}};
 use windows_sys::{core::w,Win32::{Security::Cryptography::*,System::{JobObjects::*,
     Registry::{RegGetValueW,HKEY_CURRENT_USER,RRF_RT_REG_DWORD,RRF_RT_REG_SZ}}}};
@@ -58,19 +58,6 @@ pub fn plain(path:&Path)->bool{
 }
 /// Links and every other kind of reparse point.
 pub fn link(meta:&fs::Metadata)->bool{meta.is_symlink()||meta.file_attributes()&0x400!=0}
-/// Docker Desktop represents Linux AF_UNIX sockets as non-traversable reparse points. Verify the tag, not just the file extension.
-pub fn socket(path:&Path)->bool{
-    use windows_sys::Win32::{Foundation::INVALID_HANDLE_VALUE,
-        Storage::FileSystem::{FindFirstFileW,FindClose,WIN32_FIND_DATAW,FILE_ATTRIBUTE_DIRECTORY}};
-    let wide=path.as_os_str().encode_wide().chain(Some(0)).collect::<Vec<_>>();
-    unsafe {
-        let mut info:WIN32_FIND_DATAW=std::mem::zeroed();
-        let handle=FindFirstFileW(wide.as_ptr(),&mut info);
-        if handle==INVALID_HANDLE_VALUE{return false}
-        FindClose(handle);
-        info.dwReserved0==0x80000023 && info.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY==0
-    }
-}
 /// Folders of the system and of programs. Nobody keeps research material there.
 pub fn reserved(path:&Path)->bool{
     path.components().any(|c|matches!(c.as_os_str().to_string_lossy().to_lowercase().as_str(),"appdata"|"windows"|"program files"|"programdata"))
