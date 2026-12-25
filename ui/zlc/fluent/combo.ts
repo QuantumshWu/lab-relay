@@ -27,7 +27,7 @@ const REFERENCE_PX = 100;
 /** FluentComboBox.sizeHint: the box is at least as wide as the widest thing it
  * may say (its placeholder or a pickable row, without a grouped row's indent)
  * and as `minimum` "M"s (setMinimumContentsLength), with its chrome. Kept in em
- * of the box's own font (fluent.css reads --combo-words and --combo-min), so it
+ * of the box's own font (fluent.css reads --combo-min), so it
  * holds at any scale, and it is the one width a box takes from its content: the
  * picked row's words never size it. A fixed size is the owner's CSS width. */
 export function hintWidest(select: HTMLSelectElement, labels: Iterable<string>, minimum = 0): void {
@@ -39,10 +39,8 @@ export function hintWidest(select: HTMLSelectElement, labels: Iterable<string>, 
   if (!measure) return;
   let widest = minimum > 0 ? measure.measureText("M".repeat(minimum)).width : 0;
   for (const label of labels) widest = Math.max(widest, measure.measureText(label.trimStart()).width);
-  const words = `${Math.ceil(widest * 100 / REFERENCE_PX) / 100}em`;
-  if (select.style.getPropertyValue("--combo-words") === words) return;
-  select.style.setProperty("--combo-words", words);
-  select.style.setProperty("--combo-min", `calc(${words} + var(--combo-chrome))`);
+  const least = `calc(${Math.ceil(widest * 100 / REFERENCE_PX) / 100}em + var(--combo-chrome))`;
+  if (select.style.getPropertyValue("--combo-min") !== least) select.style.setProperty("--combo-min", least);
 }
 
 /** Where a combo box's list opens (QComboBox::showPopup): below the box when
@@ -82,34 +80,15 @@ export function placeDrop(list: HTMLElement, box: Element): boolean {
   return drop.up;
 }
 
-/** The closed box's words: the picked row's, ending in an ellipsis where the
- * box is narrower (v2 paints elidedText); first child of `select`, kept there.
- * The platform copies the row only when the pick changes: a picked row whose own
- * words change (Scope's coordinate, a blank's words) is copied again here.
- * `changed` hears every change of the select's rows. */
-export function selectedFace(select: HTMLSelectElement, changed: () => void = () => {}): HTMLButtonElement {
-  const face = element("button", "combo-face");
-  face.type = "button";
-  const shown = document.createElement("selectedcontent");
-  face.append(shown);
-  new MutationObserver(() => {
-    const picked = select.selectedOptions[0];
-    if (shown.textContent !== (picked?.textContent ?? "")) shown.replaceChildren(...[...picked?.childNodes ?? []].map(node => node.cloneNode(true)));
-    changed();
-  }).observe(select, { subtree: true, childList: true, characterData: true });
-  return face;
-}
-
-/** A select's face and its drop-down: the closed box says the picked row
- * (selectedFace); its list is a .drop popup bound to the box (popover.ts),
- * never the browser's own ::picker, which a drag of the frame around it would
+/** A select's drop-down: a .drop popup bound to the box (popover.ts),
+ * never the browser's own list, which a drag of the frame around it would
  * close.  The list shows the select's rows, a group's under its muted heading,
  * the picked one SELECTED, the cursor's (the keys' or the pointer's)
  * ACCENT_TINT.  It opens on a press of the box (a press while open closes it)
  * or ↑ ↓ Home End Enter Space F4, and picks on a release over a row, Enter or
  * Space.  A pick sets the select and says `change` when it changed it,
  * `repick` when it picked the row already picked. */
-export function comboFace(select: HTMLSelectElement): HTMLButtonElement {
+export function comboList(select: HTMLSelectElement): void {
   const list = element("div", "drop select-list");
   list.setAttribute("role", "listbox");
   let rows: HTMLOptionElement[] = [];
@@ -175,7 +154,7 @@ export function comboFace(select: HTMLSelectElement): HTMLButtonElement {
     placeDrop(list, select);
     move(rows.findIndex(option => option.selected));
   };
-  const face = selectedFace(select, () => { if (open()) render(); });
+  new MutationObserver(() => { if (open()) render(); }).observe(select, { subtree: true, childList: true, characterData: true });
   list.addEventListener("toggle", event => select.classList.toggle("open", (event as ToggleEvent).newState === "open"));
   // The list leaves the focus on the box; a row is picked where the press is let go.
   list.addEventListener("pointerdown", event => event.preventDefault());
@@ -228,12 +207,10 @@ export function comboFace(select: HTMLSelectElement): HTMLButtonElement {
     event.preventDefault();
     event.stopPropagation();
   });
-  return face;
 }
 
 export class ComboBox {
   readonly root = element("select");
-  private face = comboFace(this.root);
   private signature = "";
   private current: Value = null;
   private minimum = 0;
@@ -241,6 +218,7 @@ export class ComboBox {
   /** `activated`: QComboBox.activated -- a pick of the row already shown is a pick too
    * (v2 PulsePreviewView: re-picking the drawn size pins it); the select reports only a change. */
   constructor(private changed: (value: Value) => void, private placeholder = "", activated = false) {
+    comboList(this.root);
     this.root.addEventListener("change", () => {
       const raw = this.root.value;
       const value = raw === "" ? null : JSON.parse(raw) as Value;
@@ -270,7 +248,7 @@ export class ComboBox {
     // The empty choice: the placeholder in MUTED_INK, never offered in the list.
     const blank = new Option(this.placeholder, "");
     blank.hidden = true;
-    this.root.replaceChildren(this.face, blank, ...nodes);
+    this.root.replaceChildren(blank, ...nodes);
     this.show();
     this.hint(list);
   }

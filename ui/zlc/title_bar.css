@@ -2,10 +2,6 @@
 /* The host's caption window over the band takes the pointer (frame.rs); the
  * buttons show what it says. Glyphs at TitleBarButton's own coordinates, a
  * cosmetic one-device-pixel pen. */
-/* On a Mac the three buttons of the system lie over the left end of the band. frame.rs says how high it is and where they end. */
-:root.mac {
-  --title-bar-h: 28px; --title-button-w: 0px; --title-mark-top: calc((var(--title-bar-h) - var(--title-mark)) / 2);
-}
 .title-bar { flex: none; position: relative; height: var(--title-bar-h); background: var(--bg); -webkit-user-select: none; user-select: none; }
 .title-bar-mark { position: absolute; left: var(--title-inset); top: var(--title-mark-top); width: var(--title-mark); height: var(--title-mark); }
 .title-bar-title {

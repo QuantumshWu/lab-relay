@@ -1,7 +1,7 @@
 import { assign, element, labelColumnWidth, setText, setTitle, token, type Value } from "./dom.js";
 import { fontOf, measurer, setTypeset, wholeText, wholeWidth } from "./elide.js";
 import { hasMath, mathPlain } from "./math.js";
-import { comboFace, hintWidest } from "./combo.js";
+import { comboList, hintWidest } from "./combo.js";
 import { SpinBox, approximateText, decimals, numberText } from "./spin.js";
 import { drawBadges } from "./badge.js";
 import { TreeCombo, type TreeGroup } from "./tree_combo.js";
@@ -180,7 +180,7 @@ export class Field {
   private firstStep = 1;
   private spec: FieldSpec;
   private options = "";
-  private face: HTMLButtonElement | null = null;
+  private listed = false;
   private version = 0;
   private dirty = false;
   private authoredValue: Value;
@@ -302,7 +302,7 @@ export class Field {
     // the coordinate while the box has the focus and the pointer; the arrow
     // opens the list and disarms it, as do Esc and leaving the box.
     select.addEventListener("mousedown", event => {
-      // A press while its list is open closes the list (comboFace).
+      // A press while its list is open closes the list (comboList).
       if (event.button !== 0 || !this.cycleSelected() || select.classList.contains("open")) return;
       const rect = select.getBoundingClientRect();
       if (event.clientX >= rect.right - parseFloat(getComputedStyle(select).paddingRight)) { this.setCycleActive(false); return; }
@@ -389,7 +389,7 @@ export class Field {
     if (!this.dirty && !this.pending) this.showValue();
     const cycle = spec.cycle;
     if (this.input instanceof HTMLSelectElement && cycle) {
-      // The coordinate Scope holds, after the row's "Scope" (the box redraws it: comboFace).
+      // The coordinate Scope holds, after the row's "Scope" (the closed box says both).
       const at = [...this.input.options].find(option => option.value === "@scope")?.querySelector(".cycle-at");
       if (at) setText(at, cycle.index === null ? "" : `: ${cycle.label}`);
       setTitle(this.input, reason || (cycle.index === null ? "" : `Scope: ${cycle.label} · click the words, then scroll or use ↑ / ↓ to change the coordinate (${cycle.count} values)`));
@@ -442,7 +442,9 @@ export class Field {
       scope.append(element("span", "cycle-at"));
       options.push(scope);
     }
-    select.replaceChildren(this.face ??= comboFace(select), ...options);
+    if (!this.listed) comboList(select);
+    this.listed = true;
+    select.replaceChildren(...options);
     select.value = current;
     hintWidest(select, options.map(option => option.text), this.spec.minimum_contents ?? 0);
   }

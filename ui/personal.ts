@@ -1,5 +1,4 @@
 import {api} from "./api.js"
-import {mac} from "./chrome.js"
 import {chooseChats,emptyChats} from "./conversations.js"
 import {action,area,ask,el,field,input,note,row,space,studyLog,summaryLabel,words,wrap} from "./view.js"
 import {ComboBox,Dialog,Segmented,checkBox,setChecked,form,row as setting,ruledList} from "./zlc/fluent/index.js"
@@ -98,7 +97,7 @@ export class Preferences {
 
 type Material={queries?:string[];domain?:string;section?:string;stale?:boolean;hidden?:number;transfer?:boolean;own?:boolean;sources?:string[];file?:string;key:string;hash:string;title:string;summary:string;category:string;source:string;location?:string;modified?:number;kind:"memory"|"skill"|"asset";body:string}
 type Edits={topics:Material[];edited?:Record<string,string>;revised?:Record<string,{hash:string;body:string}>}
-type Found={items:Material[];skipped:number;available?:{memory:number;skill:number;limited:number;excluded?:number}}
+type Found={items:Material[];skipped:number;beside?:string;available?:{memory:number;skill:number;limited:number;excluded?:number}}
 const label=(m:Material)=>m.kind==="skill"?"技能":m.kind==="asset"?"原件":"记忆"
 // An equal hash means the same chapter text, perhaps edited for one robot with an older version.
 const differs=(old:Material|undefined,now:Material)=>!!old&&old.hash!==now.hash&&old.body!==now.body
@@ -120,11 +119,13 @@ export class Review {
   private all:Material[]=[]
   private skipped=0
   private countsForStudy?:Found["available"]
+  private beside=""
   ready=false
   async scan(id:string){
     const [found,owned]=await Promise.all([api<Found>("discoverMaterials"),id?api<Material[]>("materials",{id}):[]])
     this.id=id
     this.countsForStudy=found?.available
+    this.beside=found?.beside??""
     this.skipped=found?.skipped??0
     this.sources=new Map((found?.items??[]).map(x=>[x.key,x]))
     this.saved=new Map((owned??[]).map(x=>[x.key,x]))
@@ -363,7 +364,7 @@ export class Review {
       row(browse,action("授权项目目录",()=>pick(true)),space()),
       note("选择目录表示允许助手直接查阅其中相关原件。发布原件仍需在成果中勾选。")))
     const folder=action("打开成果",()=>api("knowledgeFolder",{library:true}))
-    folder.title="复制 Twin.md 到另一台电脑的 "+(mac?"LabTwin 文件夹里":"LabTwin.exe 旁边")+"，即可在这里勾选。"
+    folder.title="复制 Twin.md 到另一台电脑，放在"+this.beside+"，即可在这里勾选。"
     const history=action("查看记录",async()=>{
       const log=new Dialog("蒸馏记录")
       log.content.classList.add("detail-dialog")
@@ -476,7 +477,7 @@ export class Review {
         const open=action("查看专题",async()=>{
           const review=new Dialog(title)
           review.content.classList.add("import-dialog")
-          const rows=ruledList("chapter-list")
+          const rows=ruledList("chapter-list rolls")
           for(const chapter of group){
             const m=this.drafts.get(chapter.key)??chapter
             const choice=checkBox(sections[chapter.section??""]??label(chapter),on=>{
@@ -604,7 +605,7 @@ export class Review {
     const count=note("")
     const filters=choice("资料类别",["记忆","技能"],"",v=>{filter=v;paint()},"全部资料")
     let filter=""
-    const results=ruledList()
+    const results=ruledList("rolls")
     const category=form("narrow")
     category.append(setting("分类",filters))
     const select=action("选中筛选结果",()=>{

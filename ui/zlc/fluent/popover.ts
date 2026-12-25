@@ -1,13 +1,11 @@
 import { token } from "./dom.js";
 
 /** Every popup of the interface -- a combo box's list, a menu, a settings
- * popup -- stands beside the box that opened it and is bound to it: the box is
- * the popup's anchor (showPopover's source), and fluent.css places the popup
- * with `position-area` against it.  Its place is part of the layout that
- * places the box, so whatever moves the box -- a dragged Setting frame or
- * dialog, a carried card, a scrolled form, a board relayout, a resized window
- * -- moves the popup in the same frame; scrolled out of sight, the box takes
- * its popup with it (`position-visibility`).  While a popup is open the wheel
+ * popup -- stands beside the box that opened it and is bound to it: while it is
+ * open its place is taken from the box in every frame, so whatever moves the box
+ * -- a dragged Setting frame or dialog, a carried card, a scrolled form, a board
+ * relayout, a resized window -- moves the popup in the same frame; scrolled out
+ * of sight, the box takes its popup with it.  While a popup is open the wheel
  * is the popup's, as Qt gives it to the active popup: turned outside it,
  * nothing behind it scrolls (a scroll the compositor makes on its own would
  * carry the box a frame ahead of its popup).
@@ -21,12 +19,7 @@ import { token } from "./dom.js";
  * in (a combo's list over the popup that holds the combo). */
 type Open = { popup: HTMLElement; box: Element | null };
 
-// showPopover's options (Chromium 133+), which TypeScript's DOM library does not know yet.
-declare global { interface HTMLElement { showPopover(options?: { source?: HTMLElement }): void } }
-
-/** WebKit binds a popup to its box only from macOS 26 on, and not with every rule of fluent.css. On a Mac its place is
- * therefore set here, by the same rules and again in every frame while it is open. */
-const bound = CSS.supports("appearance", "base-select");
+/** Below the box, or above it: a .drop list on the side that placeDrop chose, any other where the window has room. */
 function place({ popup, box }: Open): void {
   if (!box) return;
   const at = box.getBoundingClientRect(), css = getComputedStyle(popup), drop = popup.classList.contains("drop");
@@ -34,12 +27,10 @@ function place({ popup, box }: Open): void {
   const { width, height } = popup.getBoundingClientRect(), gaps = parseFloat(css.marginTop) + parseFloat(css.marginBottom);
   const above = at.top - height - gaps, below = at.bottom;
   const up = drop ? popup.classList.contains("up") : below + height + gaps > innerHeight && above >= 0;
-  // Its left edge on the box's, or both right edges, whichever keeps it in the window.
+  // Its left edge on the box's, or both right edges, whichever keeps it in the window. A tree combo's ends on the right one.
   const sides = [at.left, at.right - width];
   if (popup.classList.contains("tree-combo-list")) sides.reverse();
-  const left = sides.find(x => x >= 0 && x + width <= innerWidth) ?? sides[0]!;
-  popup.style.setProperty("position-area", "none");
-  popup.style.left = `${left}px`;
+  popup.style.left = `${sides.find(x => x >= 0 && x + width <= innerWidth) ?? sides[0]!}px`;
   popup.style.top = `${up ? above : below}px`;
 }
 function follow(): void {
@@ -60,6 +51,10 @@ const boxes = new ResizeObserver(entries => {
     if (box.isConnected && (box.checkVisibility?.() ?? true)) continue;
     for (const open of opened()) if (open.box === box) hidePopup(open.popup);
   }
+});
+/** A box out of sight takes its popup along. */
+const sight = new IntersectionObserver(entries => {
+  for (const { target, isIntersecting } of entries) for (const open of opened()) if (open.box === target) open.popup.style.visibility = isIntersecting ? "" : "hidden";
 });
 
 const grabWheel = (event: WheelEvent): void => {
@@ -88,9 +83,10 @@ export function showPopup(popup: HTMLElement, box: Element | null): void {
   }
   if (!shown.length) addEventListener("wheel", grabWheel, { capture: true, passive: false });
   shown.push({ popup, box });
-  if (box) boxes.observe(box);
-  if (box instanceof HTMLElement) popup.showPopover({ source: box }); else popup.showPopover();
-  if (!bound && shown.length === 1) follow();
+  popup.style.visibility = "";
+  popup.showPopover();
+  if (box) { boxes.observe(box); sight.observe(box); }
+  if (shown.length === 1) follow(); else place({ popup, box });
 }
 
 /** Close `popup`, and first the popups that stand in it. */
@@ -113,7 +109,7 @@ function forget(popup: HTMLElement): void {
   const at = shown.findIndex(open => open.popup === popup);
   if (at < 0) return;
   const box = shown.splice(at, 1)[0]!.box;
-  if (box && !shown.some(open => open.box === box)) boxes.unobserve(box);
+  if (box && !shown.some(open => open.box === box)) { boxes.unobserve(box); sight.unobserve(box); }
   if (!shown.length) removeEventListener("wheel", grabWheel, { capture: true });
 }
 

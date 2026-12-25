@@ -1,4 +1,4 @@
-import { dropRoom, hintWidest, placeDrop, selectedFace } from "./combo.js";
+import { dropRoom, hintWidest, placeDrop } from "./combo.js";
 import { assign, element } from "./dom.js";
 import { hidePopup, isShown, showPopup } from "./popover.js";
 import { flattenTree, type FlatTreeGroup, type TreeGroup, type TreeLeaf } from "./tree_model.js";
@@ -55,7 +55,6 @@ type Mark = { id: string | null; top: number };
  * the operator's pick; `value =` / `setTree` project one and never emit. */
 export class TreeCombo {
   readonly root = element("select", "tree-combo");
-  private face = selectedFace(this.root);
   /** The box's empty value: the none row's words, else the placeholder. */
   private blank = new Option("", "");
   private list = element("div", "drop tree-combo-list");
@@ -75,7 +74,7 @@ export class TreeCombo {
 
   constructor(private changed: (key: string) => void, private placeholder = "") {
     this.blank.hidden = true;
-    this.root.replaceChildren(this.face, this.blank);
+    this.root.replaceChildren(this.blank);
     this.list.setAttribute("role", "tree");
     // The box's own list never opens: the tree is its drop-down, opened by a
     // press of the box and closed by a press while open.
@@ -111,7 +110,7 @@ export class TreeCombo {
       // Every choice is an option of the box, never listed by it: the closed box says
       // the picked one's text and is as wide as the widest it may say (v2 _collapsed_text_candidates).
       const options = this.groups.flatMap(group => group.leaves.map(leaf => { const option = new Option(leaf.text, leaf.key); option.hidden = true; return option; }));
-      this.root.replaceChildren(this.face, this.blank, ...options);
+      this.root.replaceChildren(this.blank, ...options);
       this.blank.text = none ?? this.placeholder;
       hintWidest(this.root, [this.placeholder, ...(none === null ? [] : [none]), ...options.map(option => option.text)], this.minimum);
       if (this.open) { this.render(); this.hold(marks); }

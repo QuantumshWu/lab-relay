@@ -94,7 +94,8 @@
   --kept-hover: #F0D5C1;            /* _mixed(ORANGE_TINT, ORANGE, 0.19): kept grid card under the pointer */
 
   /* ---- typography ------------------------------------------------------- */
-  --font-family: "Segoe UI", system-ui, sans-serif;            /* FONT */
+  /* FONT. Selawik is the free font with the widths of Segoe UI, for a system that has none; PingFang SC is as wide as the Chinese font of Windows. */
+  --font-family: "Segoe UI", Selawik, "PingFang SC", system-ui, sans-serif;
   /* fluent_font_size(): max(8, round(12 * fluent)) pt.  Qt asks the font
    * engine for a whole pixel size, qRound(pt * 96 / 72) (QFontPrivate::
    * engineForScript): 10 pt is a 13 px font, not 13.33. */

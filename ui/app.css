@@ -84,7 +84,7 @@ h1.step-title{margin:0;font-size:inherit}
 .receipt .row-txt{min-width:6em;color:var(--muted-ink)}
 .receipt .copy{max-width:76%;text-align:right}
 .extras{max-height:calc(100vh - var(--title-bar-h) - 5.8em);overflow-y:auto}
-.dialog .dialog-content.detail-dialog{min-width:calc(min(31em,72vw) + 2 * var(--side));max-width:calc(74vw + 2 * var(--side));max-height:62vh;display:flex;flex-direction:column;gap:1em;overflow-y:auto}
+.dialog .dialog-content.detail-dialog{min-width:calc(min(31em,72vw) + 2 * var(--side));max-width:calc(74vw + 2 * var(--side));max-height:62vh;gap:1em}
 .detail-dialog>*{flex:none}
 .qr-code{align-self:center;image-rendering:pixelated;max-width:min(18em,95%);max-height:40vh;object-fit:contain}
 #surface:has(.feishu-connect)>.chat-bar,
@@ -127,17 +127,6 @@ h1.step-title{margin:0;font-size:inherit}
 .review-list{display:flex;flex-direction:column;gap:var(--row-gap);min-width:0}
 .review-list input{flex:1;min-width:8em}
 .review-list .form{flex:1}
-/* WebView2 may omit ::picker-icon on a customizable select. Paint V3's
-   existing device-pixel mask on the containing FluentSettingRow. */
-.field-control:has(>select:only-child){position:relative}
-.field-control>select:only-child::picker-icon{display:none}
-.field-control:has(>select:only-child)::after{
-  content:"";position:absolute;pointer-events:none;inset-block:var(--edge);right:var(--edge);
-  width:var(--combo-width);background:var(--graphite);mask:var(--chevron-drop) 0 0 / 100% 100% no-repeat
-}
-.field-control:has(>select:only-child:disabled)::after{background:var(--placeholder)}
-/* Where a select cannot be drawn freely, as on a Mac, the system would put its own arrow beside this one. */
-@supports not (appearance:base-select){.field-control>select:only-child,input[type=search]{appearance:none}}
 .health{display:flex;align-items:center}
 
 #surface{min-width:0}
@@ -147,9 +136,8 @@ h1.step-title{margin:0;font-size:inherit}
 .target-picker>select{min-width:0!important}
 .chat-models{margin-inline-start:auto;max-width:100%}
 .conversation{
-  flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:var(--section-gap);padding-block:var(--section-gap);
-  --free:max(0px,calc(var(--side) - var(--bar)));--reach-end:min(var(--reach),var(--free));padding-inline:var(--side) var(--free);
-  animation:bar linear;animation-timeline:scroll(self)
+  flex:1;min-height:0;overflow:hidden scroll;display:flex;flex-direction:column;gap:var(--section-gap);padding-block:var(--section-gap);
+  --free:max(0px,calc(var(--side) - var(--scrollbar)));--reach-end:min(var(--reach),var(--free));padding-inline:var(--side) var(--free)
 }
 .conversation>*{flex:none;overflow-wrap:anywhere}
 .conversation .vbox:empty{display:none}
@@ -157,21 +145,18 @@ h1.step-title{margin:0;font-size:inherit}
 .composer{border-top:var(--edge) solid var(--divider)}
 .composer textarea{resize:none;min-height:0;max-height:23vh}
 .composer .note-long{font-size:.88em}
+/* A dialog keeps its width when the window becomes narrower, so what it holds reaches to its edges at least. */
 .dialog .dialog-content.settings-dialog,.dialog .dialog-content.import-dialog,.dialog .dialog-content.skill-dialog{
-  display:flex;flex-direction:column;gap:var(--row-gap);width:calc(min(34em,75vw) + 2 * var(--side));min-width:calc(100% + 2 * var(--side));max-height:70vh;overflow:auto
+  width:calc(min(34em,75vw) + 2 * var(--side));min-width:calc(100% + 2 * var(--side));max-height:70vh
 }
 .dialog .dialog-content.import-dialog{width:calc(min(47em,83vw) + 2 * var(--side))}
-/* A dialog keeps its width when the window becomes narrower, so what it holds reaches to its edges at least. */
-/* A dialog goes up and down, never sideways. The WebKit of macOS 15 counts the side of a box once more behind a part that
- * reaches to its edge, as these do. */
-dialog.dialog,.dialog .dialog-content{overflow-x:hidden!important}
 .import-dialog .review-list{min-height:0}
-.import-dialog .review-list>.ruled:not(.topics){overflow:auto;min-height:6em;max-height:48vh}
-/* A list that scrolls inside a part that may scroll too: the rule of .dialog-content once more, one level in. */
-.local-manager .local-resources,.audience-editor>.ruled,.import-dialog .review-list>.ruled:not(.topics),.import-dialog .chapter-list,.chat-picker>.chat-list{
-  --free-in:max(0px,calc(var(--free) - var(--bar)));--reach-end:min(var(--reach),var(--free-in));
-  margin-inline:calc(-1 * var(--side)) calc(-1 * var(--free));padding-inline:var(--side) var(--free-in);
-  overflow-x:hidden;animation:bar linear;animation-timeline:scroll(self)
+.review-list>.rolls{min-height:6em;max-height:48vh}
+/* A list that scrolls for its dialog. The track of its bar stands where the dialog's own would, which has none then. */
+.dialog-content:has(.rolls){--free:var(--side);overflow-y:auto}
+.rolls{
+  --track-side:max(0px,calc(var(--side) - var(--scrollbar)));--reach-end:min(var(--reach),var(--track-side));overflow:hidden scroll;
+  margin-inline:calc(-1 * var(--side)) calc(-1 * var(--free));padding-inline:var(--side) var(--track-side)
 }
 .import-dialog .check{max-width:77%}
 .import-dialog .list-row .copy{max-width:none;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
@@ -183,7 +168,7 @@ dialog.dialog,.dialog .dialog-content{overflow-x:hidden!important}
 .composer .segmented[hidden]{display:none}
 .import-dialog .topics .check{max-width:100%}
 
-@media(max-height:425px){
+@media(max-height:500px){
   .composer{padding-block:var(--row-gap)}
   .composer textarea{height:calc(var(--control) * 1.35)}
   .composer .note-long{display:none}
@@ -200,7 +185,7 @@ dialog.dialog,.dialog .dialog-content{overflow-x:hidden!important}
 .import-dialog .review-list .copy:empty,.import-dialog .note-long:empty{display:none}
 .import-dialog .review-list button[hidden]{display:none}
 
-.import-dialog .chapter-list{min-height:0;overflow-y:auto;max-height:58vh}
+.import-dialog .chapter-list{min-height:0;max-height:58vh}
 .import-dialog .chapter-list .copy{max-width:100%;white-space:pre-wrap;overflow-wrap:anywhere}
 .import-dialog .review-list .topics:empty{display:none}
 .import-dialog .review-list .topics .list-row{display:flex;flex-direction:column;gap:var(--row-gap)}
@@ -216,7 +201,7 @@ dialog.dialog,.dialog .dialog-content{overflow-x:hidden!important}
 .import-dialog .topics .topic-children .list-row{padding-block:var(--row-gap)}
 
 .chat-bar .manage-local{flex:0 0 auto;white-space:nowrap}
-.local-manager .local-resources{min-height:0;overflow-y:auto;max-height:47vh}
+.local-manager .local-resources{min-height:0;max-height:47vh}
 .local-manager .row-txt{flex:1;min-width:0;overflow-wrap:anywhere}
 .local-manager .note-long:empty{display:none}
 .local-manager .list-row .controls{flex-wrap:nowrap}
@@ -229,8 +214,8 @@ dialog.dialog,.dialog .dialog-content{overflow-x:hidden!important}
 .audience .controls .metric{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .audience .controls .note-long{flex-shrink:0}
 .audience-editor{min-width:0;min-height:0;gap:var(--row-gap)}
-.audience-editor>.ruled{margin-block:0;flex:0 1 29vh;min-height:5em;max-height:max-content;overflow-y:auto}
-.conversation .audience-editor>.ruled{flex:none;max-height:none;overflow:visible}
+.audience-editor>.ruled{margin-block:0;flex:none}
+.audience-editor>.rolls{flex:0 1 29vh;min-height:5em;max-height:max-content}
 .audience-editor .check{min-width:0;max-width:85%}
 .audience-editor .check .label{overflow-wrap:anywhere}
 .audience-editor>.controls>.note-long{white-space:normal;min-width:0;flex-shrink:1}
@@ -240,7 +225,7 @@ dialog.dialog,.dialog .dialog-content{overflow-x:hidden!important}
 .chat-picker input{flex:1;min-width:8em}
 .chat-picker .controls{flex-wrap:wrap}
 .chat-picker .controls .field-control{flex:0 1 auto}
-.dialog .dialog-content.chat-picker>.chat-list{min-height:6em;max-height:45vh;overflow-y:auto;margin-block:0}
+.chat-picker>.chat-list{min-height:6em;max-height:45vh;margin-block:0}
 .chat-picker .chat-list .list-row{display:flex;flex-direction:column;align-items:stretch;gap:2px}
 .chat-picker .chat-list .check{max-width:100%;justify-content:flex-start}
 .chat-picker .chat-list .check .words{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
@@ -285,22 +270,10 @@ dialog.dialog,.dialog .dialog-content{overflow-x:hidden!important}
   .local-manager .controls:has(+.robot-state) .spacer{display:none}
 }
 /* A very low window scrolls the dialog as a whole, its answer stays in view. */
-@media(max-height:425px){
-  .local-manager .local-resources,.audience-editor>.ruled,.import-dialog .review-list>.ruled:not(.topics),.import-dialog .chapter-list,
-  .dialog .dialog-content.chat-picker>.chat-list{flex:none;min-height:0;max-height:none;overflow:visible}
+@media(max-height:500px){
+  .dialog-content:has(.rolls){--free:max(0px,calc(var(--side) - var(--scrollbar)));overflow-y:scroll}
+  .dialog .rolls{flex:none;min-height:0;max-height:none;overflow:visible}
   .audience-editor,.import-dialog .review-list{flex:none}
   .study-actions{position:static}
   .local-manager .local-resources+.note-long{position:sticky;bottom:0;background:var(--surface)}
-}
-
-/* Before macOS 26 WebKit has no scroll timeline to tell that a bar is there. The room of the bar is then always kept,
- * so that the words end at the same edge with a bar and without: in the list where a dialog has one, else in the dialog. */
-@supports not (animation-timeline:scroll()){
-  .conversation{--bar:var(--scrollbar);overflow-y:scroll}
-  .dialog .dialog-content{--bar:var(--scrollbar);overflow-y:scroll!important}
-  @media not (max-height:425px){
-    .local-manager .local-resources,.audience-editor>.ruled,.import-dialog .review-list>.ruled:not(.topics),.import-dialog .chapter-list,.dialog .dialog-content.chat-picker>.chat-list{--bar:var(--scrollbar);overflow-y:scroll}
-    .conversation .audience-editor>.ruled{--bar:0px;overflow:visible}
-    .dialog .dialog-content:has(.local-resources,.audience-editor>.ruled,.review-list>.ruled:not(.topics),.chapter-list,.chat-list){--bar:0px;overflow-y:auto!important}
-  }
 }

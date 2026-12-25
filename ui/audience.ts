@@ -139,7 +139,7 @@ function audienceEditor(initial:Access,id:string,name:string,load:(query?:string
   tabs.setChoices([["users","成员"],["groups","群聊"]]);tabs.setCurrent(kind)
   const search=input("","",8192)
   search.type="search"
-  const list=ruledList("audience-list")
+  const list=ruledList(setup?"audience-list":"audience-list rolls")
   const add=action("添加 ID",addIds)
   const reload=action("刷新",()=>refresh(),"quiet")
   const save=action("保存",submit,"primary")

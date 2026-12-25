@@ -1,5 +1,0 @@
-/* Only for a Mac: tools/ui.mjs puts it after all other rules, together with the font that stands in for Segoe UI.
- * Chinese words are as wide in PingFang as in the font of Windows. Lines get the height that they have there (zlc/scale.ts),
- * and macOS draws words bolder unless told not to. */
-:root{--font-family:"Segoe UI","PingFang SC",system-ui,sans-serif}
-body{line-height:var(--line);-webkit-font-smoothing:antialiased}

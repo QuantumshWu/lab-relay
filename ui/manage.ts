@@ -59,7 +59,7 @@ export async function manageLocal(selected:string,onRemoved:(id:string)=>Promise
   let tab="robots",generation=0,changing=false
   const feedback=note(""),hint=note("")
   feedback.setAttribute("aria-live","polite")
-  const list=ruledList("local-resources")
+  const list=ruledList("local-resources rolls")
   const tabs=new Segmented(key=>{
     if(changing||key===tab)return
     tab=String(key);tabs.setCurrent(key);void load()

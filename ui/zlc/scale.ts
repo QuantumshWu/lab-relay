@@ -6,7 +6,6 @@
 // Fluent scale is resolve_fluent_auto_scale() of the Qt-logical available
 // screen.  Everything else in tokens.css derives from the two numbers set here,
 // plus the few lengths that only the font itself can answer.
-declare const __MAC__: boolean;
 (() => {
   const root = document.documentElement;
   const AUTO_SCALE_BASIS = [1280, 790], AUTO_SCALE_MARGIN = [48, 88];  // style.py
@@ -14,7 +13,8 @@ declare const __MAC__: boolean;
   const NUMBER_SAMPLE = "-1234567890.12345678";                       // qt_form._NUMBER_SAMPLE
   const SPIN_HINT_SAMPLE = "-123.456e-12";                              // FluentDoubleSpinBox.sizeHint
   const COUNT_SAMPLE = "10000";                                       // pulse/_layout.py COUNT_SAMPLE
-  const SEGOE_ASCENT = 2210 / 2048, SEGOE_DESCENT = 514 / 2048;         // Segoe UI's own table, in em
+  const FONTS = '"Segoe UI", Selawik, system-ui, sans-serif';
+  const ASCENT = 2210 / 2048, DESCENT = 514 / 2048;                     // Segoe UI's own table, in em: every line is as high as its lines
 
   const mask = (svg: string): string => `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
 
@@ -59,20 +59,19 @@ declare const __MAC__: boolean;
       // capitals on the control's middle -- floor(h / 2 + capHeight / 2 -
       // ascent + 0.5) -- and its baseline the engine's whole-px ascent below.
       // The font's outline metrics, read at 16x the size for their fractions:
-      context.font = `${16 * fontQt}px "Segoe UI", system-ui, sans-serif`;
+      context.font = `${16 * fontQt}px ${FONTS}`;
       const outline = context.measureText("H");
-      const ascentQt = __MAC__ ? SEGOE_ASCENT * fontQt : outline.fontBoundingBoxAscent / 16, capQt = outline.actualBoundingBoxAscent / 16;
+      const ascentQt = ASCENT * fontQt, capQt = outline.actualBoundingBoxAscent / 16;
       const lineAt = (height: number): number => (Math.floor(height / 2 + capQt / 2 - ascentQt + 0.5) + Math.round(ascentQt)) * qt;
       // This page's line box is Blink's whole CSS-px ascent + descent, centred
       // in its box less the bottom padding --cap-lift: the padding that puts
       // its baseline where v2's is in a control-high box.
-      context.font = `${fontPx}px "Segoe UI", system-ui, sans-serif`;
+      context.font = `${fontPx}px ${FONTS}`;
       const capital = context.measureText("H");
       const own = capital.fontBoundingBoxAscent + capital.fontBoundingBoxDescent;
-      // On a Mac another font stands in for Segoe UI (tools/ui.mjs). Its line box is made as high as this one (ui/mac.css).
-      const line = __MAC__ ? Math.round(SEGOE_ASCENT * fontPx) + Math.round(SEGOE_DESCENT * fontPx) : own;
+      const line = Math.round(ASCENT * fontPx) + Math.round(DESCENT * fontPx);
       const ascent = capital.fontBoundingBoxAscent + (line - own) / 2;
-      if (__MAC__) root.style.setProperty("--line", String(line / fontPx));
+      root.style.setProperty("--line", String(line / fontPx));
       const control = Math.max(22, Math.round(30 * fluent));
       const capLift = Math.max(0, control * qt - line - 2 * (lineAt(control) - ascent));
       root.style.setProperty("--cap-lift", `${capLift}px`);
@@ -98,7 +97,7 @@ declare const __MAC__: boolean;
       // _STEP_CHIP_SAMPLE, the chip every number width reserves room for: its
       // ink in the chip's font (0.8 of the field's, in the whole px Qt asks
       // for), up to a whole Qt px (_step_chip_metrics).  fluent/ink.ts draws the chips.
-      context.font = `${Math.round(Math.max(8, Math.round(12 * fluent)) * 0.8 * 4 / 3) * qt}px "Segoe UI", system-ui, sans-serif`;
+      context.font = `${Math.round(Math.max(8, Math.round(12 * fluent)) * 0.8 * 4 / 3) * qt}px ${FONTS}`;
       const chip = context.measureText("±0.0001");
       root.style.setProperty("--chip-sample-ink", `${Math.ceil((chip.actualBoundingBoxLeft + chip.actualBoundingBoxRight) / qt - 1e-6) * qt}px`);
     }
@@ -138,6 +137,6 @@ declare const __MAC__: boolean;
   }
   let resolution: MediaQueryList | null = null;
   apply();
-  // The font that the page brings itself is there a little later.
-  if (__MAC__) addEventListener("DOMContentLoaded", () => void document.fonts.load('16px "Segoe UI"').then(apply));
+  // A font that the page brings itself is there a little later.
+  addEventListener("DOMContentLoaded", () => void document.fonts.load(`16px ${FONTS}`).then(apply));
 })();
