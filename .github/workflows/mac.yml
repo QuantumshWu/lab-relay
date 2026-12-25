@@ -2,7 +2,6 @@ name: LabTwin for Mac
 on:
   push:
     branches: [macos]
-    paths-ignore: [tests/mac_probe.sh, .github/workflows/probe.yml]
 permissions:
   contents: read
 jobs:
