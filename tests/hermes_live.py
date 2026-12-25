@@ -115,7 +115,17 @@ async def done(limit):
         calm=0 if busy else calm+1
         await asyncio.sleep(.25)
 
+def started():
+    """The robot's own gateway. While it starts it would take the records away from this one."""
+    log=home/"logs/gateway.log"
+    return "Gateway housekeeping started" in (log.read_text("utf8","replace") if log.exists() else "").rpartition("Starting Hermes Gateway")[2]
+
 async def main():
+    now=time.monotonic()
+    while not started():
+        assert time.monotonic()-now<600,"The robot's own gateway has not started"
+        await asyncio.sleep(1)
+    print(f"PASS: the robot's own gateway has started, {time.monotonic()-now:.0f} s more")
     # The gateway of a robot keeps waiting messages in this queue.
     from gateway import run_runtime,runtime_ownership
     type(runtime_ownership.process_ownership).owns=lambda self,home:True

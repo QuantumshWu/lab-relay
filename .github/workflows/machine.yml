@@ -1,0 +1,50 @@
+name: The machine itself
+on:
+  push:
+    branches: [macos]
+    paths: [.github/workflows/machine.yml]
+permissions:
+  contents: read
+jobs:
+  # Programs crash now and then in the Linux of GitHub's Mac. Here nothing of LabTwin runs.
+  machine:
+    strategy:
+      fail-fast: false
+      matrix:
+        what: [python, image]
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    steps:
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: kept
+          key: engine-1.0.4-2.0.1-r13-2
+      - run: |
+          zstd -dc kept/engine.tar.zst | tar -C "$HOME" -xSf -; export PATH="$HOME/engine/bin:$PATH" DOCKER_HOST="unix://$HOME/.colima/default/docker.sock"; colima start 2>&1 | tail -2
+          sysctl -n machdep.cpu.brand_string kern.hv_support hw.ncpu; colima ssh -- sh -c 'uname -r; nproc; grep -m1 "model name" /proc/cpuinfo'
+          if [ "$WHAT" = python ]; then image=python:3.14-slim; py=python; docker pull -q $image; else image=$(docker images --format '{{.Repository}}:{{.Tag}}' | head -1); py=/opt/hermes/.venv/bin/python; fi
+          cat > work.py <<'PY'
+          import glob,os,random,subprocess,sys,sysconfig,time
+          if len(sys.argv)>1:
+              # One program: reads modules without their compiled form, as at the first start.
+              names=[n for n in sorted(sys.stdlib_module_names) if n not in ("antigravity","this","idlelib","turtle","turtledemo","tkinter")]
+              random.Random(int(sys.argv[1])).shuffle(names)
+              for n in names[:120]:
+                  try:__import__(n)
+                  except (ImportError,OSError,RuntimeError):pass
+              for f in glob.glob(sysconfig.get_path("stdlib")+"/*.py")[:80]:
+                  try:compile(open(f,"rb").read(),f,"exec")
+                  except (SyntaxError,ValueError):pass
+              sys.stdout.flush();os._exit(0)
+          end,n,bad=time.time()+1500,0,[]
+          while time.time()<end:
+              some=[subprocess.Popen([sys.executable,"-X","faulthandler","-X","pycache_prefix=/nowhere","-B",__file__,str(n+k)],stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,text=True) for k in range(6)]
+              for p in some:
+                  said=p.communicate()[1];n+=1
+                  if p.returncode:bad.append(p.returncode);print(n,"exit",p.returncode,said[-1500:],flush=True)
+          print(f"{n} programs, {len(bad)} crashed {bad}",flush=True)
+          PY
+          docker run --rm -i --user 65534 --entrypoint "$py" -e HOME=/tmp -v "$PWD/work.py:/work.py:ro" "$image" --version; docker create --name one --entrypoint "$py" -e HOME=/tmp "$image" /tmp/work.py >/dev/null; docker cp work.py one:/tmp/work.py; docker start -a one
+          echo "what the Linux says"; colima ssh -- sudo dmesg --ctime | grep -iE "segfault|general protection|trap |mce|rcu|bug" | cut -c1-260 | tail -40
+        env:
+          WHAT: ${{ matrix.what }}
