@@ -101,7 +101,12 @@ class Instance:
         command="test ! -e /opt/data/.env && test ! -e /var/run/docker.sock && test -x /workspace/.venv/bin/pip && "
         command+='test "$(cat /references/selected.txt)" = '+self.name+' && ! (touch /references/probe 2>/dev/null) && '
         if save:command+="printf '%s' "+self.name+" > /workspace/test-marker && "
-        payload=json.dumps({"command":command+"cat /workspace/test-marker","timeout":STEP})
+        data=self.job(scope,uid,command+"cat /workspace/test-marker",STEP)
+        require(data.get("status")==0 and data.get("uid")==uid and data["output"].strip()==self.name,"Mixed work data "+json.dumps(data)[:900])
+        require(ask({"file":"test-marker"})["data"]==base64.b64encode(self.name.encode()).decode(),"Artifact mismatch")
+    def job(self,scope,uid,command,seconds):
+        """A command of a member, as native/src/runner.rs starts it."""
+        payload=json.dumps({"command":command,"timeout":seconds})
         def private(role,sub,dest,ro=False):
             return ["--mount",f"type=volume,source={self.name}_{role},destination={dest},volume-subpath={sub},volume-nocopy"+(",readonly" if ro else "")]
         args=["run","--rm","--pull","never","--network","none","-i","--user","0:0",
@@ -112,9 +117,7 @@ class Instance:
               "--mount",f"type=bind,source={self.root/'resources'},destination=/references,readonly",
               *(w for f in ("runner.py","layer.py") for w in ("--mount",f"type=bind,source={self.root/'policy'/f},destination=/opt/labrelay/root/{f},readonly")),
               "--entrypoint","/usr/bin/python3",TAG,"-IBS","/opt/labrelay/root/runner.py"]
-        data=json.loads(subprocess.check_output([DOCKER,*ENGINE,*args],input=payload.encode(),timeout=4*STEP))
-        require(data.get("status")==0 and data.get("uid")==uid and data["output"].strip()==self.name,"Mixed work data "+json.dumps(data)[:900])
-        require(ask({"file":"test-marker"})["data"]==base64.b64encode(self.name.encode()).decode(),"Artifact mismatch")
+        return json.loads(subprocess.check_output([DOCKER,*ENGINE,*args],input=payload.encode(),timeout=4*max(STEP,seconds)))
     def tell(self):
         """Why did it fail? The identity in these containers is made up."""
         for cid in docker("ps","-aq","--filter",f"label=com.docker.compose.project={self.name}").split():
