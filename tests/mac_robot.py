@@ -76,7 +76,8 @@ def bind(root):
     """Instead of the scan with a phone. The network of this robot leads nowhere."""
     key=hashlib.sha256(f"LabTwin-owner-v1\0{APP_ID}\0{PERSON}".encode()).hexdigest()
     with (root/"state/.env").open("a") as env:env.write(f"\nFEISHU_APP_ID={APP_ID}\nFEISHU_APP_SECRET=local_qa_only\nFEISHU_ALLOWED_USERS={PERSON}\n")
-    (root/"state/config.yaml").write_text("model: {default: local}\n")
+    # Hermes ends after some minutes without Feishu, and Docker starts it again. Here that would only cut a question in two.
+    (root/"state/config.yaml").write_text("model: {default: local}\ngateway: {on_all_adapters_down: stay_alive}\n")
     (root/".labtwin-owner").write_text(key)
     (root/"access/members.json").write_text(json.dumps(dict(users=[],groups=["oc_qa_test"],operators=[],admins=[],blocked=[],
         tenant="",sandbox=True,computer=True,issuer=key)))
