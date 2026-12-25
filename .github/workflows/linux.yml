@@ -1,0 +1,40 @@
+name: The same on Linux
+on:
+  push:
+    branches: [macos]
+    paths: [.github/workflows/linux.yml]
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: |
+          image=$(python3 -c 'import json;x=json.load(open("assets/image/channel.json"));print(x["repository"]+"@"+x["digest"])'); docker pull -q "$image"; py=/opt/hermes/.venv/bin/python; uname -r; grep -m1 "model name" /proc/cpuinfo; nproc
+          cat > work.py <<'PY'
+          import glob,os,random,subprocess,sys,sysconfig,time
+          if len(sys.argv)>1:
+              # One program: reads modules without their compiled form, as at the first start.
+              names=[n for n in sorted(sys.stdlib_module_names) if n not in ("antigravity","this","idlelib","turtle","turtledemo","tkinter")]
+              random.Random(int(sys.argv[1])).shuffle(names)
+              for n in names[:120]:
+                  try:__import__(n)
+                  except (ImportError,OSError,RuntimeError):pass
+              for f in glob.glob(sysconfig.get_path("stdlib")+"/*.py")[:80]:
+                  try:compile(open(f,"rb").read(),f,"exec")
+                  except (SyntaxError,ValueError):pass
+              sys.stdout.flush();os._exit(0)
+          end,n,bad=time.time()+1500,0,[]
+          while time.time()<end:
+              some=[subprocess.Popen([sys.executable,"-X","faulthandler","-X","pycache_prefix=/nowhere","-B",__file__,str(n+k)],stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,text=True) for k in range(6)]
+              for p in some:
+                  said=p.communicate()[1];n+=1
+                  if p.returncode:bad.append(p.returncode);print(n,"exit",p.returncode,said[-1500:],flush=True)
+          print(f"{n} programs, {len(bad)} crashed {bad}",flush=True)
+          PY
+          docker create --name one --cpus 3 --entrypoint "$py" -e HOME=/tmp "$image" /tmp/work.py >/dev/null; docker cp work.py one:/tmp/work.py; docker start -a one
+          sudo dmesg --ctime | grep -iE "segfault|general protection|trap " | cut -c1-260 | tail -20
