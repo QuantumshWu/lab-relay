@@ -109,6 +109,12 @@ class Instance:
         data=json.loads(subprocess.check_output([DOCKER,*ENGINE,*args],input=payload.encode(),timeout=120))
         require(data.get("status")==0 and data.get("uid")==uid and data["output"].strip()==self.name,"Mixed work data")
         require(ask({"file":"test-marker"})["data"]==base64.b64encode(self.name.encode()).decode(),"Artifact mismatch")
+    def tell(self):
+        """Why did it fail? The identity in these containers is made up."""
+        for cid in docker("ps","-aq","--filter",f"label=com.docker.compose.project={self.name}").split():
+            print(docker("inspect",cid,"--format",'== {{.Name}} {{.State.Status}}, exit {{.State.ExitCode}}, OOM {{.State.OOMKilled}}, {{.State.StartedAt}} to {{.State.FinishedAt}}').strip())
+            r=subprocess.run([DOCKER,*ENGINE,"logs","--tail","60",cid],capture_output=True,encoding="utf-8",errors="replace",timeout=60,**HIDDEN)
+            print("\n".join("  "+x[:260] for x in (r.stdout+r.stderr).splitlines()),flush=True)
     def close(self):
         if self.created:
             self.compose("down","--timeout","10","-v")
@@ -157,6 +163,9 @@ if __name__=="__main__":
             a.check_isolation(bodies[0])
             require(a.compose("ps","-q","hermes").strip()==one,"First instance changed")
             print("PASS: cold reload after knowledge replacement, state persisted, first instance untouched")
+        except BaseException:
+            for obj in instances:obj.tell()
+            raise
         finally:
             for obj in reversed(instances):obj.close()
     print("PASS: removed disposable projects only, no production tenant or model calls")

@@ -7,12 +7,12 @@ const BUSY:&str="环境准备正在进行。请处理 Docker Desktop 的窗口�
 static AT_WORK:AtomicBool=AtomicBool::new(false);
 
 #[derive(Default)]
-struct Facts{app:bool,installed:bool,compose:bool,engine:bool,denied:bool,launched:bool}
+struct Facts{app:bool,installed:bool,compose:bool,engine:bool,late:bool,denied:bool,launched:bool}
 impl Facts{
     fn collect()->Self{
         let docker=crate::docker::handle("probe",&json!({})).unwrap_or(Value::Null);
         let mut f=Self{app:super::docker::app().is_some(),installed:docker["installed"]==true,compose:docker["compose"]==true,
-            engine:docker["engine"]==true,denied:docker["permissionDenied"]==true,launched:false};
+            engine:docker["engine"]==true,late:docker["late"]==true,denied:docker["permissionDenied"]==true,launched:false};
         f.launched=f.app&&!f.engine&&super::system("/usr/bin/pgrep").args(["-f","/Docker.app/Contents/MacOS/"]).output().is_ok_and(|o|o.status.success());
         f
     }
@@ -21,6 +21,7 @@ impl Facts{
         if self.denied{return ("manual",super::docker::DENIED)}
         if !self.app{return ("manual",super::docker::MISSING)}
         if self.launched{return ("manual","Docker Desktop 已打开。请本人查看首次使用协议或启动提示，等引擎就绪后点「续办」。")}
+        if self.late{return ("manual",crate::docker::SLOW)}
         if self.installed&&self.compose{return ("docker_start","可打开现有 Docker Desktop。首次使用协议需本人阅读决定，启动后点「续办」。")}
         ("manual","Docker Desktop 的命令行或 Compose 不完整。请从 Docker 官网重新下载安装。")
     }
@@ -67,5 +68,6 @@ fn every_state_of_docker_has_its_next_step(){
     assert_eq!(next(Facts{engine:true,..there()}),"ready");
     assert_eq!(next(Facts{denied:true,..there()}),"manual");
     assert_eq!(next(Facts{compose:false,..there()}),"manual");
+    assert_eq!(Facts{compose:false,late:true,..there()}.next().1,crate::docker::SLOW);
     assert_eq!(Facts{launched:true,..there()}.value()["starting"],true);
 }

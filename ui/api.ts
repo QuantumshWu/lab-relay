@@ -40,6 +40,6 @@ export async function smoke(){
     const list=await api<Instance[]>("list")
     ok=last.notes.trim()===p.notes.trim()&&last.version===3&&entry?.body===skill.body&&
         list.length===2&&next.notes==="独立实例"&&next.runtimeCurrent&&help.text.includes("LabTwin")&&
-        !(await api<Skill[]>("skills",{id:next.id})).length&&!!document.querySelector('#surface')&&document.querySelectorAll('.title-bar').length===(document.documentElement.classList.contains('mac')?0:1)&&!document.querySelector('.header')
+        !(await api<Skill[]>("skills",{id:next.id})).length&&!!document.querySelector('#surface')&&document.querySelectorAll('.title-bar').length===1&&!document.querySelector('.header')
   }finally{window.ipc!.postMessage(JSON.stringify({op:'exit',args:{ok}}))}
 }

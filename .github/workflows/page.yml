@@ -26,7 +26,8 @@ jobs:
           LABRELAY_PAGE_ENGINE: webkit
           PLAYWRIGHT_HOST_PLATFORM_OVERRIDE: ${{ matrix.playwright == '1.45.1' && 'mac14-arm64' || 'mac15-arm64' }}
         run: |
-          python3 -m venv "$RUNNER_TEMP/tools" && . "$RUNNER_TEMP/tools/bin/activate"
+          # The oldest one does not install in the newest Python.
+          "$(ls -d "$RUNNER_TOOL_CACHE"/Python/3.12.*/*/bin/python3 | tail -1)" -m venv "$RUNNER_TEMP/tools" && . "$RUNNER_TEMP/tools/bin/activate"
           pip install --quiet playwright==${{ matrix.playwright }} && playwright install webkit 2>&1 | tail -2
           python3 -B tests/render.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

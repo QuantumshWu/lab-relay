@@ -8,20 +8,22 @@
 import { element } from "./fluent/index.js";
 
 export type CaptionState = { hover: string | null; pressed: string | null; maximized: boolean; width?: number };
+/** How high a Mac makes a title bar, and where its own three buttons end. */
+export type MacCaption = { height: number; buttons: number };
 
 export class TitleBar {
   readonly root = element("div", "title-bar");
   private title = element("span", "title-bar-title");
   private buttons = new Map<string, HTMLElement>();
 
-  constructor() {
+  constructor(own: boolean) {
     const mark = element("img", "title-bar-mark");
     const icon = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><path fill="#1856b1" d="M2 8 12 2l10 6v6l-10-6-5 3v10l5 3 5-3v6l-5 3-10-6Z"/><path fill="#059691" d="M30 24 20 30l-10-6v-6l10 6 5-3V11l-5-3-5 3V5l5-3 10 6Z"/></svg>';
     mark.src = "data:image/svg+xml," + encodeURIComponent(icon);
     mark.alt = "";
     mark.draggable = false;
     this.root.append(mark, this.title);
-    for (const name of ["minimize", "maximize", "close"]) {
+    if (own) for (const name of ["minimize", "maximize", "close"]) {
       const button = element("div", `title-bar-button ${name}`);
       const glyph = element("span", "glyph");
       // The restore glyph's window behind ends in a short stroke left of its corner.
@@ -33,7 +35,13 @@ export class TitleBar {
     this.title.textContent = "LabTwin v" + __VERSION__;
   }
 
-  accept(caption: CaptionState): void {
+  accept(caption: CaptionState | MacCaption): void {
+    if ("buttons" in caption) {
+      const style = document.documentElement.style;
+      style.setProperty("--title-bar-h", `${caption.height}px`);
+      style.setProperty("--mac-buttons", `${caption.buttons}px`);
+      return;
+    }
     for (const [name, button] of this.buttons) {
       button.classList.toggle("hover", caption.hover === name && caption.pressed !== name);
       button.classList.toggle("pressed", caption.pressed === name);

@@ -21,8 +21,8 @@ windows-sys = {version = "=0.61.2", features = ["Win32_Foundation", "Win32_Stora
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"
 objc2 = "0.6"
-objc2-app-kit = {version = "0.3", default-features = false, features = ["std","NSApplication","NSEvent","NSMenu","NSMenuItem","NSResponder","NSWindow"]}
-objc2-foundation = {version = "0.3", default-features = false, features = ["std","NSAppleEventDescriptor","NSAppleEventManager","NSArray","NSObject","NSString"]}
+objc2-app-kit = {version = "0.3", default-features = false, features = ["std","objc2-core-foundation","NSApplication","NSButton","NSControl","NSEvent","NSMenu","NSMenuItem","NSResponder","NSView","NSWindow"]}
+objc2-foundation = {version = "0.3", default-features = false, features = ["std","NSAppleEventDescriptor","NSAppleEventManager","NSArray","NSGeometry","NSObject","NSString","NSUserDefaults"]}
 
 [profile.release]
 strip = "symbols"

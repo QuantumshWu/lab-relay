@@ -5,7 +5,7 @@ The Feishu account and the model are made up, and the robot has no way out to th
 import hashlib,json,os,shutil,subprocess,sys,time
 from pathlib import Path
 from model_client import Server
-from windows_runtime import PY,docker
+from windows_runtime import DOCKER,ENGINE,PY,docker
 
 HERE,HOME=Path(__file__).resolve().parent,Path.home()
 ROBOTS=HOME/"Library/Application Support/LabTwin/robots"
@@ -52,7 +52,7 @@ def deploy():
     until("The choice",lambda:seen("已选 2 项"),30)
     subprocess.run(["pbcopy"],input="机器人名称：R81 助手\nSample R81 measured 37 ohm.",text=True,check=True,env=dict(os.environ,LANG="en_US.UTF-8"))
     click("对话");look("key","v","command");shot("11-before")
-    start=time.monotonic();click("部署");until("The choice of a Feishu app",lambda:seen("复用已有应用"),150)
+    start=time.monotonic();click("部署");until("The choice of a Feishu app",lambda:seen("复用已有应用"),400)
     print(f"PASS: the window made a robot in {time.monotonic()-start:.0f} s",flush=True)
     shot("12-binding");click("稍后绑定");until("The saved robot",lambda:seen("续办"),40)
     return next(p for p in ROBOTS.iterdir() if (p/"compose.yaml").is_file())
@@ -88,7 +88,13 @@ def ask(server,project,name):
 if __name__=="__main__":
     assert os.environ.get("GITHUB_ACTIONS")=="true","Only for a Mac that is thrown away afterwards."
     APP,OUT,TOOLS=(Path(p).resolve() for p in sys.argv[1:4])
+    def tell():
+        for cid in docker("ps","-aq").split():
+            print(docker("inspect",cid,"--format","== {{.Name}} {{.State.Status}}, exit {{.State.ExitCode}}, OOM {{.State.OOMKilled}}, {{.State.StartedAt}} to {{.State.FinishedAt}}").strip())
+            r=subprocess.run([str(DOCKER),*ENGINE,"logs","--tail","60",cid],capture_output=True,text=True,timeout=60)
+            print("\n".join("  "+x[:260] for x in (r.stdout+r.stderr).splitlines()),flush=True)
     with Server() as server:
+      try:
         material(server,TOOLS);opened();print(look("deny"))
         root=deploy();project=bind(root)
         click("管理");until("The robot in the list",lambda:seen("R81 助手","启动"),40);shot("13-stopped")
@@ -122,3 +128,5 @@ if __name__=="__main__":
         until("The end of the channel",lambda:not hosts() and not (root/"model.ready").exists(),90)
         print("PASS: the channel ends with the robot")
         look("key","q","command")
+      except BaseException:
+        tell();raise

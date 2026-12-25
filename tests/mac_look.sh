@@ -37,6 +37,7 @@ time start open "$app"
 for n in $(seq 40); do case "$(look bounds)" in *,*) break;; esac; sleep 0.5; done
 shot 01-first 4; look tree | head -60
 screencapture -x "$out/02-desktop.png"
+say "title bar"; look drag 60 40; look double; shot 02-large 1; look double
 say "menu"; osascript -e 'tell application "System Events" to tell process "LabTwin" to get name of every menu item of every menu of (menu bar items 2 thru -1 of menu bar 1)'
 
 for page in 配置助手 机器人模型 管理 选择记忆与技能; do

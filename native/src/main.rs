@@ -180,7 +180,7 @@ fn boot()->Result<(),String>{
       p
     }else{data()?};
     let events=EventLoopBuilder::<Signal>::with_user_event().build();
-    let window=WindowBuilder::new().with_title(concat!("LabTwin v",env!("CARGO_PKG_VERSION"))).with_visible(false)
+    let window=frame::shape(WindowBuilder::new()).with_title(concat!("LabTwin v",env!("CARGO_PKG_VERSION"))).with_visible(false)
       .with_inner_size(LogicalSize::new(750.,555.)).with_min_inner_size(LogicalSize::new(460.,340.))
       .build(&events).map_err(|_|"无法创建桌面窗口。")?;
     let caption_proxy=events.create_proxy();

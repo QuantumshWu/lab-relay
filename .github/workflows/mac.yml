@@ -69,7 +69,9 @@ jobs:
   robots:
     needs: app
     runs-on: macos-15-intel
-    timeout-minutes: 45
+    timeout-minutes: 100
+    env:
+      KEPT: engine-1.0.4-2.0.1-r13-1
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -78,10 +80,23 @@ jobs:
         with:
           name: LabTwin-macos
           path: dist/mac
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        id: kept
+        with:
+          path: kept
+          key: ${{ env.KEPT }}
       - name: Robots in a real Linux engine
-        run: bash tests/mac_docker.sh dist/mac/LabTwin-macos.zip pictures
+        run: bash tests/mac_docker.sh dist/mac/LabTwin-macos.zip pictures kept
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
           name: robots
           path: pictures
+      - name: Keep the engine for the next trial
+        if: always() && steps.kept.outputs.cache-hit != 'true'
+        run: bash tests/mac_docker.sh keep kept
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        if: always() && steps.kept.outputs.cache-hit != 'true' && hashFiles('kept/engine.tar.zst') != ''
+        with:
+          path: kept
+          key: ${{ env.KEPT }}

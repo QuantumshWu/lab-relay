@@ -1,10 +1,10 @@
-//! The window has the title bar of macOS. This adds the menu, without which neither Command+C and Command+V nor Command+Q
-//! would do anything, and the question before the program ends.
-use objc2::{ffi,msg_send,rc::Retained,runtime::{AnyObject,Imp,Sel},sel,MainThreadMarker,MainThreadOnly};
-use objc2_app_kit::{NSApplication,NSEventModifierFlags,NSMenu,NSMenuItem,NSWindow};
-use objc2_foundation::{NSAppleEventDescriptor,NSAppleEventManager,NSString};
-use serde_json::Value;
-use tao::{platform::macos::WindowExtMacOS,window::Window};
+//! The page draws the title bar, as on Windows, and macOS lays its three buttons over it. This moves the window. It also adds
+//! the menu, without which neither Command+C and Command+V nor Command+Q would do anything, and the question before the program ends.
+use objc2::{define_class,ffi,msg_send,rc::Retained,runtime::{AnyObject,Imp,Sel},sel,MainThreadMarker,MainThreadOnly};
+use objc2_app_kit::{NSApplication,NSAutoresizingMaskOptions,NSEvent,NSEventModifierFlags,NSMenu,NSMenuItem,NSView,NSWindow,NSWindowButton};
+use objc2_foundation::{NSAppleEventDescriptor,NSAppleEventManager,NSPoint,NSRect,NSSize,NSString,NSUserDefaults};
+use serde_json::{Value,json};
+use tao::{platform::macos::{WindowBuilderExtMacOS,WindowExtMacOS},window::{Theme,Window,WindowBuilder}};
 
 const NO:&str="无法创建窗口菜单。";
 
@@ -23,6 +23,37 @@ extern "C-unwind" fn may_end(_:&AnyObject,_:Sel,app:&NSApplication)->usize{
     window.performClose(None);
     0
 }
+
+define_class!(
+    /// It lies over the title bar of the page.
+    // SAFETY: NSView asks nothing of the classes that are made from it, and this one has no Drop.
+    #[unsafe(super(NSView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "LabTwinBand"]
+    struct Band;
+    impl Band{
+        #[unsafe(method(acceptsFirstMouse:))]
+        fn accepts_first_mouse(&self,_:Option<&NSEvent>)->bool{true}
+        #[unsafe(method(mouseDown:))]
+        fn mouse_down(&self,event:&NSEvent){
+            let Some(window)=self.window()else{return};
+            if event.clickCount()!=2{return window.performWindowDragWithEvent(event)}
+            // The person chooses in the settings of macOS what a double click does.
+            match NSUserDefaults::standardUserDefaults().stringForKey(&NSString::from_str("AppleActionOnDoubleClick")).map(|s|s.to_string()).as_deref(){
+                Some("Minimize")=>window.performMiniaturize(None),
+                Some("None")=>{}
+                _=>window.performZoom(None),
+            }
+        }
+    }
+);
+/// The page is light, also where macOS is dark.
+pub fn shape(window:WindowBuilder)->WindowBuilder{
+    window.with_theme(Some(Theme::Light)).with_titlebar_transparent(true).with_title_hidden(true).with_fullsize_content_view(true)
+}
+// SAFETY: the pointer is the NSWindow of a window that is there.
+fn native(window:&Window)->Option<Retained<NSWindow>>{unsafe{Retained::retain(window.ns_window().cast())}}
+fn height(own:&NSWindow)->f64{own.frame().size.height-own.contentLayoutRect().size.height}
 
 pub fn install(window:&Window,_:impl Fn(Value)+'static)->Result<(),String>{
     let main=MainThreadMarker::new().ok_or(NO)?;
@@ -62,13 +93,27 @@ pub fn install(window:&Window,_:impl Fn(Value)+'static)->Result<(),String>{
     let windows=menu("窗口",&[("最小化",sel!(performMiniaturize:),"m"),("缩放",sel!(performZoom:),""),line,("关闭",sel!(performClose:),"w")]);
     app.setMainMenu(Some(&bar));
     app.setWindowsMenu(Some(&windows));
-    // SAFETY: the pointer is the NSWindow of a window that is there.
-    let own:Retained<NSWindow>=unsafe{Retained::retain(window.ns_window().cast())}.ok_or(NO)?;
+    let own=native(window).ok_or(NO)?;
     // A second tab would hold a window that does not exist.
     let _:()=unsafe{msg_send![&own,setTabbingMode:2isize]};
     Ok(())
 }
-/// Nothing lies over the page here.
-pub fn raise(_:&Window){}
-/// The page draws no title bar of its own.
-pub fn caption(_:&Window)->Option<Value>{None}
+/// Once the page is there, the band is laid over it. macOS keeps it in its place from then on.
+pub fn raise(window:&Window){
+    let (Some(main),Some(own))=(MainThreadMarker::new(),native(window))else{return};
+    let Some(page)=own.contentView().filter(|p|!p.subviews().is_empty())else{return};
+    if page.subviews().iter().any(|v|v.downcast_ref::<Band>().is_some()){return}
+    let (size,high)=(page.bounds().size,height(&own));
+    let (top,free)=if page.isFlipped(){(0.,NSAutoresizingMaskOptions::ViewMaxYMargin)}else{(size.height-high,NSAutoresizingMaskOptions::ViewMinYMargin)};
+    // SAFETY: this is how every view is made.
+    let band:Retained<Band>=unsafe{msg_send![Band::alloc(main),initWithFrame:NSRect::new(NSPoint::new(0.,top),NSSize::new(size.width,high))]};
+    band.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable|free);
+    page.addSubview(&band);
+}
+/// How high macOS makes a title bar, and where its buttons end.
+pub fn caption(window:&Window)->Option<Value>{
+    let own=native(window)?;
+    let last=own.standardWindowButton(NSWindowButton::ZoomButton)?;
+    let place=last.convertRect_toView(last.bounds(),None);
+    Some(json!({"height":height(&own),"buttons":place.origin.x+place.size.width}))
+}

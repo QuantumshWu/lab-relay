@@ -26,6 +26,10 @@ const LIST_FORMAT: &str = concat!(
     "{{.Label \"com.docker.compose.project.config_files\"}}"
 );
 
+const LATE:&str="Docker 操作超时，最终状态未知。请检查引擎和实例状态后再试。";
+/// A PC under load answers late. That says nothing about what is installed.
+pub const SLOW:&str="Docker 很久没有回答，电脑可能正忙。请稍等一会儿再试。";
+
 fn cli(exe: &Path) -> Command {
     let mut command = Command::new(exe);
     let bin = exe.parent().expect("Docker executable has a parent");
@@ -77,7 +81,7 @@ fn watched(cmd:&mut Command,seconds:u64,stdin:Stdio,cap:usize,look:&mut dyn FnMu
         if began.elapsed() > Duration::from_secs(seconds) {
             let _ = child.kill();
             let _ = child.wait();
-            return Err("Docker 操作超时，最终状态未知。请检查引擎和实例状态后再试。".into());
+            return Err(LATE.into());
         }
         look();
         thread::sleep(Duration::from_millis(70));
@@ -104,7 +108,7 @@ fn permission_denied(output:&Capture)->bool{
         .iter().any(|word|diagnostic.contains(word))
 }
 fn engine(exe:&Path)->Res<()>{
-    let out=hidden(cli(exe).args(["info","--format","{{.OSType}}|{{.OperatingSystem}}"]),15)?;
+    let out=hidden(cli(exe).args(["info","--format","{{.OSType}}|{{.OperatingSystem}}"]),30)?;
     if out.success() && out.out.trim()=="linux|Docker Desktop"{return Ok(())}
     Err(if permission_denied(&out){PIPE_DENIED}else{NO_ENGINE}.into())
 }
@@ -113,14 +117,18 @@ fn probe() -> Value {
     let Some(exe) = executable() else {
         return json!({"installed":false,"compose":false,"engine":false,"detail":NOT_INSTALLED});
     };
-    let compose = hidden(cli(&exe).args(["compose","version","--short"]),12)
-        .is_ok_and(|r| r.success() && !r.out.trim().is_empty());
-    let result=engine(&exe);
+    let (compose,result)=thread::scope(|both|{
+        let compose=both.spawn(||hidden(cli(&exe).args(["compose","version","--short"]),30));
+        let engine=engine(&exe);
+        (compose.join().unwrap_or_else(|_|Err(LATE.into())),engine)
+    });
+    let late=[compose.as_ref().err(),result.as_ref().err()].into_iter().flatten().any(|e|e==LATE);
+    let compose=compose.is_ok_and(|r| r.success() && !r.out.trim().is_empty());
     let available=result.is_ok();
     let denied=result.as_ref().err().map(String::as_str)==Some(PIPE_DENIED);
-    let detail = if denied{PIPE_DENIED}else if !compose {"未检测到 Docker Compose 插件。请检查 Docker Desktop 的安装。"}
+    let detail = if denied{PIPE_DENIED}else if late{SLOW}else if !compose {"未检测到 Docker Compose 插件。请检查 Docker Desktop 的安装。"}
         else if !available {NO_ENGINE} else {"Docker Desktop、Compose 和本机 Linux 引擎就绪。"};
-    json!({"installed":true, "compose":compose,"engine":available,"permissionDenied":denied,"detail":detail})
+    json!({"installed":true, "compose":compose,"engine":available,"late":late,"permissionDenied":denied,"detail":detail})
 }
 
 #[derive(Debug)]

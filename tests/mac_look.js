@@ -1,4 +1,4 @@
-// Eyes and a hand for the tests on a Mac: osascript -l JavaScript mac_look.js tree | bounds | front | click <text> | close | deny | key <letter> [command] | type <text>
+// Eyes and a hand for the tests on a Mac: osascript -l JavaScript mac_look.js tree | bounds | front | click <text> | drag <right> <down> | double | close | deny | key <letter> [command] | type <text>
 ObjC.import("CoreGraphics")
 function run(args){
   const events=Application("System Events"),app=events.processes.byName("LabTwin")
@@ -16,6 +16,20 @@ function run(args){
     }
   }
   const [what,...rest]=args
+  // The middle of the title bar.
+  if(what==="drag"||what==="double"){
+    app.frontmost=true;delay(0.5)
+    const w=window(),[x,y]=w.position(),at=[x+w.size()[0]*0.6,y+14]
+    const send=(kind,px,py,count)=>{const e=$.CGEventCreateMouseEvent($(),kind,$.CGPointMake(px,py),$.kCGMouseButtonLeft);if(count)$.CGEventSetIntegerValueField(e,$.kCGMouseEventClickState,count);$.CGEventPost($.kCGHIDEventTap,e);delay(0.05)}
+    send($.kCGEventMouseMoved,...at)
+    if(what==="double")for(const n of [1,2]){send($.kCGEventLeftMouseDown,...at,n);send($.kCGEventLeftMouseUp,...at,n)}
+    else{
+      const by=rest.map(Number);send($.kCGEventLeftMouseDown,...at,1)
+      for(let n=1;n<=10;n++)send($.kCGEventLeftMouseDragged,at[0]+by[0]*n/10,at[1]+by[1]*n/10,1)
+      send($.kCGEventLeftMouseUp,at[0]+by[0],at[1]+by[1],1)
+    }
+    delay(1);const now=window();return [x,y,...w.size()].join(",")+" -> "+[...now.position(),...now.size()].join(",")
+  }
   if(what==="tree")return all().map(x=>x.role+"  "+x.text.replace(/\s+/g," ").slice(0,160)).join("\n")||"nothing"
   if(what==="bounds"){const w=window();return w?[...w.position(),...w.size()].join(","):""}
   if(what==="click"){

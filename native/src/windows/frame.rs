@@ -18,7 +18,7 @@
 use std::sync::OnceLock;
 
 use serde_json::{json, Value};
-use tao::{platform::windows::WindowExtWindows, window::Window};
+use tao::{platform::windows::WindowExtWindows, window::{Window, WindowBuilder}};
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
     Graphics::{Dwm::{DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND}, Gdi::ScreenToClient},
@@ -104,6 +104,9 @@ fn place(frame: &Frame) {
         unsafe { SetWindowPos(hwnd, HWND_TOP, x, y, w.max(0), h.max(0), SWP_NOACTIVATE | shown) };
     }
 }
+
+/// The frame goes later, in `install`.
+pub fn shape(window: WindowBuilder) -> WindowBuilder { window }
 
 /// Make `window` v2's frameless FluentWindow; `notify` hears the caption buttons' state for the page.
 pub fn install(window: &Window, notify: impl Fn(Value) + 'static) -> Result<(), String> {
