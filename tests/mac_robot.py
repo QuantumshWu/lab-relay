@@ -100,7 +100,7 @@ def ask(server,project,name):
     server.office=server.references=server.command=server.returned=server.other=0;server.visual_started=server.visual_ok=False
     start=time.monotonic()
     said=docker("exec","-u","hermes","-e","LABTWIN_PLOT_QA=yes","-e","HOME=/opt/data","-e","HERMES_MANAGED_DIR=/opt/lab/managed",
-        "-e","LABRELAY_TEST_ONLY=sealed-fixture",container(project,"hermes"),PY,"-B","-u","/opt/data/hermes_live.py",timeout=540)
+        "-e","LABRELAY_TEST_ONLY=sealed-fixture","-e","PYTHONFAULTHANDLER=1",container(project,"hermes"),PY,"-B","-u","/opt/data/hermes_live.py",timeout=540)
     print("\n".join("  "+x for x in said.splitlines() if x.startswith("PASS:")))
     counts=(server.office,server.identity,server.references,server.command,server.returned,server.other,server.bad_tools,server.visual_ok)
     assert "PASS: 2 replies" in said and "PASS: Rabi plot" in said and counts==(1,True,2,1,1,0,[],True),counts
@@ -110,6 +110,10 @@ if __name__=="__main__":
     assert os.environ.get("GITHUB_ACTIONS")=="true","Only for a Mac that is thrown away afterwards."
     APP,OUT,TOOLS=(Path(p).resolve() for p in sys.argv[1:4])
     def tell():
+        # What ended, with its exit code, and what the Linux of the engine says about programs that crashed.
+        print(docker("events","--since","60m","--until","0s","--filter","event=die","--format","died: {{.Time}} {{.Actor.Attributes.name}} exit {{.Actor.Attributes.exitCode}}"))
+        said=subprocess.run(["colima","ssh","--","sudo","dmesg","--ctime"],capture_output=True,text=True).stdout.splitlines()
+        print("\n".join("  "+x[:260] for x in said if any(w in x.lower() for w in ("segfault","trap","killed","oom","code:","fuse","error"))) or "  no crash in the log of the kernel",flush=True)
         for cid in docker("ps","-aq").split():
             print(docker("inspect",cid,"--format","== {{.Name}} {{.State.Status}}, exit {{.State.ExitCode}}, OOM {{.State.OOMKilled}}, {{.State.StartedAt}} to {{.State.FinishedAt}}").strip())
             r=subprocess.run([str(DOCKER),*ENGINE,"logs","--tail","60",cid],capture_output=True,text=True,timeout=60)
