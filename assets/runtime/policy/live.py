@@ -32,11 +32,12 @@ log=logging.getLogger(__name__)
 LOOK=15  # Seconds that a step has to itself before new words come in between.
 NUMBER=itertools.count(1)
 PRIVATE=re.compile(r"(?i)app[_ ]?secret|password\s*[:=]|authorization\s*:|bearer\s|(?:sk-|ghp_|github_pat_)\S{10,}|<(?:think|analysis|tool_call)>|(?:^|\s)MEDIA\s*[:：]|/workspace/|\\Users\\")
-WRITING={"answer":"正在写回答","shell":"正在写脚本","host":"正在写电脑上的命令","report":"正在写报告","instrument":"正在准备仪器操作","computer":"正在写电脑上的任务",
+WRITING={"answer":"正在写回答","shell":"正在写脚本","host":"正在写电脑上的命令","mcp":"正在准备电脑上的 MCP 操作","report":"正在写报告","instrument":"正在准备仪器操作","computer":"正在给电脑上的编程助手写任务",
          "feishu":"正在准备飞书操作","reference":"正在查阅资料","codex":"正在给 Codex 写任务说明","claude":"正在给 Claude Code 写任务说明"}
-RUNNING={"lab_shell":"正在运行命令","lab_computer":"正在电脑上操作","lab_host":"正在等这台电脑的结果","lab_instrument":"正在等仪器程序的结果",
+RUNNING={"lab_shell":"正在运行命令","lab_computer":"正在电脑上操作","lab_host":"正在等这台电脑的结果","lab_mcp":"正在用电脑上的 MCP","lab_instrument":"正在等仪器程序的结果",
          "lab_report":"正在排版 PDF","lab_delegate":"编程助手正在计算"}
-OUTSIDE={"lab_computer","lab_host","lab_instrument"}  # They act on the PC itself. New words are read before they start.
+OUTSIDE={"lab_computer","lab_host","lab_mcp","lab_instrument"}  # They act on the PC itself. New words are read before they start.
+SECONDS={"seconds":{"type":"integer","description":"The longest time to wait for it here. After that it goes on under a task number."}}
 BACKGROUND=set()
 WORK=contextvars.ContextVar("labtwin_work",default=None)  # The job that a thread works for.
 
@@ -260,6 +261,8 @@ class Job:
         self.target=delivery.background_target(ctx)
         self.state,self.created="待运行",int(time.time())
         self.words=[]  # For a helper at work.
+        self.now={}  # What it has said, and what it does.
+        self.read=""  # What of it the main agent knows.
         self.result=None
         self.taken=self.delivered=self.over=self.ending=False
         self.line=None  # The request it waits for.
@@ -368,7 +371,10 @@ async def stopped(jobs):
     """What is certain after a stop. The PC has a few seconds to confirm it."""
     until=time.monotonic()+12
     while not all(j.done.is_set() for j in jobs) and time.monotonic()<until:await asyncio.sleep(.1)
-    if all(j.done.is_set() for j in jobs):return "已停止。已经完成的操作不会自动撤销。"
+    if all(j.done.is_set() for j in jobs):
+        # A call goes on if somebody else uses the same connection. The PC says so.
+        left=[j.result["note"] for j in jobs if isinstance(j.result,dict) and j.result.get("left") and j.result.get("note")]
+        return left[0] if left else "已停止。已经完成的操作不会自动撤销。"
     return "已经要求停止，但电脑还没有确认，上面的任务可能还在运行。请到电脑前核对。"
 
 
@@ -405,7 +411,7 @@ def take_over(turn):
     left=[j for j in here(turn.first.ctx) if j.turn is LEFT]
     for j in left:j.turn,j.m=turn,turn.first
     if not left:return ""
-    return ("机器人中断之前为它在这台电脑上开始的任务都还在，没有受影响。用 lab_feishu 的 wait 取它们的结果，不要重新开始：\n"+
+    return ("机器人中断之前为它在这台电脑上开始的任务都还在，没有受影响。用 lab_task 的 wait 取它们的结果，不要重新开始：\n"+
         "\n".join(f"- 任务号 {j.id}，{j.kind}，{'已经结束' if j.done.is_set() else '还在运行'}。内容：{j.about}" for j in left))
 
 
@@ -416,8 +422,20 @@ def ended(turn,job=None):
     return {"finished":[{"task":j.id,"for":j.m.n if j.m else 0,**j.result} for j in done]} if done else {}
 
 
-def wait(job,turn):
-    """The result. Work that takes long comes back in between if there is something new, and goes on."""
+def so_far(job):
+    """What a sub-agent has said since the last look and does now, for the main agent that waits for it."""
+    if job.kind not in ("lab_delegate","lab_computer") or job.done.is_set():return {}
+    try:pc=job.now if job.kind=="lab_delegate" else research.post("live",{"op":"pc","token":"0"*32},4)["pc"].get(job.id) or {}
+    except Exception:return {}
+    said=office.redact("\n".join(pc.get("words") or []))
+    new=said.removeprefix(job.read) if said.startswith(job.read) else said  # The model has read the rest already.
+    job.read=said
+    return {"said":new.strip()[-4000:],"doing":office.redact(str(pc.get("doing") or ""))[:600],"seconds":int(time.time())-job.created}
+
+
+def wait(job,turn,most=float("inf")):
+    """The result. Work that takes long comes back in between if there is something new, and goes on. `most`: the model wants to
+    have a look after so many seconds."""
     if job.state=="待运行" and job.kind in OUTSIDE and fresh(turn):
         return {"held":job.id,"note":"还没有开始，因为发言人又写了话。这一步仍然要做，就用 wait 开始并等结果。要改就另写一步。"}
     job.start()
@@ -426,8 +444,8 @@ def wait(job,turn):
         if turn.cancelled:return {"error":"任务已停止。"}
         took=time.monotonic()-began
         # A calculation is looked after now and then. What works on the PC can take hours.
-        if took>600 and job.kind not in OUTSIDE or took>LOOK and (fresh(turn) or any(j is not job and j.done.is_set() and not j.taken for j in own(turn))):
-            return {"running":job.id,**ended(turn,job),"note":"它还在运行，没有受影响。用 wait 继续等结果，不要重复启动。确定不再需要时，用 drop 结束它。"}
+        if took>600 and job.kind not in OUTSIDE or took>=most or took>LOOK and (fresh(turn) or any(j is not job and j.done.is_set() and not j.taken for j in own(turn))):
+            return {"running":job.id,**so_far(job),**ended(turn,job),"note":"它还在运行，没有受影响。用 wait 继续等结果，不要重复启动。确定不再需要时，用 drop 结束它。"}
     job.taken=True
     return {**job.result,**ended(turn,job)}
 
@@ -439,6 +457,11 @@ def focus(turn):
     return turn.at(turn.to)
 
 
+def limit(seconds):
+    """How long the model wants to wait."""
+    return max(1,seconds) if isinstance(seconds,(int,float)) and not isinstance(seconds,bool) and seconds>0 else float("inf")
+
+
 def patient(kind,handler):
     """A tool that lets the conversation go on while it works."""
     def call(args,**kwargs):
@@ -448,12 +471,13 @@ def patient(kind,handler):
             if not turn:return handler(args,**kwargs)
             if turn.cancelled:return office.encode({"error":"任务已停止。"})
             m=focus(turn)
-            return office.encode(wait(Job(ctx,kind,lambda job:handler(args,job=job,**kwargs),turn,m=m),turn))
+            given=dict(args);seconds=given.pop("seconds",None)
+            return office.encode(wait(Job(ctx,kind,lambda job:handler(given,job=job,**kwargs),turn,m=m),turn,limit(seconds)))
         except office.Problem as e:return office.encode({"error":str(e)})
     return functools.wraps(handler)(call)
 
 
-def ask_job(op,ctx,task,text=""):
+def ask_job(op,ctx,task,text="",seconds=None):
     turn=delivery.find(ctx)
     job=office.job_of(ctx,task)
     m=focus(turn) if turn else None
@@ -474,7 +498,7 @@ def ask_job(op,ctx,task,text=""):
     if not turn:return job.view()
     job.turn=turn
     if not m.quiet:job.m=m  # Its result is for somebody who waits for it.
-    return wait(job,turn)
+    return wait(job,turn,limit(seconds))
 
 
 def answer(args,**kwargs):
@@ -537,7 +561,7 @@ def view(turn,m,state):
     job=next((j for j in reversed(own(turn)) if j.m is m and j.state=="运行中"),None)
     doing=m.stage or (RUNNING.get(job.kind,"正在等后台任务") if job else "")
     if job and job.kind=="lab_delegate":said=((state.get("helper") or {}).get("say") or {}).get("0") or said
-    if job and job.kind=="lab_computer":
+    if job and job.kind in ("lab_computer","lab_mcp"):
         pc=(state.get("pc") or {}).get(job.id) or {}
         said="\n".join(filter(None,map(preview,pc.get("words") or []))) or said
         if now:=preview(pc.get("doing")):doing+="（"+now[:80]+"）"

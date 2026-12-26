@@ -66,9 +66,10 @@ class WorkspaceAPI(unittest.IsolatedAsyncioTestCase):
         source=r"\documentclass{article}\title{T1 拟合}\begin{document}\includegraphics{plot.png}\end{document}"
         try:
             with patch.object(research,"current",return_value=ALICE),patch.object(actions,"work_file",work),patch.object(research,"run",run), \
-                 patch.object(research,"caller",return_value=("a"*64,False)),patch.object(research,"post",return_value={"status":0,"files":{"out 1.csv":"MSwy"}}):
+                 patch.object(research,"caller",return_value=("a"*64,False)),patch.object(research,"post",return_value={"status":0,"files":{"out 1.csv":"MSwy"}}), \
+                 patch.object(sys.modules[research.__package__+".live"],"remember"):
                 made=json.loads(research.report({"source":source}))
-                pc=json.loads(research.instrument({"request":"{}"},job=types.SimpleNamespace(kind="lab_instrument",id="a"*12,ctx=ALICE,m=None)))
+                pc=json.loads(research.instrument({"request":"{}"},job=types.SimpleNamespace(kind="lab_instrument",id="a"*12,ctx=ALICE,m=None,target=None)))
         finally:delivery.TURNS.clear()
         self.assertRegex(made["files"][0],r"^report-[0-9a-f]{8}/T1 拟合\.pdf$")
         with research.zipfile.ZipFile(research.io.BytesIO(files[made["source_zip"]])) as z:
@@ -94,6 +95,7 @@ class WorkspaceAPI(unittest.IsolatedAsyncioTestCase):
         turn=delivery.begin(types.SimpleNamespace(message_id="om_one",source=types.SimpleNamespace(**ALICE),text=text))
         asked=[];steps=iter(["labtwin-open inbox/a.png --pages 2-3","python fit.py",None])
         def post(path,data,*rest):
+            if path=="live":return {"chat":"person: 拟合这个"}
             asked.append(json.loads(json.dumps(data)));cmd=next(steps)
             call=[{"id":"c","function":{"name":"lab_shell","arguments":json.dumps({"command":cmd})}}] if cmd else []
             return {"choices":[{"message":{"role":"assistant","content":None if cmd else "T1 = 8 s","tool_calls":call}}]}
@@ -105,6 +107,7 @@ class WorkspaceAPI(unittest.IsolatedAsyncioTestCase):
         finally:delivery.TURNS.clear()
         self.assertEqual((done["result"],done["exit_codes"]),("T1 = 8 s",[0]))
         self.assertIn("/workspace/inbox/T1.xlsx",asked[0]["messages"][1]["content"])
+        self.assertTrue(asked[0]["messages"][1]["content"].startswith("<chat>\nperson: 拟合这个\n</chat>\n\n拟合 T1"))
         self.assertEqual(opened.call_args.args[0],{"files":["inbox/a.png"],"pages":"2-3"})
         self.assertIn("labtwin-media",asked[1]["messages"][-1]["content"])
         self.assertEqual(set(run.call_args.args[0]),{"command","timeout"})

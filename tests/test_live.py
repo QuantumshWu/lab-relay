@@ -42,7 +42,9 @@ class OnThePC(unittest.TestCase):
         office.JOBS.clear();delivery.TURNS.clear();self.addCleanup(delivery.TURNS.clear);self.addCleanup(office.JOBS.clear)
         self.store=store(self)
         self.sent=[];self.reply={"status":0,"output":"done"};self.files={"数据/run 1.csv":b"1,2","RUN 1.csv":b"3"}
+        self.live={"chat":"","pc":{}}  # What provider.py knows of the conversation and of the tasks on the PC.
         def post(path,data,timeout,token=None):
+            if path=="live":return self.live
             self.sent.append((data,timeout))
             return json.loads(json.dumps(self.reply))
         def work(name,data=None,*,ctx=None,**more):
@@ -79,8 +81,8 @@ class OnThePC(unittest.TestCase):
         self.reply={"report":"现在是 5 MHz","agent":"Codex","files":{"图.png":"cG5n"}}
         said,job=self.call("lab_computer",task='{"folder":"D:/lab/control","task":"把失谐设到 5 MHz"}',files=["数据/run 1.csv","RUN 1.csv","RUN 1.csv"])
         (order,limit),=self.sent
-        self.assertEqual({k:order[k] for k in ("target","op","task","command","folder","timeout","files")},{"target":"computer","op":"run","task":job.id,
-            "command":"把失谐设到 5 MHz","folder":"D:/lab/control","timeout":0,"files":{"run 1.csv":"MSwy","_RUN 1.csv":"Mw=="}})
+        self.assertEqual({k:order[k] for k in ("target","op","task","command","folder","agent","timeout","files")},{"target":"computer","op":"run","task":job.id,
+            "command":"把失谐设到 5 MHz","folder":"D:/lab/control","agent":"","timeout":0,"files":{"run 1.csv":"MSwy","_RUN 1.csv":"Mw=="}})
         self.assertIsNone(limit)
         self.assertEqual((said["report"],self.files[said["files"][0]]),("现在是 5 MHz",b"png"))
         self.assertRegex(said["files"][0],r"^windows-[0-9a-f]{8}/图\.png$")
@@ -99,10 +101,52 @@ class OnThePC(unittest.TestCase):
         name,=self.sent[-1][0]["files"]
         self.assertTrue(name.endswith("长.csv") and 100<len(name.encode())<=160)
 
+    def test_a_sub_agent_knows_what_the_person_said_unless_the_main_agent_leaves_it_out(self):
+        self.live["chat"]="person: 那你测一下延迟"
+        for task,command,agent in (("测 Apply 的耗时","<chat>\nperson: 那你测一下延迟\n</chat>\n\n测 Apply 的耗时",""),
+                                   ('{"task":"查代码","agent":"claude","chat":false}',"查代码","claude")):
+            self.call("lab_computer",task=task)
+            self.assertEqual((self.sent[-1][0]["command"],self.sent[-1][0]["agent"]),(command,agent))
+        self.assertIn("请从本轮可用的",self.call("lab_computer",task='{"task":"x","agent":"other"}')[0]["error"])
+
+    def test_the_servers_of_the_pc_are_called_without_a_model(self):
+        self.reply={"result":"80000000","target":"mcp"}
+        said,_=self.call("lab_mcp",request='{"op":"call","server":"laser","tool":"read","arguments":{"channel":1},"folder":"D:/lab","agent":"codex"}')
+        order=self.sent[-1][0]
+        self.assertEqual((order["target"],json.loads(order["command"]),order["folder"],order["agent"],said["result"]),
+            ("mcp",{"op":"call","server":"laser","tool":"read","arguments":{"channel":1}},"D:/lab","codex","80000000"))
+
+    def test_the_main_agent_can_look_after_a_sub_agent(self):
+        gate=threading.Event();self.addCleanup(gate.set)
+        job=live.Job(self.ctx,"lab_computer",lambda job:gate.wait(9) and '{"report":"测完了"}',self.turn,m=self.turn.first)
+        self.live["pc"]={job.id:{"words":["先读一次现在的值。"],"doing":"命令：python laser.py read all"}}
+        began=time.monotonic();look=live.ask_job("wait",self.ctx,job.id,seconds=1)
+        self.assertTrue(time.monotonic()-began<4 and look["running"]==job.id and look["said"]=="先读一次现在的值。" and "laser.py" in look["doing"])
+        # The next look shows only what is new.
+        self.live["pc"][job.id]["words"].append("改 CH3。")
+        self.assertEqual(live.ask_job("wait",self.ctx,job.id,seconds=1)["said"],"改 CH3。")
+        gate.set()
+        self.assertEqual(live.ask_job("wait",self.ctx,job.id)["report"],"测完了")
+
+    def test_a_tool_comes_back_when_the_main_agent_wants_it_and_its_work_goes_on(self):
+        gate=threading.Event();self.addCleanup(gate.set);given=[]
+        def work(args,job=None):
+            given.append(args);job.now={"words":["先写一个小程序。"],"doing":"python fit.py"}
+            return gate.wait(9) and '{"result":"拟合好了"}'
+        with patch.object(office,"identity",return_value=self.ctx):
+            began=time.monotonic();said=json.loads(live.patient("lab_delegate",work)({"agent":"claude","task":"拟合","seconds":1}))
+            self.assertTrue(time.monotonic()-began<4 and said["said"]=="先写一个小程序。" and said["doing"]=="python fit.py")
+            self.assertEqual(given,[{"agent":"claude","task":"拟合"}])
+            gate.set()
+            self.assertEqual(live.ask_job("wait",self.ctx,said["running"])["result"],"拟合好了")
+            # Without it the tool waits for the end.
+            self.assertEqual(json.loads(live.patient("lab_delegate",work)({"agent":"claude","task":"再来"}))["result"],"拟合好了")
+
     def test_a_break_costs_time_and_no_result(self):
         """The PC goes on by itself and keeps the result. The robot asks for it again and never sends the task twice."""
         broken=[ConnectionResetError(),research.urllib.error.HTTPError("x",502,"",{},None)]
         def post(path,data,timeout,token=None):
+            if path=="live":return self.live
             self.sent.append(data)
             if broken:raise broken.pop()
             return {"report":"扫完了","files":{"a.csv":"MQ==","b.csv":"Mg=="},"folder":"D:/out"}
@@ -285,6 +329,11 @@ class Added(unittest.IsolatedAsyncioTestCase):
             taken,event=await self.write("/stop")
         self.assertTrue(taken and job.done.is_set() and job.taken and {i for _,i in told}=={job.id})
         self.assertEqual(self.cards[event.message_id],"已停止。已经完成的操作不会自动撤销。")
+        # What goes through a connection that somebody else needs can go on. Then it does not say that it has stopped.
+        turn=self.turn();job=live.Job(ASK,"lab_mcp",lambda job:'{"stopped":true,"left":true,"note":"可能还在继续"}',turn,m=turn.first);job.start();job.done.wait(5)
+        self.assertEqual((await live.stopped([job]),await live.stopped([])),("可能还在继续","已停止。已经完成的操作不会自动撤销。"))
+        live.close(turn);delivery.TURNS.clear();live.forget(job)
+        self.assertEqual([live.limit(n) for n in (0,-3,0.2,30,None,True)],[float("inf"),float("inf"),1,30,float("inf"),float("inf")])
         self.assertFalse((await self.write("/stop"))[0])  # Nothing is left that could stop.
         with patch.object(live.time,"monotonic",side_effect=itertools.count(0,7)):
             self.assertIn("还没有确认",await live.stopped([N(done=threading.Event())]))
@@ -466,6 +515,7 @@ class LongOutput(unittest.TestCase):
         answers=[{"role":"assistant","content":None,"tool_calls":[call]},{"role":"assistant","content":delivery.sealed("失谐有误",["b.png"])}]
         sent=[]
         def post(path,body,*args):
+            if path=="live":return {"chat":""}
             sent.append(body["messages"][-1]["content"]);return {"choices":[{"message":answers[len(sent)-1]}]}
         extra={"timed_out":False,"files":["a.csv","b.png"]}
         with patch.object(research,"run",return_value=json.dumps({"output":self.TEXT,"status":1,**extra})),patch.object(research,"post",post):

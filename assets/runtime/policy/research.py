@@ -22,8 +22,9 @@ from . import attachments, delivery, feishu_actions as office, run, caller, clip
 SHELL={"type":"function","function":{"name":"lab_shell","description":
     "Execute a complete Bash program in the work directory of the conversation. Return status and output.",
     "parameters":{"type":"object","properties":{"command":{"type":"string"}},"required":["command"]}}}
-CHILD="""You are the delegated scientific programmer for a Hermes task. Use lab_shell to implement and RUN
-the requested computation, examine numerical diagnostics, check a limiting case or an independent result,
+CHILD="""You are a sub-agent of a laboratory robot. Its main agent calls you with a prompt. <chat> before it is the
+conversation so far and shows what the person wants. Where the two differ, the words of the person count.
+Use lab_shell to implement and RUN the requested computation, examine numerical diagnostics, check a limiting case or an independent result,
 and repair failures. Do not invent success. Use Linux Bash and Python with numpy, scipy, matplotlib.
 You work in the directory of the conversation itself. The sender's attachments are in inbox/, earlier scripts
 and results are there too. Open what you need, never change the originals, and give your files names of their own.
@@ -42,6 +43,12 @@ a concise Chinese handoff including assumptions, units, numerical checks, plot e
 file names. Aim for fewer than 1200 Chinese characters. Do not paste full code, TeX or arrays
 of sampled points into the handoff. The parent agent typesets the report from your verified results.
 If the task is underspecified, identify missing inputs; do not claim experimental verification."""
+
+def with_chat(prompt,ctx,wanted=True):
+    """The prompt of a sub-agent with the conversation so far, unless the main agent leaves that out."""
+    turn=delivery.find(ctx) if wanted else None
+    said=post("live",{"op":"chat","token":turn.token},4).get("chat") if turn else ""
+    return (f"<chat>\n{said}\n</chat>\n\n" if said else "")+prompt
 
 def post(path,data,timeout,token=None):
     """A question to provider.py. What it never got, for want of the computer behind it, is sent when that is back."""
@@ -87,27 +94,40 @@ def encode(obj):
 
 def computer(args,job=None,**kwargs):
     """A Codex or Claude Code of the owner that works on the PC itself, with everything that is set up there."""
-    task,folder=args.get("task"),""
-    with contextlib.suppress(ValueError,TypeError):
-        given=json.loads(task)
-        if isinstance(given,dict) and isinstance(given.get("task"),str):task,folder=given["task"],str(given.get("folder") or "")
-    return on_pc("lab_computer",task,job,folder,args.get("files"))
+    task,given=args.get("task"),parts(args.get("task"))
+    if isinstance(given.get("task"),str):task=given["task"]
+    else:given={}
+    return on_pc("lab_computer",task,job,given,args.get("files"))
 
 
 def host(args,job=None,**kwargs):return on_pc("lab_host",args.get("command"),job)
 
 
+def mcp(args,job=None,**kwargs):
+    """A tool of an MCP server that is set up on the PC. No model takes part."""
+    given=parts(args.get("request"))
+    return on_pc("lab_mcp",encode({k:v for k,v in given.items() if k not in ("folder","agent")}) if given else args.get("request"),job,given)
+
+
+def parts(text):
+    """The fields, if the model has written JSON."""
+    with contextlib.suppress(ValueError,TypeError):
+        given=json.loads(text)
+        if isinstance(given,dict):return given
+    return {}
+
+
 def instrument(args,job=None,**kwargs):return on_pc("lab_instrument",args.get("request"),job)
 
 
-def order(job,op,text="-",folder="",files=None):
+def order(job,op,text="-",files=None,folder="",agent=""):
     """A task on the PC, or a word to one that runs. The PC itself looks up what this person may do there."""
     actor,private=caller(job.ctx)
-    return {"target":{"lab_computer":"computer","lab_host":"windows","lab_instrument":"instrument"}[job.kind],"op":op,"task":job.id,
-        "actor":actor,"private":private,"scope":office.workspace_id(job.ctx),"timeout":0,"command":text,"folder":folder,"files":files or {}}
+    return {"target":{"lab_computer":"computer","lab_host":"windows","lab_mcp":"mcp","lab_instrument":"instrument"}[job.kind],"op":op,"task":job.id,
+        "actor":actor,"private":private,"scope":office.workspace_id(job.ctx),"timeout":0,"command":text,"folder":folder,"files":files or {},"agent":agent}
 
 
-def on_pc(kind,text,job,folder="",names=None):
+def on_pc(kind,text,job,given={},names=None):
     from . import live
     try:
         ctx=current()
@@ -117,7 +137,7 @@ def on_pc(kind,text,job,folder="",names=None):
         # One client works for a conversation, like one window on that computer.
         others=[j for j in live.at_work(ctx) if j is not job and j.kind==kind=="lab_computer"]
         if others:return encode({"busy":[{"task":j.id,"about":j.about} for j in others],"note":"这个任务没有开始。电脑上的 Codex 或 Claude Code 还在为这个会话做上面的任务，"
-            "一次只做一件。要给它补充或改要求，用 tell。不用它做完了，先用 drop。要等它做完，用 wait。与它无关、可以同时做的事，用 host。"})
+            "一次只做一件。要给它补充或改要求，用 lab_task 的 tell。不用它做完了，先用 drop。要等它做完，用 wait。与它无关、可以同时做的事，你自己动手。"})
         files={}
         for path in dict.fromkeys(n for n in names or [] if isinstance(n,str)):
             leaf=re.sub(r'[<>:"/\\|?*\x00-\x1f]',"_",PurePosixPath(path).name).strip(". ") or "file"
@@ -125,7 +145,10 @@ def on_pc(kind,text,job,folder="",names=None):
             while leaf.lower() in {n.lower() for n in files}:leaf="_"+leaf
             files[leaf]=base64.b64encode(office.work_file(path,ctx=ctx)).decode()
         if sum(map(len,files.values()))>37_400_000:raise office.Problem("要带过去的文件合计不能超过 28 MB。")
-        request=order(job,"run",text,folder,files)
+        agent=given.get("agent") or ""
+        if agent not in ("","codex","claude"):raise office.Problem("请从本轮可用的编程助手中选择 Codex 或 Claude Code。")
+        whole=with_chat(text,ctx,given.get("chat") is not False) if kind=="lab_computer" else text
+        request=order(job,"run",whole,files,str(given.get("folder") or ""),agent)
         live.remember(job,text)
     except office.Problem as e:return encode({"error":str(e)+"任务没有开始。"})
     except Exception:return encode({"error":"任务没有开始。请核对内容后再试。"})
@@ -168,16 +191,16 @@ def delegate(args,job=None,**kwargs):
     def result(**said):return encode({"agent":agent,**said,"exit_codes":runs,"files":list(dict.fromkeys(made))})
     try:
         ctx=current()
-        if agent not in ("codex","claude") or set(args)!={"task","agent"}:
+        if agent not in ("codex","claude") or not {"task","agent"}<=set(args)<={"task","agent","chat"}:
             return encode({"error":"请从本轮可用的编程助手中选择 Codex 或 Claude Code。"})
         task=args.get("task","")
         if not isinstance(task,str) or not 0<len(task.strip())<=20000:
             return encode({"error":"请提供具体的计算要求、输入与验收条件，最多 2 万字。"})
         parent=delivery.find(ctx)
-        messages=[{"role":"system","content":CHILD},{"role":"user","content":task+attachments.handed(parent.whole())}]
-        deadline=time.monotonic()+1100
-        for _ in range(30):
-            if time.monotonic()>=deadline or parent.cancelled or job and job.over or not office.authorized(ctx):break
+        messages=[{"role":"system","content":CHILD},{"role":"user","content":with_chat(task,ctx,args.get("chat") is not False)+attachments.handed(parent.whole())}]
+        # Meanwhile the main agent looks after it and can end it.
+        deadline=time.monotonic()+3600
+        while time.monotonic()<deadline and not (parent.cancelled or job and job.over) and office.authorized(ctx):
             if job:
                 for words in job.words[heard:]:messages.append({"role":"user","content":words})
                 heard=len(job.words)
@@ -195,6 +218,7 @@ def delegate(args,job=None,**kwargs):
             if len(calls)!=1 or calls[0]["function"]["name"]!="lab_shell":raise ValueError("Tool scope")
             call=calls[0]; cmd=json.loads(call["function"]["arguments"])["command"]
             if not isinstance(cmd,str) or not 0<len(cmd.encode())<=256*1024:raise ValueError("Empty program")
+            if job:job.now={"words":[*job.now.get("words",[]),*filter(None,[msg.get("content")])][-20:],"doing":cmd}
             messages.append(msg)
             remaining=int(deadline-time.monotonic())
             if remaining<=0:break
@@ -211,7 +235,7 @@ def delegate(args,job=None,**kwargs):
                 made.extend(seen.get("files") or [])
             if isinstance(seen.get("output"),str):seen["output"]=clip(seen["output"],16000)
             messages.append({"role":"tool","tool_call_id":call["id"],"content":encode(seen)})
-        return result(error="独立任务已停止或达到轮次或时间上限。请先检查工作目录和已生成的文件，不要重复执行。")
+        return result(error="子 agent 已停止或用满一小时。请先检查工作目录和已生成的文件，不要重复执行。")
     except Exception:
         return result(error="无法完成编程委托，请检查模型连接和本轮工作容器。不要重复有副作用的命令。")
 
@@ -274,19 +298,20 @@ def report(args,**kwargs):
 def register(ctx):
     from . import live
     ctx.register_tool(name="lab_delegate",toolset="lab_shell",schema={"name":"lab_delegate",
-        "description":"Choose one available coding tool for this task. Pass only the relevant approved knowledge, inputs, objective, expected files and checks. Review the result yourself.",
+        "description":"Call Codex or Claude Code as a sub-agent in the workspace. It gets the conversation so far with the prompt, unless chat is false. Review the result yourself.",
         "parameters":{"type":"object","properties":{"agent":{"type":"string","enum":["codex","claude"]},
-        "task":{"type":"string"}},"required":["agent","task"],"additionalProperties":False}},
+        "task":{"type":"string"},"chat":{"type":"boolean"},**live.SECONDS},"required":["agent","task"],"additionalProperties":False}},
         handler=live.patient("lab_delegate",delegate),check_fn=lambda:True,default_platforms=("feishu",))
     ctx.register_tool(name="lab_computer",toolset="lab_shell",schema={"name":"lab_computer",
-        "description":"Give a task to a Codex or Claude Code that works on the computer this robot was set up on, with everything that is set up there. files are workspace files it needs.",
-        "parameters":{"type":"object","properties":{"task":{"type":"string"},"files":{"type":"array","items":{"type":"string"}}},
+        "description":"Call a Codex or Claude Code on the computer this robot was set up on as a sub-agent, with everything that is set up there. The task is the prompt, or JSON with task, folder, agent and chat. files are workspace files it needs.",
+        "parameters":{"type":"object","properties":{"task":{"type":"string"},"files":{"type":"array","items":{"type":"string"}},**live.SECONDS},
         "required":["task"],"additionalProperties":False}},
         handler=live.patient("lab_computer",computer),check_fn=lambda:True,default_platforms=("feishu",))
     for name,field,desc,func in [
         ("lab_host","command","A script on the computer this robot was set up on, for Windows PowerShell or, on a Mac, for zsh.",host),
+        ("lab_mcp","request",'The MCP servers that are set up on that computer. Use JSON {"op":"list"} first, then {"op":"call","server":"name","tool":"name","arguments":{}}. {"op":"close"} ends the connection.',mcp),
         ("lab_instrument","request",'A program that the owner of that computer has prepared. Use JSON {"op":"list"} first, then {"op":"run","program":"id","input":{}}.',instrument),
         ("lab_report","source",r"Typeset a complete self-contained XeLaTeX document. Default to article with \usepackage[short]{labtwin} or book with \usepackage{labtwin}. Follow a requested alternative template. Use pgfplots or TikZ for inline figures. Returns the PDF in files and the editable source as source_zip.",report)]:
         ctx.register_tool(name=name,toolset="lab_shell",schema={"name":name,"description":desc,"parameters":{
-            "type":"object","properties":{field:{"type":"string"}},"required":[field],"additionalProperties":False}},
+            "type":"object","properties":{field:{"type":"string"},**live.SECONDS},"required":[field],"additionalProperties":False}},
             handler=live.patient(name,func),check_fn=lambda:True,default_platforms=("feishu",))

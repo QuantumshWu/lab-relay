@@ -47,6 +47,37 @@ impl Drop for Robot{fn drop(&mut self){let _=fs::remove_dir_all(&self.dir);}}
     let name=zone();
     assert!(name=="UTC"||name.contains('/'),"{name}");
 }
+#[test] fn others_see_who_is_at_work_here_also_between_two_steps(){
+    let robot=Robot::new();
+    let ago=|s:u64|Instant::now().checked_sub(Duration::from_secs(s)).unwrap();
+    let begun=|scope:&str,target:&str,about:&str,since:u64,ended:Option<u64>|{
+        let work=Arc::new(Work::default());
+        if let Some(s)=ended{
+            work.finish(Ok(Value::Null));
+            work.state.lock().unwrap().ended=Some(ago(s));
+        }
+        TASKS.lock().unwrap().push(Entry{scope:scope.into(),task:format!("{scope}-{about}"),target:target.into(),about:about.into(),since:(ago(since),format!("{since} s")),work});
+    };
+    let seen=|own:&str,all:bool|elsewhere(own,all).as_array().into_iter().flatten().filter(|x|x["runs"].as_str().unwrap().starts_with("seen ")).cloned().collect::<Vec<_>>();
+    begun("seen-a","mcp","seen CH3 1001",40,Some(20));
+    begun("seen-a","mcp","seen CH3 1000",40,Some(3));  // Between two steps.
+    begun("seen-b","windows","seen a look",60,Some(59));  // Over at once.
+    begun("seen-c","windows","seen an hour",900,Some(300));  // Over for long.
+    begun("seen-d","instrument","seen a program",30,None);
+    let (a,d)=(json!({"since":"40 s","runs":"seen CH3 1000"}),json!({"since":"30 s","runs":"seen a program"}));
+    assert_eq!(seen("other",true),[d.clone(),a.clone()]);
+    assert_eq!((seen("seen-d",true),seen("other",false)),(vec![a],vec![d]));
+    // The next step belongs to the same work, and after a long break something new begins.
+    for (scope,since) in [("seen-a",Some("40 s")),("seen-c",None)]{
+        let mut order=robot.order("windows","echo 1");
+        order.scope=scope.into();
+        handle(order,"stop",robot.lease(),&AtomicBool::new(false),&|_|{}).unwrap();
+        let tasks=TASKS.lock().unwrap();
+        let new=&tasks.iter().rev().find(|e|e.scope==scope).unwrap().since.1;
+        assert!(since.map_or(new!="900 s",|s|new==s),"{new}");
+    }
+    TASKS.lock().unwrap().retain(|e|!e.scope.starts_with("seen-"));
+}
 #[test] fn history_is_bounded_and_readable(){
     let robot=Robot::new();
     let dir=robot.dir.join("access");
@@ -101,6 +132,19 @@ impl Drop for Robot{fn drop(&mut self){let _=fs::remove_dir_all(&self.dir);}}
     let before=fs::read_dir(robot.dir.join("machine-work/scope")).unwrap().count();
     robot.run("windows","echo 1").unwrap();
     assert_eq!(fs::read_dir(robot.dir.join("machine-work/scope")).unwrap().count(),before);
+}
+#[test] fn a_password_stays_here_wherever_it_stands_in_a_line(){
+    for (said,shown) in [
+        (r#"{"port":3,"password":"x y","on":true}"#,r#"{"port":3,"password":"〔已隐去〕","on":true}"#),
+        (r#"{"port":3,"password":"","api_key":null}"#,r#"{"port":3,"password":"","api_key":null}"#),
+        ("connect -Port 3 -Password abc -Fast","connect -Port 3 -Password 〔已隐去〕 -Fast"),
+        ("$port=3; $env:API_KEY='abc'; go","$port=3; $env:API_KEY='〔已隐去〕'; go"),
+        ("the password is not needed: go on","the password is not needed: go on"),
+        (r#"{"name":"open","takes":{"password":{"type":"string"}}}"#,r#"{"name":"open","takes":{"password":{"type":"string"}}}"#),
+        ("password=abc","〔这一行含有密码或密钥，没有传出〕")]{assert_eq!(visible(said),shown)}
+    let robot=Robot::new();
+    let about=robot.order("windows","$port=\"COM3\"\n$password=\"geheim\"\nconnect $port").about();
+    assert!(about.contains("COM3")&&!about.contains("geheim"),"{about}");
 }
 #[test] fn a_command_ends_with_the_right_with_a_stop_and_never_without_a_record(){
     let robot=Robot::new();

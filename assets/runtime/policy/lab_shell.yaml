@@ -9,6 +9,7 @@ provides_tools:
   - lab_delegate
   - lab_computer
   - lab_host
+  - lab_mcp
   - lab_instrument
   - lab_report
   - lab_answer

@@ -205,7 +205,7 @@ def register(ctx):
               "description":"Run Linux Bash with the authenticated sender's rights. Owner-level callers can maintain Hermes and persist system changes. All roles apply in DMs and group mentions. Use relative paths or $LABTWIN_WORKSPACE. Save deliverables directly under $LABTWIN_OUTPUT_DIR, they come back as files. No Windows shell or gateway credentials.",
               "parameters":{"type":"object","properties":{
                   "command":{"type":"string","description":"Complete Bash program."},
-                  "timeout":{"type":"integer","minimum":1,"maximum":3600,"description":"Seconds. Default 180."}
+                  "timeout":{"type":"integer","minimum":1,"maximum":3600,"description":"Seconds. Default 180."},**work.SECONDS
               },"required":["command"]}}
     ctx.register_tool(name="lab_shell",toolset="lab_shell",schema=schema,handler=work.patient("lab_shell",run),
                       check_fn=lambda: True,default_platforms=("feishu",))

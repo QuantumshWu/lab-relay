@@ -65,6 +65,7 @@ class Live:
         self.step={}  # The part that is written so far. Empty while the model thinks.
         self.say={}  # What the model said last, by message.
         self.waits=False  # All places are taken.
+        self.rows=[]  # The conversation as the model has read it last.
         self.request=None
         self.helper=Live(False) if helper else None  # It can work while the model itself thinks.
 
@@ -83,6 +84,7 @@ def flow(token,op="status"):
         if op=="close":
             ROUTES.pop(token,None)
             return {}
+        if op=="chat":return {"chat":so_far(ROUTES[token].rows if token in ROUTES else [])}
         if len(ROUTES)>256:
             for k,v in list(ROUTES.items()):
                 if time.monotonic()-v.at>7200:ROUTES.pop(k,None)
@@ -101,6 +103,16 @@ def flow(token,op="status"):
 STOPPED={"role":"assistant","content":"已停止接收后续操作。"},"stop"
 
 
+def so_far(rows):
+    """What the person and the robot have said to each other, for a sub-agent. Without the steps in between and their results."""
+    said=[]
+    for r in rows:
+        text=re.sub(r"(?s)<(earlier|room|sent|delivery)\b[^>]*>.*?</\1>\s*","",r["content"]).strip()
+        if r["role"]=="assistant":text=re.split(r"(?m)^lab_\w+ ",text)[0].strip()
+        if text and r["role"] in ("user","assistant"):said.append(("person: " if r["role"]=="user" else "robot: ")+text)
+    return "\n\n".join(said)[-24_000:]
+
+
 def routed_completion(body,token,open=None,place="",quiet=(),reach=""):
     if not token:return completion(body)
     flow(token)
@@ -113,9 +125,8 @@ def routed_completion(body,token,open=None,place="",quiet=(),reach=""):
     if place:turn.place=place
     r.place=turn.place
     deadline=body.get("labtwin_deadline") if coder else None
-    if deadline is not None:
-        if type(deadline) not in (int,float) or not 0<deadline-time.monotonic()<=1101:
-            raise CodingError("委派已到时。请先核对已有结果。")
+    if deadline is not None and (type(deadline) not in (int,float) or deadline<=time.monotonic()):
+        raise CodingError("子 agent 的时间已用完。请先核对已有结果。")
     if r.stopped:return STOPPED
     ACTIVE.deadline=deadline
     ACTIVE.current=r
@@ -345,7 +356,7 @@ def asked(messages):
     return "\n".join(reversed(said))
 
 
-TOOLS={"lab_shell":"shell","lab_reference":"reference","lab_delegate":"delegate","lab_computer":"computer","lab_host":"host",
+TOOLS={"lab_shell":"shell","lab_reference":"reference","lab_delegate":"delegate","lab_computer":"computer","lab_host":"host","lab_mcp":"mcp",
        "lab_instrument":"instrument","lab_report":"report","lab_feishu":"feishu"}
 
 
@@ -485,7 +496,11 @@ def completion(body):
     rows,flags,answers=convert(body)
     live=getattr(ACTIVE,"current",None)
     reach=live.reach if live else ""
-    flags.update({k:flags[k] and reach=="all" for k in ("computer","host")},instrument=flags["instrument"] and reach!="")
+    flags.update({k:flags[k] and reach=="all" for k in ("computer","host","mcp")},instrument=flags["instrument"] and reach!="")
+    if live and not flags["coder"]:
+        live.rows=rows
+        flags["patient"]=True  # Its tools can come back while their work goes on (live.py).
+        if reach:flags["scope"]=live.place
     knowledge=""
     if flags["reference"] and not flags["learn"] and not flags["coder"]:
         try:
@@ -516,6 +531,11 @@ def completion(body):
     return message,finish
 
 
+def attempt(text):
+    try:return json.loads(text)
+    except ValueError:return None
+
+
 def spoken(reply,flags,answers,live):
     """The step of the model as Hermes stores it."""
     value,action=reply.get("value"),reply.get("action")
@@ -530,12 +550,18 @@ def spoken(reply,flags,answers,live):
             if action!="answer":  # The text of an answer stays until it is delivered.
                 live.step={}
                 if say:live.say[str(to)]=say
+    after=reply.get("seconds") if type(reply.get("seconds")) is int else None
     def call(name,**arguments):
+        if after and name!="lab_answer":arguments["seconds"]=after
         return {"role":"assistant","content":say,"tool_calls":[{"type":"function","id":"call_"+uuid.uuid4().hex,
                 "function":{"name":name,"arguments":json.dumps(arguments,ensure_ascii=False)}}]},"tool_calls"
-    if action in ("codex","claude") and flags["delegate"]:return call("lab_delegate",agent=action,task=value)
+    if action in ("codex","claude") and flags["delegate"]:
+        # Without the chat only if the model says so.
+        given=attempt(value)
+        if isinstance(given,dict) and given.get("chat") is False and isinstance(given.get("task"),str):return call("lab_delegate",agent=action,task=given["task"],chat=False)
+        return call("lab_delegate",agent=action,task=value)
     if action=="computer" and flags[action]:return call("lab_computer",task=value,files=reply.get("files") or [])
-    fields = {"host":"command", "instrument":"request", "report":"source", "feishu":"request", "reference":"id", "shell":"command"}
+    fields = {"host":"command", "mcp":"request", "instrument":"request", "report":"source", "feishu":"request", "reference":"id", "shell":"command"}
     if action in fields and flags[action]:return call("lab_"+action,**{fields[action]:value})
     if action!="answer":
         raise ValueError("invalid model turn")
@@ -594,11 +620,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self.result(flow(body.get("token"),body.get("op","status")))
             if job:
                 if not isinstance(body,dict):return self.result({"error":"无效的工作请求。"},400)
-                pc=body.get("target") in ("computer","windows","instrument")
-                fields={"command","scope","actor","private","timeout",*(("target","op","task","folder","files") if pc else ("uid",))}
+                pc=body.get("target") in ("computer","windows","mcp","instrument")
+                fields={"command","scope","actor","private","timeout",*(("target","op","task","folder","files","agent") if pc else ("uid",))}
                 if (set(body)!=fields or type(body["timeout"]) is not int
                     or (pc and (body["timeout"]!=0 or body["op"] not in ("run","wait","tell","stop") or not isinstance(body["files"],dict)
-                        or not isinstance(body["folder"],str) or not isinstance(body["task"],str) or not re.fullmatch("[a-f0-9]{8,64}",body["task"])))
+                        or not isinstance(body["folder"],str) or body["agent"] not in ("","codex","claude") or not isinstance(body["task"],str) or not re.fullmatch("[a-f0-9]{8,64}",body["task"])))
                     or (not pc and (not 1<=body["timeout"]<=3600 or type(body["uid"]) is not int or not 20000<=body["uid"]<=59999))
                     or type(body["private"]) is not bool or not isinstance(body["command"],str)
                     or not 0<len(body["command"].encode())<=256*1024

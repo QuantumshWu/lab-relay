@@ -1,6 +1,6 @@
 //! What a person of the chat does on this PC. Only the grant on disk decides who may. It is looked at for every request, and
 //! again and again while something runs. There is no list of programs and no confirmation: a script, a prepared program,
-//! or a Codex or Claude Code of the owner that works here itself (computer.rs). No TCP listener, no direct chat command.
+//! an MCP server (mcp.rs), or a Codex or Claude Code of the owner that works here itself (computer.rs). No TCP listener, no direct chat command.
 use super::{computer,workspace,Res};
 use base64::{Engine,engine::general_purpose::STANDARD};
 use serde_json::{Value,json};
@@ -16,6 +16,7 @@ pub(super) const UNCERTAIN:&str="无法确认本机任务结果。请先核对�
 const DENIED:&str="沙盒隔离已开启，或当前发言者没有使用这台电脑的权限。";
 pub(super) const REVOKED:&str="沙盒隔离已重新开启，或当前发言者的权限已取消，电脑上的这个任务已中止。已执行的部分不会撤销，请先核对当前状态，不要自动重复操作。";
 const UNLOGGED:&str="无法写入本机操作记录，任务没有执行。请检查磁盘空间和机器人目录的访问权限。";
+pub(super) const NOT_YET:&str="已按要求停止，还没有开始做。";
 /// Only for a connection that is broken. The robot asks for the result again.
 const GONE:&str="和机器人的连接断开过。";
 const NO_TRACE:&str="这台电脑上查不到这个任务。它可能没有开始，或因为电脑上的 LabTwin 重新启动而中断。请先核对现在的状态，不要直接重做。";
@@ -30,10 +31,14 @@ const LARGEST:u64=16*1024*1024;
 const MOST:usize=200;
 /// So many finished tasks can be asked for once more.
 const KEPT:usize=64;
+/// What takes less is over before anybody else could wait for it.
+const AWHILE:Duration=Duration::from_secs(15);
+/// A conversation goes on step by step. A shorter break belongs to its work.
+const BREAK:Duration=Duration::from_secs(120);
 /// A robot that has not been renewed yet asks for this time limit and takes less at once.
 const EARLIER:u64=180;
 
-/// One request of the chat, after the checks of runner.rs.
+/// One request of the chat, after the checks of runner.rs. `client` is the Codex or Claude Code that is asked for.
 pub(super) struct Order{
     pub root:PathBuf,pub scope:String,pub actor:String,pub target:String,pub task:String,pub text:String,
     pub folder:String,pub files:Value,pub seconds:u64,pub client:(String,String,Value),
@@ -43,7 +48,45 @@ impl Order{
         let least=if self.target=="instrument"{Reach::Programs}else{Reach::All};
         workspace::execution(&self.root,&self.actor).is_ok_and(|(_,reach,_)|reach>=least)
     }
+    /// The file of the rights may just be replaced by another change.
+    pub fn still(&self)->bool{self.allowed()||{thread::sleep(Duration::from_millis(300));self.allowed()}}
+    /// For the moment before something begins, which can come long after the order: what to say if it must not any more.
+    pub fn off(&self,work:&Work,exit:&mut Value)->Res<Option<Value>>{
+        if work.stopped(){*exit=json!("stopped");return Ok(Some(stopped(NOT_YET)))}
+        if !self.still(){*exit=json!("revoked");return Err(REVOKED.into())}
+        Ok(None)
+    }
+    /// In a few words, for other conversations. A task for a sub-agent is written for this one only.
+    fn about(&self)->String{
+        let ask=||serde_json::from_str::<Value>(&self.text).unwrap_or(Value::Null);
+        let text=match self.target.as_str(){
+            "computer"=>format!("{} {}",if self.client.0=="codex"{"Codex"}else{"Claude Code"},self.folder),
+            "mcp"=>{
+                let v=ask();
+                let mut parts=vec!["MCP".to_owned()];
+                parts.extend(["server","tool"].iter().filter_map(|k|v[*k].as_str().map(str::to_owned)));
+                if v["op"]!="call"{parts.push(v["op"].as_str().unwrap_or("").into())}else if !v["arguments"].is_null(){parts.push(v["arguments"].to_string())}
+                parts.join(" ")
+            }
+            "instrument"=>{let v=ask();format!("{} {}",v["program"].as_str().unwrap_or(""),v["input"])}
+            _=>self.text.lines().map(str::trim).filter(|l|!l.is_empty()&&!l.starts_with('#')).collect::<Vec<_>>().join("; ")
+        };
+        visible(&text).chars().take(200).collect()
+    }
     fn budget(&self)->usize{if self.seconds==EARLIER{2*1024*1024}else{PARCEL}}
+}
+/// Whether the person still has the right, looked at every second. It is gone once it was missing twice in a row: the file may
+/// just be replaced by another change.
+pub(super) struct Right<'a>{order:&'a Order,looked:Instant,missing:u8}
+impl<'a> Right<'a>{
+    pub fn of(order:&'a Order)->Self{Self{order,looked:Instant::now(),missing:0}}
+    pub fn gone(&mut self)->bool{
+        if self.missing<2&&self.looked.elapsed().as_secs()>=1{
+            self.looked=Instant::now();
+            self.missing=if self.order.allowed(){0}else{self.missing+1};
+        }
+        self.missing>1
+    }
 }
 
 /// Work on this PC. It belongs to this process and not to the connection that asked for it. So an interruption of the chat
@@ -51,11 +94,13 @@ impl Order{
 #[derive(Default)]
 pub(super) struct Work{pub stop:AtomicBool,tree:Mutex<Option<Arc<Tree>>>,state:Mutex<State>,changed:Condvar}
 #[derive(Default)]
-struct State{words:VecDeque<String>,shown:Value,over:bool,result:Option<Res<Value>>}
+struct State{words:VecDeque<String>,shown:Value,over:bool,result:Option<Res<Value>>,ended:Option<Instant>}
 impl Work{
     /// What has to end if it does not stop by itself.
     pub fn runs(&self,tree:Arc<Tree>){*self.tree.lock().unwrap()=Some(tree)}
     fn done(&self)->bool{self.state.lock().unwrap().result.is_some()}
+    /// Until when it has worked.
+    fn last(&self)->Instant{self.state.lock().unwrap().ended.unwrap_or_else(Instant::now)}
     pub fn stopped(&self)->bool{self.stop.load(Ordering::Acquire)}
     /// For the card in the chat.
     pub fn show(&self,news:Value){self.state.lock().unwrap().shown=news;self.changed.notify_all()}
@@ -74,7 +119,7 @@ impl Work{
     }
     fn finish(&self,result:Res<Value>){
         let mut s=self.state.lock().unwrap();
-        s.over=true;s.result=Some(result);
+        s.over=true;s.result=Some(result);s.ended=Some(Instant::now());
         drop(s);self.changed.notify_all()
     }
     /// Until it is finished, or until the connection ends. Then it goes on without anybody who waits for it.
@@ -94,7 +139,8 @@ impl Work{
         }
     }
 }
-struct Entry{scope:String,task:String,target:String,work:Arc<Work>}
+/// `since`: when the conversation has begun to work here without a longer break.
+struct Entry{scope:String,task:String,target:String,about:String,since:(Instant,String),work:Arc<Work>}
 /// Under way, and the last ones that have ended.
 static TASKS:Mutex<Vec<Entry>>=Mutex::new(Vec::new());
 
@@ -106,7 +152,8 @@ pub(super) fn handle(order:Order,op:&str,lease:fs::File,closed:&AtomicBool,previ
     let add=|all:&mut Vec<Entry>,work:&Arc<Work>|{
         let mut old=all.iter().filter(|e|e.work.done()).count().saturating_sub(KEPT);
         all.retain(|e|!(old>0&&e.work.done()&&{old-=1;true}));
-        all.push(Entry{scope:order.scope.clone(),task:order.task.clone(),target:order.target.clone(),work:work.clone()});
+        let since=all.iter().rev().find(|e|e.scope==order.scope&&e.work.last().elapsed()<BREAK).map(|e|e.since.clone()).unwrap_or_else(||(Instant::now(),os::local_time()));
+        all.push(Entry{scope:order.scope.clone(),task:order.task.clone(),target:order.target.clone(),about:order.about(),since,work:work.clone()});
     };
     let work=match (op,known){
         ("tell",known)=>{
@@ -127,7 +174,7 @@ pub(super) fn handle(order:Order,op:&str,lease:fs::File,closed:&AtomicBool,previ
         ("wait",None)=>return Err(NO_TRACE.into()),
         ("run",None)=>{
             if !order.allowed(){return Err(DENIED.into())}
-            if order.target=="instrument"&&serde_json::from_str::<Value>(&order.text).is_ok_and(|v|v==json!({"op":"list"})){
+            if order.target=="instrument"&&serde_json::from_str::<Value>(&order.text).is_ok_and(|v|v["op"]=="list"){
                 let names=programs(&folder(&order.root,"instruments")?)?;
                 return Ok(json!({"programs":names.iter().map(|(n,(_,about))|json!({"program":n,"description":about})).collect::<Vec<_>>()}))
             }
@@ -148,12 +195,24 @@ pub(super) fn handle(order:Order,op:&str,lease:fs::File,closed:&AtomicBool,previ
     parcel(budget,&mut result);
     Ok(result)
 }
+/// Whether this conversation does something here, or did a moment ago.
+pub(super) fn at_work(scope:&str)->bool{TASKS.lock().unwrap().iter().any(|e|e.scope==scope&&e.work.last().elapsed()<BREAK)}
+/// The other conversations that are at work on this PC and their latest step, for somebody who may want the same device.
+/// Nobody: null. `all`: not only the prepared programs. No words of the others are in it.
+pub(crate) fn elsewhere(scope:&str,all:bool)->Value{
+    let tasks=TASKS.lock().unwrap();
+    let mut seen=vec![scope];
+    let list:Vec<_>=tasks.iter().rev().filter(|e|(all||e.target=="instrument")&&!seen.contains(&e.scope.as_str())&&{seen.push(&e.scope);true})
+        .filter(|e|{let last=e.work.last();last.elapsed()<BREAK&&last.duration_since(e.since.0)>=AWHILE})
+        .map(|e|json!({"since":e.since.1,"runs":e.about})).collect();
+    if list.is_empty(){Value::Null}else{json!(list)}
+}
 pub(super) fn stopped(note:&str)->Value{json!({"stopped":true,"note":note})}
 /// The robot is stopped or removed: what it does here ends with it, within ten seconds and whether it wants to or not.
 pub(crate) fn end_all(){
     let all:Vec<_>=TASKS.lock().unwrap().iter().filter(|e|!e.work.done()).map(|e|e.work.clone()).collect();
     for work in &all{work.stop.store(true,Ordering::Release)}
-    let closing=thread::spawn(||computer::rest(|_,_|false));
+    let closing=thread::spawn(computer::end_all);
     let start=Instant::now();
     while all.iter().any(|w|!w.done())&&start.elapsed().as_secs()<8{thread::sleep(Duration::from_millis(100));}
     for work in all.iter().filter(|w|!w.done()){if let Some(tree)=work.tree.lock().unwrap().as_ref(){tree.end()}}
@@ -209,10 +268,15 @@ pub(super) fn record(base:&Path,mut row:Value)->Res<()>{
     fs::OpenOptions::new().create(true).append(true).open(path)
         .and_then(|mut f|{f.write_all(format!("{row}\n").as_bytes())?;f.sync_all()}).map_err(|_|UNLOGGED.into())
 }
-/// What a program wrote, without the lines that carry a password or a key. Paths and addresses stay, the next step needs them.
+/// What a program wrote, without the lines that carry a password or a key, and without the values that are named like one further
+/// on in a line. Paths and addresses stay, the next step needs them.
 pub(super) fn visible(text:&str)->String{
-    text.lines().map(|line|if workspace::looks_private(line){"〔这一行含有密码或密钥，没有传出〕".into()}
-        else{line.chars().filter(|c|!c.is_control()||*c=='\t').collect::<String>()}).collect::<Vec<_>>().join("\n").trim().to_owned()
+    text.lines().map(|line|{
+        if workspace::looks_private(line){return "〔这一行含有密码或密钥，没有传出〕".into()}
+        let mut line:String=line.chars().filter(|c|!c.is_control()||*c=='\t').collect();
+        for value in workspace::secrets(&line).into_iter().rev(){line.replace_range(value,"〔已隐去〕")}
+        line
+    }).collect::<Vec<_>>().join("\n").trim().to_owned()
 }
 /// A folder of its own for every task: what came from the chat, and what goes there.
 pub(super) struct Place{pub base:PathBuf,pub run:String,pub came:PathBuf,pub goes:PathBuf,pub names:Vec<String>}
@@ -261,11 +325,12 @@ fn parcel(mut left:usize,result:&mut Value){
     result["files"]=Value::Object(files);
 }
 fn execute(order:&Order,work:&Work)->Res<Value>{
-    // An MCP server in a client that only rests can hold the very device that is needed now.
-    computer::rest(|scope,since|scope==order.scope&&since.elapsed()<computer::REST);
+    // The connection to the MCP servers looks for room itself, if it has to be opened.
+    if order.target!="mcp"{computer::make_room(&order.scope)}
     let place=Place::make(order)?;
     let mut name=order.client.0.clone();
-    let prepared=if order.target=="computer"{None}else{
+    if order.target=="mcp"{name="mcp".into()}
+    let prepared=if matches!(order.target.as_str(),"computer"|"mcp"){None}else{
         let (cmd,input,program)=command(order)?;
         name=program;
         Some((cmd,input))
@@ -320,6 +385,7 @@ fn listen(mut pipe:impl Read+Send+'static,cap:usize)->(Arc<Mutex<(Vec<u8>,bool)>
     }))
 }
 fn supervise(mut cmd:Command,input:String,order:&Order,work:&Work,exit:&mut Value)->Res<Value>{
+    if let Some(v)=order.off(work,exit)?{return Ok(v)}
     let mut child=os::quiet(&mut cmd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
         .spawn().map_err(|_|{*exit=json!("not started");UNAVAILABLE})?;
     let Some(tree)=Tree::of(&child).map(Arc::new)else{let _=child.kill();let _=child.wait();return Err(UNAVAILABLE.into())};
@@ -329,21 +395,17 @@ fn supervise(mut cmd:Command,input:String,order:&Order,work:&Work,exit:&mut Valu
     let (err,b)=listen(child.stderr.take().ok_or(UNCERTAIN)?,OUTPUT/8);
     thread::spawn(move||{let _=stdin.write_all(input.as_bytes());});
     let start=Instant::now();
-    let (mut looked,mut refused)=(Instant::now(),0);
+    let mut right=Right::of(order);
     let status=loop{
         if let Some(status)=child.try_wait().map_err(|_|UNCERTAIN)?{break Some(status)}
         // A prepared program goes on without the right: an instrument could be left half-way.
-        if order.target!="instrument"&&looked.elapsed().as_secs()>=1{
-            looked=Instant::now();
-            // Twice in a row. The file may just be replaced by another change.
-            refused=if order.allowed(){0}else{refused+1};
-        }
+        let gone=order.target!="instrument"&&right.gone();
         let late=order.seconds>0&&start.elapsed().as_secs()>=order.seconds;
-        if refused>1||late||work.stopped(){
+        if gone||late||work.stopped(){
             tree.end();
             let _=child.kill();let _=child.wait();
-            *exit=json!(if refused>1{"revoked"}else if late{"timeout"}else{"stopped"});
-            if refused>1{return Err(REVOKED.into())}
+            *exit=json!(if gone{"revoked"}else if late{"timeout"}else{"stopped"});
+            if gone{return Err(REVOKED.into())}
             if late{return Err(UNCERTAIN.into())}
             break None
         }

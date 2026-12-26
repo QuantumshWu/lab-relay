@@ -269,12 +269,34 @@ pub(crate) fn looks_private(text: &str) -> bool {
     lower.contains("private key-----") || lower.contains("bearer ") ||
         lower.split(|c:char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_')).any(|part|
             part.len() > 15 && ["sk-","ghp_","github_pat_","gho_","ghs_","akia"].iter().any(|s| part.starts_with(s))) ||
-        lower.lines().any(|s| {
-            let Some((key,value)) = s.split_once(['=',':','：']) else { return false };
-            let key = key.trim_end_matches([' ','\t','\'','"']).replace(['-',' '],"_");
-            !value.trim().is_empty() && ["api_key","api_key_id","apikey","app_secret","appsecret",
-                "access_token","refresh_token","password","密码","密钥"].iter().any(|suffix| key.ends_with(suffix))
-        })
+        lower.lines().any(|s| s.split_once(['=',':','：']).is_some_and(|(key,value)| !value.trim().is_empty() && secret(key)))
+}
+/// Whether the text before a value ends with a name like "password".
+fn secret(text: &str) -> bool {
+    let text = text.trim_end_matches([' ','\t','\'','"','\\']);
+    let from = text.char_indices().rev().take(16).last().map_or(0, |(i,_)| i);
+    let key = text[from..].to_ascii_lowercase().replace(['-',' '],"_");
+    ["api_key","api_key_id","apikey","app_secret","appsecret","access_token","refresh_token","password","密码","密钥"].iter().any(|name| key.ends_with(name))
+}
+/// Where a line holds values that are named like a password, at any place of it: `{"port":3,"password":"x"}`, `-Password x`.
+pub(crate) fn secrets(line: &str) -> Vec<std::ops::Range<usize>> {
+    let mut found = Vec::<std::ops::Range<usize>>::new();
+    for (i,c) in line.char_indices().filter(|(_,c)| matches!(c,'='|':'|'：'|' ')) {
+        let before = &line[..i];
+        // Only an option of a command has nothing but a space before its value.
+        let option = || before.rsplit([' ','\t',';','(','"','\'']).next().is_some_and(|w| w.starts_with('-'));
+        if found.last().is_some_and(|r| i < r.end) || c == ' ' && !option() || !secret(before) { continue }
+        let rest = &line[i+c.len_utf8()..];
+        let value = rest.trim_start_matches([' ','\t','\\','=',':']);
+        let start = line.len()-value.len();
+        let (start,value) = match value.chars().next() {
+            Some('{'|'[') => continue,  // What an argument with this name looks like.
+            Some(q @ ('"'|'\'')) => (start+1, value[1..].split(q).next().unwrap_or("").trim_end_matches('\\')),
+            _ => (start, value.split([' ','\t',',',';','}',')','&','|']).next().unwrap_or(""))
+        };
+        if !matches!(value.trim(), ""|"null"|"None"|"none"|"true"|"false") { found.push(start..start+value.len()) }
+    }
+    found
 }
 
 // Explicitly whitelist IPC fields. Unknown keys (including pasted .env data) are never stored.

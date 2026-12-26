@@ -1,4 +1,4 @@
-# LabTwin 1.7.9
+# LabTwin 1.7.10
 
 **[下载 LabTwin.exe · Windows x64](https://github.com/QuantumshWu/lab-relay/releases/latest/download/LabTwin.exe)**　**[下载 LabTwin-macos.zip · macOS 14 以上](https://github.com/QuantumshWu/lab-relay/releases/latest/download/LabTwin-macos.zip)**
 
@@ -12,7 +12,7 @@ GitHub 公开版不含机构邀请。拿到实验室内部版的同学可以在�
 
 - **部署**　点「新建机器人」，点「部署」建档。名称在飞书创建时只填一次，绑定后自动同步。绑定应用后一次申请所缺的租户权限，复查全部 78 项。以后更新时，新版多出来的权限也会自动打开申请页。需本人扫码、机构审核或发布时会提示。见[快速入门](docs/start.md)。
 - **知识**　「选择记忆与技能 → 蒸馏全部」由配置助手用原生文件工具直接整理个人资料。按项目和子系统归并，默认排除官方插件与模板。可逐条选择本机 Codex、Claude Code 会话和 ChatGPT 官方导出包中的对话，草稿勾选后点「部署」或「应用更新」才会发布。见[研究资料整理](docs/knowledge.md)。
-- **问答**　「配置助手」管理本机任务。「机器人模型」负责飞书问答，分别使用各自的模型设置。问「画出两个周期的拉比振荡，附上 CSV」，可直接收到图和附件。慢任务用卡片显示进度。见[两套模型](docs/agent.md)。
+- **问答**　「配置助手」管理本机任务。「机器人模型」是飞书里那台机器人的大脑，两边分别使用各自的模型设置。机器人自己动手做事，需要时才派 Codex 或 Claude Code。问「画出两个周期的拉比振荡，附上 CSV」，可直接收到图和附件。慢任务用卡片显示进度。见[两套模型](docs/agent.md)。
 - **更新**　有新版时，窗口上方会出现「更新到 v…」。点一次并确认，程序和所有机器人就一起更新：从 GitHub 下载、核对签名、替换程序，再重启机器人。原来停着的机器人换好后仍然停着。其他电脑可用包含完整公共镜像的离线包。见[镜像发行](docs/image.md)。
 
 新部署核实飞书机构后，默认本机构成员可私聊，在已加入的群里 @ 机器人，或者不 @、直接对它说。外部成员无默认授权。进入「管理 → 成员与沙盒」逐人选择不可用、普通、实验操作或与 Owner 相同。沙盒默认开启，容器可联网，禁止任务在 Windows 上执行。
@@ -55,7 +55,7 @@ Owner 级成员可以说「安装需要的系统包和 Python 包，再跑一次
 
 界面使用 TypeScript，`ui/zlc/` 复用 Zou_lab_control_v3 的 `apps/desktop/ui/src/fluent`、`scale.ts`、`tokens.css` 和 `fluent.css`。参考检出版本为 `bd443faef5d3fee01078bf2bbe6f3a1313ee6136`。未引用实验控制、采集或仪器后端。对外分发源码前请核对组件授权。
 
-Rust 宿主使用 Tao 和 Wry，界面在 Windows 上由 WebView2 显示，在 Mac 上由 WebKit 显示。程序内嵌界面、任务技能与运行模板。Codex 通过 app-server 接入，Claude Code 使用双向 stream-json 和本次进程专属的 MCP 工具。操作助手沿用本机客户端和登录，并使用本次选择的权限模式。普通部署直接调用程序自己的 Docker 适配器。飞书问答使用独立的无宿主机执行工具的模型进程，工作命令通过 Hermes 插件送到 Linux 容器。沙盒关闭且发言人获授权时，电脑上的任务另由一个有完整权限的 Codex 或 Claude Code 进程完成。直接点击「部署」会使用本机检查，不调用配置助手规划。输入文字后点击「发送」则由配置助手处理。
+Rust 宿主使用 Tao 和 Wry，界面在 Windows 上由 WebView2 显示，在 Mac 上由 WebKit 显示。程序内嵌界面、任务技能与运行模板。Codex 通过 app-server 接入，Claude Code 使用双向 stream-json 和本次进程专属的 MCP 工具。操作助手沿用本机客户端和登录，并使用本次选择的权限模式。普通部署直接调用程序自己的 Docker 适配器。飞书问答使用独立的模型进程，它只有 Hermes 的工具，工作命令通过 Hermes 插件送到 Linux 容器。沙盒关闭且发言人获授权时，Hermes 直接在电脑上运行命令和调用 MCP，也可以另开一个有完整权限的 Codex 或 Claude Code 进程作子 agent。直接点击「部署」会使用本机检查，不调用配置助手规划。输入文字后点击「发送」则由配置助手处理。
 
 在 Windows x64 使用 Node.js 24、PowerShell 7、Rust MSVC、Visual Studio C++ Build Tools 和 Windows SDK。有相邻的 v3 开发环境时，构建脚本可复用对应工具。Cargo 构建缓存单独存放。
 

@@ -89,7 +89,7 @@ class Multiplex(unittest.TestCase):
 
     def test_only_advertised_tools_can_be_called(self):
         live=p.Live();self.addCleanup(setattr,p.ACTIVE,"current",None)
-        for action, field in (("report", "source"), ("computer", "task"), ("host", "command"),("instrument","request")):
+        for action, field in (("report", "source"), ("computer", "task"), ("host", "command"), ("mcp", "request"), ("instrument","request")):
             with patch.object(p, "exchange", return_value={"action": action, "value": "单独任务"}) as asked:
                 body = message("测试", ["lab_" + action])
                 # On the PC only for whom the owner has allowed it.
@@ -109,6 +109,17 @@ class Multiplex(unittest.TestCase):
                     p.completion(body)
                 with self.assertRaises(ValueError):
                     p.completion(message("子任务", ["lab_shell"]))
+
+    def test_a_sub_agent_can_read_what_was_said_and_the_pc_knows_the_conversation(self):
+        live=p.Live();live.reach="all";live.place="b"*64;p.ACTIVE.current=live;self.addCleanup(setattr,p.ACTIVE,"current",None)
+        body=message("",["lab_host"]);body["messages"]=[{"role":"system","content":"规则"},{"role":"user","content":"<sent>周六 17:47</sent>\n那你测一下延迟"},
+            {"role":"assistant","content":"先读一次。","tool_calls":[{"function":{"name":"lab_host","arguments":'{"command":"python laser.py\\nlab_x"}'}}]},
+            {"role":"tool","content":"80 MHz"},{"role":"assistant","content":"测完了，12 ms。\n\n<delivery>{\"files\":[],\"to\":0}</delivery>"},{"role":"user","content":"另一台呢？"}]
+        with patch.object(p,"exchange",return_value={"action":"host","value":"Get-Date","seconds":30}) as asked:step=p.completion(body)[0]
+        self.assertEqual([asked.call_args.args[0][k] for k in ("scope","patient")],["b"*64,True])
+        self.assertEqual(json.loads(step["tool_calls"][0]["function"]["arguments"]),{"command":"Get-Date","seconds":30})
+        with patch.dict(p.ROUTES,{"0"*32:live}):self.assertEqual(p.flow("0"*32,"chat"),{"chat":"person: 那你测一下延迟\n\nrobot: 先读一次。\n\nrobot: 测完了，12 ms。\n\nperson: 另一台呢？"})
+        self.assertEqual(p.flow("1"*32,"chat"),{"chat":""})
 
     def test_a_task_on_the_pc_waits_for_nobody_and_shows_what_it_does(self):
         bridge=p.Bridge(1)
@@ -154,6 +165,9 @@ class Multiplex(unittest.TestCase):
                 child.update(labtwin_coder=agent,labtwin_research=True)
                 self.assertEqual(p.convert(child)[1]["coder"],agent)
                 with self.assertRaises(ValueError):p.completion(child)
+            with patch.object(p,"exchange",return_value={"action":agent,"value":'{"chat":false,"task":"check"}'}):
+                call=p.completion(message("test",["lab_delegate"]))[0]["tool_calls"][0]["function"]
+                self.assertEqual(json.loads(call["arguments"]),{"task":"check","agent":agent,"chat":False})
         with self.assertRaises(ValueError):
             p.convert(dict(message("test",["lab_shell"]),labtwin_coder="other",labtwin_research=True))
 
