@@ -244,9 +244,7 @@ class Room:
         self.waiting[m.message_id]=(data,future)
         self.heard=time.monotonic()
         if self.judging is None or self.judging.done():self.judging=live.spawn(self.listen())
-        how=await future
-        m._labtwin_meant=bool(how)
-        return how
+        return await future
 
     async def written(self,mid):
         """Another robot goes on writing in its card, and nobody tells when it has finished. LabTwin and Feishu's own way of

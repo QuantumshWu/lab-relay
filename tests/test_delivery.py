@@ -217,7 +217,7 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
         with patch.object(p,"exchange",return_value={"action":"error","message":said}):  # a question asked while the task runs
             self.assertEqual(p.routed_completion({**body,"tools":[]},"a"*32)[0]["content"],said+hint)
         coder=dict(tools=body["tools"][:1],labtwin_coder="codex",labtwin_research=True)
-        for message,text in ((said,said),(r"C:\Users\me 不可用，请重试。","编程助手当前不可用，请核对登录与额度。")):
+        for message,text in ((said,said),(r"C:\Users\me 不可用，请重试。","子 agent 当前不可用，请核对登录与额度。")):
             with self.assertRaises(p.CodingError) as e:ask({"action":"error","message":message},**coder)
             self.assertEqual(str(e.exception),text+"不要重复有副作用的任务。")
         with patch.dict(os.environ,LABRELAY_GATEWAY="1"),patch.object(learning,"INBOX") as line,patch.object(learning.threading,"Thread"):

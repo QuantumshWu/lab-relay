@@ -146,17 +146,14 @@ class Multiplex(unittest.TestCase):
         """What really goes over the wire. Nobody waits for an answer to it."""
         bridge=p.Bridge(1);wire=queue.Queue();a,b="a"*64,"b"*64
         self.addCleanup(setattr,bridge,"closed",True)
-        with patch.dict(p.ROUTES,clear=True),patch.object(p,"bridge",bridge,create=True),patch.object(p,"send_frame",wire.put),patch.object(p,"exchange",return_value={"action":"answer","value":"好"}):
+        with patch.dict(p.ROUTES,clear=True),patch.object(p,"bridge",bridge,create=True),patch.object(p,"send_frame",wire.put):
             threading.Thread(target=bridge.write_owner,args=(Mock(),),daemon=True).start()
-            def step(n,place):p.routed_completion(message("读一下失谐"),str(n)*32,place=place)
             def says(*places):self.assertEqual(wire.get(timeout=3),{"type":"rounds","places":list(places)})
-            step(1,a);says(a)
-            step(1,a);step(2,b);says(a,b)
-            p.flow("1"*32,"stop");says(b)
-            step(1,a);p.flow("1"*32,"close")  # Hermes has not heard of the stop yet.
-            step(3,b)  # The gateway has broken down in the middle and asks again.
-            p.flow("3"*32,"close");says()
-            p.flow("0"*32,"close")  # It never asked the model anything.
+            p.flow("1"*32,"status",[5,[a]]);says(a)
+            p.flow("1"*32,"status",[6,[a]]);p.flow("2"*32,"status",[8,[a,b]]);says(a,b)
+            p.flow("1"*32,"stop",[9,[b]]);says(b)
+            p.flow("1"*32,"status",[7,[a,b]])  # It was on its way when the round ended.
+            p.flow("2"*32,"close",[10,[]]);says()
             time.sleep(.1);self.assertTrue(wire.empty() and bridge.outgoing.empty())
 
     def test_an_answer_goes_to_the_gateway_first_while_work_goes_on(self):

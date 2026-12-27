@@ -3,12 +3,12 @@
 use super::*;
 use base64::{Engine,engine::general_purpose::STANDARD};
 
-/// So long a server may take to start for somebody who has named it.
-pub(super) const UP:Duration=Duration::from_secs(60);
+/// So long the client may take to answer such a question.
+const UP:Duration=Duration::from_secs(60);
 /// So long all of them have, if none is named. A device that is switched off must not hold up everything else.
 pub(super) const SOON:Duration=Duration::from_secs(10);
 /// By then Codex has named the servers that it starts.
-const NAMED:Duration=Duration::from_secs(1);
+pub(super) const NAMED:Duration=Duration::from_secs(1);
 const LATE:&str="电脑上的 MCP 没有及时回应。请稍后重试。";
 /// So much of a list or of a result is shown at once.
 const SHOWN:usize=48_000;
@@ -20,7 +20,7 @@ const EARLIER:&str="Codex lists the tools that a server had when it connected. T
 pub(super) const LEFT:&str="已不再等它的结果。它在别的程序或仪器上已经开始的事可能还在继续，请核对当前状态，需要时用这个服务自己的停止功能。";
 /// The other servers have ended with it.
 pub(super) const CLOSED:&str="这个对话的 MCP 连接也随之关闭，各个服务自己记着的状态没有了，下次调用会重新打开。";
-pub(super) const KEPT:&str="A connection that is at work stays open: a call runs through it, or its conversation is not finished.";
+pub(super) const KEPT:&str="A connection that is at work stays open: a call or a task goes through it, or its conversation is not finished.";
 pub(super) const GONE:&str="There is no connection of this name any more.";
 const WHICH:&str="Nothing has been closed. close ends a connection with all its servers: name one as also_open or mcp_open does, or none for those of this conversation.";
 const LATER:&str="One that is still starting shows its tools once it is up. Name it to wait for it.";
@@ -33,51 +33,7 @@ const WAS_UP:&str="It was up already, and Codex does not start such a one again.
 /// So long a call that is stopped waits for the others that go through the same connection. Most of them take a moment.
 const OTHERS:Duration=Duration::from_secs(4);
 
-/// The conversations for which a connection is being opened right now, or a server started in it.
-static OPENING:Mutex<BTreeSet<String>>=Mutex::new(BTreeSet::new());
-struct Opening<'a>(&'a str);
-impl<'a> Opening<'a>{
-    /// Whoever comes at the same time waits, and then finds it done.
-    fn of(scope:&'a str,over:&mut dyn FnMut()->bool)->Option<Self>{
-        while !OPENING.lock().unwrap().insert(scope.into()){
-            if over(){return None}
-            thread::sleep(Duration::from_millis(50));
-        }
-        Some(Self(scope))
-    }
-}
-impl Drop for Opening<'_>{fn drop(&mut self){OPENING.lock().unwrap().remove(self.0);}}
-
-/// One call through a client that rests. So long the client stays, and other calls go through it as well. `fresh`: it was
-/// opened for this one. `id`: once it is out. `left`: it does not count any more.
-struct Line{desk:Arc<Mutex<Desk>>,fresh:bool,id:String,left:bool}
 impl Line{
-    /// The connection that this conversation has already, or a new one.
-    fn find(order:&Order,work:&Work)->Res<Self>{
-        let folder=if order.folder.is_empty(){os::home().unwrap_or_default()}else{PathBuf::from(&order.folder)};
-        let used=|desk:Arc<Mutex<Desk>>,fresh:bool|{work.runs(hold(&desk).tree.clone());Ok(Self{desk,fresh,id:String::new(),left:false})};
-        let ready=||{
-            let mut all=RESTING.lock().unwrap();
-            let fits=|r:&Resting|r.serves(order)&&r.alive()&&{
-                let mut d=hold(&r.desk);
-                d.hear().is_ok()&&d.with[0]==order.client.0&&d.with[1]==order.client.1&&(order.folder.is_empty()||same(&d.folder,&folder))
-            };
-            let i=(0..all.len()).filter(|i|fits(&all[*i])).max_by_key(|i|all[*i].since)?;
-            all[i].calls+=1;
-            all[i].people.insert(order.person());
-            Some(all[i].desk.clone())
-        };
-        if let Some(desk)=ready(){return used(desk,false)}
-        let _opening=Opening::of(&order.scope,&mut||work.stopped()).ok_or(STOPPED)?;
-        if let Some(desk)=ready(){return used(desk,false)}
-        close(|r|!r.serves(order)||r.calls>0||r.alive());
-        let desk=Arc::new(Mutex::new(Desk::new(order,work)?));
-        let mut r=Resting::new(order,desk.clone());
-        r.calls=1;
-        RESTING.lock().unwrap().push(r);
-        watch();
-        used(desk,true)
-    }
     /// Ends the call that nobody waits for any more. That only goes together with the connection, which lets the servers close
     /// their devices. If other calls still go through it, it stays open until they are over. `force`: whatever calls. Returns
     /// what runs all the same.
@@ -86,16 +42,14 @@ impl Line{
         loop{
             if !hold(&self.desk).wanted.contains_key(&self.id){return Vec::new()}
             let late=start.elapsed()>=OTHERS;
-            let mut all=RESTING.lock().unwrap();
+            let mut all=OPEN.lock().unwrap();
             let Some(i)=all.iter().position(|r|Arc::ptr_eq(&r.desk,&self.desk))else{return Vec::new()};
             // Of two that are stopped at the same time none waits for the other.
-            if !std::mem::replace(&mut self.left,true){all[i].calls-=1}
-            if all[i].calls==0||force&&late{
+            if !std::mem::replace(&mut self.left,true){all[i].uses-=1}
+            if all[i].uses==0||force&&late{
                 all.remove(i);
                 drop(all);
-                let mut desk=hold(&self.desk);
-                if force{desk.tree.end()}
-                return desk.leave()
+                return self.leave(force)
             }
             drop(all);
             if late{return Vec::new()}
@@ -112,7 +66,7 @@ impl Line{
             if enough{desk.forget(id);return Ok(None)}
             desk.next(Duration::from_millis(50))?;
             drop(desk);
-            thread::sleep(Duration::from_millis(2));  // Somebody else may want to ask.
+            thread::sleep(AWAY);
         }
     }
     /// A question to the client itself. Nothing goes on there if nobody waits for the answer any more, so the connection stays.
@@ -136,7 +90,8 @@ impl Line{
             thread::sleep(Duration::from_millis(200));
         }
     }
-    /// Codex says by itself how each server of its conversation does, and gives the tools of one that is up by its name. Asked
+    /// Codex says by itself how each server of its conversation does while it starts, but not that one has ended. It says that
+    /// when it is asked about it by its name, starts one again that has ended before the last reload, and gives the tools. Asked
     /// about all of them at once it starts every one a second time, and of a device there is only one.
     fn told(&self,server:&str,over:&mut dyn FnMut()->bool)->Res<Option<Vec<Value>>>{
         let mut rows:BTreeMap<String,Value>=BTreeMap::new();
@@ -147,7 +102,8 @@ impl Line{
                 d.hear()?;
                 (d.servers.clone(),d.born.elapsed(),d.servers.keys().any(|n|wanted(n)&&d.starts(n,!server.is_empty())))
             };
-            if let Some((name,_))=all.iter().find(|(n,s)|wanted(n)&&*s=="ready"&&!rows.contains_key(*n)){
+            let known=|state:&str|state=="ready"||!server.is_empty()&&state!="disabled";
+            if !starts&&let Some((name,_))=all.iter().find(|(n,s)|wanted(n)&&known(s)&&!rows.contains_key(*n)){
                 let (mut row,mut next)=(json!({"name":name,"runtimeStatus":"ready"}),Value::Null);
                 loop{
                     let id={
@@ -167,14 +123,23 @@ impl Line{
                     }
                     if next.is_null(){break}
                 }
-                // One that Codex does not know any more has been taken out of the settings.
-                if row["toolsError"].is_null()&&!rows.contains_key(name){hold(&self.desk).servers.remove(name);}else{rows.entry(name.clone()).or_insert(row);}
+                let mut d=hold(&self.desk);
+                match rows.get_mut(name){
+                    Some(row)=>{
+                        let state=row["runtimeStatus"].as_str().map(|s|if s=="connected"{"ready"}else{s}.to_owned());
+                        if row["toolsError"].is_null()&&state.as_deref()==Some("failed"){row["toolsError"]=json!(d.down.get(name))}
+                        if let Some(state)=state{d.servers.insert(name.clone(),state);}
+                    }
+                    // One that Codex does not know any more has been taken out of the settings.
+                    None if row["toolsError"].is_null()=>{d.servers.remove(name);}
+                    None=>{rows.insert(name.clone(),row);}
+                }
                 continue
             }
             if !starts&&(!all.is_empty()||age>=NAMED){break all}
             if over(){return Ok(None)}
             hold(&self.desk).next(Duration::from_millis(50))?;
-            thread::sleep(Duration::from_millis(2));
+            thread::sleep(AWAY);
         };
         let d=hold(&self.desk);
         let mut list:Vec<_>=all.into_iter().map(|(name,state)|rows.remove(&name).unwrap_or_else(||
@@ -182,41 +147,57 @@ impl Line{
         list.extend(rows.into_values());
         Ok(Some(list))
     }
-    /// Starts one server that has not come up or was set up only now, and any other one only if that is asked for (`again`):
-    /// Claude Code does not say that one has ended. Everything else goes on, since another server of this connection may hold a
-    /// device, and its output would end with it.
-    fn start(&self,scope:&str,server:&str,again:bool,over:&mut dyn FnMut()->bool)->Res<Option<()>>{
+    /// Starts those that have not come up or were set up only now, and one that is up only if that is asked for (`again`): Claude
+    /// Code does not say that it has ended. Everything else goes on, since another server of this connection may hold a device,
+    /// and its output would end with it.
+    fn start(&self,order:&Order,servers:&[String],again:bool,over:&mut dyn FnMut()->bool)->Res<Option<()>>{
         let codex=hold(&self.desk).codex;
-        // Codex says by itself how its servers do, and lets a call wait for one that starts.
-        let known=codex||hold(&self.desk).servers.get(server).is_some_and(|s|s!="pending");
-        if !known&&self.servers(server,over)?.is_none(){return Ok(None)}
-        let fine=||self.fresh||!again&&hold(&self.desk).up(server);
-        if fine(){return Ok(Some(()))}
-        let Some(_one)=Opening::of(scope,over)else{return Ok(None)};
-        if fine(){return Ok(Some(()))}
-        if !codex{
-            // Why it has not come up is told with its state.
-            if self.asks("mcp_reconnect",json!({"serverName":server}),None,over)?.is_none(){return Ok(None)}
-            return Ok(self.servers(server,over)?.map(|_|()))
+        for server in servers{
+            // Codex says by itself how its servers do, and lets a call wait for one that starts.
+            let known=codex||hold(&self.desk).servers.get(server).is_some_and(|s|s!="pending");
+            if !known&&self.servers(server,over)?.is_none(){return Ok(None)}
         }
-        // Codex reads its settings again and starts what is not up. What is well stays as it is.
-        let folder={let mut d=hold(&self.desk);d.started.clear();d.folder.clone()};
-        let Some(read)=self.asks("config/mcpServer/reload",Value::Null,Some(UP),over)?else{return Ok(None)};
-        read.map_err(|why|visible(&why))?;
-        let Some(set)=self.asks("config/read",json!({"cwd":folder,"includeLayers":false}),Some(UP),over)?else{return Ok(None)};
-        let since=Instant::now();
-        {
+        let down=||{let d=hold(&self.desk);servers.iter().filter(|s|!self.fresh&&(again||!d.up(s))).collect::<Vec<_>>()};
+        if down().is_empty(){return Ok(Some(()))}
+        let Some(_one)=Opening::of(order,over)else{return Ok(None)};
+        let down=down();
+        if down.is_empty(){return Ok(Some(()))}
+        if codex{
+            // It reads its settings again and starts what is not up. What is well stays as it is.
+            let folder={let mut d=hold(&self.desk);d.started.clear();d.folder.clone()};
+            let Some(read)=self.asks("config/mcpServer/reload",Value::Null,Some(UP),over)?else{return Ok(None)};
+            read.map_err(|why|visible(&why))?;
+            let Some(set)=self.asks("config/read",json!({"cwd":folder,"includeLayers":false}),Some(UP),over)?else{return Ok(None)};
             let mut d=hold(&self.desk);
             d.expects(&set.unwrap_or_default());
-            d.born=since;
+            d.born=Instant::now();
         }
-        loop{
+        for server in down{
+            // Why it has not come up is told with its state.
+            if !codex&&self.asks("mcp_reconnect",json!({"serverName":server}),None,over)?.is_none(){return Ok(None)}
+            if self.servers(server,over)?.is_none(){return Ok(None)}
+        }
+        Ok(Some(()))
+    }
+    /// Before a sub-agent gets its words. The main agent knows which servers the task needs. What was said of them last can be out
+    /// of date, so each is asked for, and one that is not up is tried once more: whoever had the device may have let go of it.
+    /// Of the others Codex gives its model the tools of those that are up at each step, so a new one gets a moment for them.
+    /// Claude Code waits for them by itself.
+    pub(super) fn ready(&self,order:&Order,work:&Work)->Res<()>{
+        let since=Instant::now();
+        let mut over=||{
+            if since.elapsed()>=NAMED{work.show(json!({"words":[],"doing":"等 MCP 服务启动"}))}
+            work.stopped()
+        };
+        for server in &order.servers{if self.servers(server,&mut over)?.is_none(){return Ok(())}}
+        while !over(){
             let mut d=hold(&self.desk);
-            if d.up(server)||since.elapsed()>=NAMED{return Ok(Some(()))}
-            d.next(Duration::from_millis(50))?;
+            d.hear()?;
+            if !d.servers.keys().any(|name|d.starts(name,false)){break}
             drop(d);
-            thread::sleep(Duration::from_millis(2));
+            thread::sleep(Duration::from_millis(50));
         }
+        self.start(order,&order.servers,false,&mut over).map(|_|())
     }
     /// One tool with its arguments, or one resource. `go`: whether it may still begin.
     fn call(&mut self,ask:&Value,go:&dyn Fn()->bool,over:&mut dyn FnMut()->bool)->Asked{
@@ -237,44 +218,6 @@ impl Line{
         // A measurement can take hours.
         let id=self.id.clone();
         self.answer(&id,None,over)
-    }
-}
-impl Drop for Line{
-    fn drop(&mut self){
-        let (alive,waits)={
-            let mut d=hold(&self.desk);
-            let start=Instant::now();
-            // The answer to one that was left behind can be on its way.
-            while d.wanted.values().any(|w|!w)&&start.elapsed()<Duration::from_millis(500)&&d.next(Duration::from_millis(50)).is_ok(){}
-            (matches!(d.child.try_wait(),Ok(None)),d.wanted.values().all(|w|*w))
-        };
-        let mut all=RESTING.lock().unwrap();
-        let Some(i)=all.iter().position(|r|Arc::ptr_eq(&r.desk,&self.desk))else{return};
-        if !self.left{all[i].calls-=1}
-        (all[i].since,all[i].at)=(Instant::now(),os::local_time());
-        // A call that nobody waits for any more ends as soon as no other one needs the connection.
-        let gone=(!alive||all[i].calls==0&&!waits).then(||all.remove(i));
-        drop(all);
-        drop(gone);
-    }
-}
-
-/// Before a sub-agent gets its words. The main agent knows which servers the task needs: they have their time to start, and one that
-/// had not come up is tried once more, since whoever had the device may have let go of it. Claude Code waits by itself for
-/// the others. Codex gives its model the tools of those that are up at each step, so a new one gets a moment for them.
-pub(super) fn ready(desk:&Arc<Mutex<Desk>>,order:&Order,work:&Work)->Res<()>{
-    let line=Line{desk:desk.clone(),fresh:false,id:String::new(),left:true};
-    let mut over=||work.stopped();
-    for server in &order.servers{if line.start(&order.scope,server,false,&mut over)?.is_none(){return Ok(())}}
-    loop{
-        {
-            let mut d=hold(desk);
-            d.hear()?;
-            let waits=|(name,state):(&String,&String)|d.starts(name,order.servers.contains(name))&&(!state.is_empty()||d.born.elapsed()<NAMED);
-            if over()||!d.servers.iter().any(waits){return Ok(())}
-        }
-        work.show(json!({"words":[],"doing":"等 MCP 服务启动"}));
-        thread::sleep(Duration::from_millis(50));
     }
 }
 /// Why a server has not come up, as Codex or as Claude Code says it.
@@ -316,7 +259,7 @@ pub(super) fn serve(order:&Order,place:&Place,work:&Work,exit:&mut Value)->Res<V
     let name=if what=="read"{uri.split(['?','#']).next().unwrap_or("").trim_end_matches('/').rsplit('/').next().unwrap_or("")}else{tool};
     let lists=matches!(what,"list"|"start");
     if !lists{work.show(json!({"words":[],"doing":shown(&activity(&format!("{server} · {name}"),&ask["arguments"]))}))}
-    let ready=if server.is_empty(){Some(())}else{line.start(&order.scope,server,what=="start",&mut over)?};
+    let ready=if server.is_empty(){Some(())}else{line.start(order,&[server.to_owned()],what=="start",&mut over)?};
     let there=hold(&line.desk).up(server);
     let answer=if ready.is_none(){None}else if lists{line.servers(server,&mut over)?.map(|all|Ok(listed(&all,server,own("find"),!hold(&line.desk).codex)))}else{
         line.call(&ask,&||!work.stopped()&&order.still(),&mut over)?.map(|r|r.map(|r|outcome(&r,name,place)))
@@ -330,7 +273,7 @@ pub(super) fn serve(order:&Order,place:&Place,work:&Work,exit:&mut Value)->Res<V
             // Without the right nothing of it goes on, whatever else calls.
             let gone=right.gone();
             let still=line.end(gone);
-            let closed=!RESTING.lock().unwrap().iter().any(|r|Arc::ptr_eq(&r.desk,&line.desk));
+            let closed=!OPEN.lock().unwrap().iter().any(|r|Arc::ptr_eq(&r.desk,&line.desk));
             if gone{*exit=json!("revoked");return Err(REVOKED.into())}
             *exit=json!("stopped");
             let mut v=stopped(&format!("{LEFT}{}",if closed{CLOSED}else{""}));

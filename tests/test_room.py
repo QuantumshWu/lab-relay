@@ -53,9 +53,9 @@ class Room(unittest.IsolatedAsyncioTestCase):
         async def ask(uri,**more):
             if uri.startswith("messages/"):return {"items":[next(x for x in self.talk if x["message_id"]==uri[9:])]}
             return {"user_count":"3","bot_count":"2"}
-        self.box.ask=ask;self.quiet=[]
-        async def let_in(place,data,entry):
-            self.entered.append(data.event.message.message_id)
+        self.box.ask=ask;self.quiet=[];self.meant={}
+        async def let_in(place,entry):
+            self.entered.append(place.row.mid);self.meant[place.row.mid]=place.row.meant
             if place.row.quiet:self.quiet.append(place.row.mid)
             self.box.close(place.row.mid)
         self.box.let_in=let_in
@@ -98,8 +98,7 @@ class Room(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((sorted(self.entered),quick,self.box.open),(["om_1","om_3"],True,{}))
         self.assertIn("「小助」",rule);self.assertEqual(data["group"],{"people":3,"robots":2});self.assertEqual([x.get("reply_to") for x in data["talk"]],[None,1,None,None,None])
         self.assertEqual([x["from"] for x in data["talk"]],["李四","小助（你）","张三","李四","张三"])
-        self.assertTrue(all(self.box.adapter._mentions_self(e.event.message) if hasattr(self.box.adapter,"_mentions_self") else e.event.message._labtwin_meant for e in (events[0],events[2])))
-        self.assertFalse(getattr(events[1].event.message,"_labtwin_meant",False))
+        self.assertEqual(self.meant,{"om_1":True,"om_3":True})  # Whatever becomes of its words.
 
     async def test_nobody_is_disturbed_when_the_model_says_nothing_usable(self):
         for wrong in (lambda new:json.loads("好的"),lambda new:None,lambda new:[0,99,"1",True],lambda new:[1]):  # The last one is no new message.

@@ -352,7 +352,7 @@ fn coding_route(main:&str,request:&Value)->Res<Option<String>>{
         request["report"]==true||request["feishu"].as_str().is_some_and(|s|!s.is_empty()){
         return Err(INVALID.into())
     }
-    if name!=main&&!secondary_ready(name){return Err("所选的编程助手现在不可用。请改用另一个，或在运行 LabTwin 的电脑上核对它的安装和登录。".into())}
+    if name!=main&&!secondary_ready(name){return Err("所选的子 agent 现在不可用。请改用另一个，或在运行 LabTwin 的电脑上核对它的安装和登录。".into())}
     Ok(Some(name.to_owned()))
 }
 fn lease(id:&str)->Res<fs::File>{

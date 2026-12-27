@@ -48,8 +48,21 @@ class Learning(unittest.TestCase):
 
     def test_what_a_sentence_means_is_for_the_readers(self):
         for said in ("从现在开始 CH3 的上限是 5 mW @ 780 nm","他叫小李、laser system: 找他。沙盒里装 pip 包也找他"):self.assertEqual(self.item("ou_1",said)[2]["human"],said)
-        with patch.object(L.threading,"Thread"):L.enqueue("om_9","ou_1","dm","这个先别记，数据还没有定")
-        self.assertTrue(L.INBOX.empty())
+        # Also the wish that something is not kept. A list of words took it for that in "please keep this specially in mind" as well.
+        for said in ("这个先别记、数据还没有定","请特别记住、4 号离子泵周五上午换油。","两路光的功率分别记录。","换完铜垫后检漏、确保密封。","WiFi 密码换过了、去问小王。"):self.assertEqual(self.item("ou_1",said)[2]["human"],said)
+
+    def test_what_has_the_form_of_a_secret_or_an_address_is_blanked(self):
+        gap="[已隐去]"
+        for said,left in (("WiFi 密码是 atom1234，路由器在 3 号柜",f"WiFi 密码是 {gap},路由器在 3 号柜"),("wifi pwd: atom1234",f"wifi pwd: {gap}"),("密码 atom1234",f"密码 {gap}"),("Token:abcdefgh",f"Token:{gap}"),
+                          ("authorization: Bearer abc.def-ghi",f"authorization: Bearer {gap}"),("用 sk-proj-abcdefgh12 这个",f"用 {gap} 这个"),("eyJhbGciOiJIUzI1NiJ9.e30.x",gap),
+                          ("-----BEGIN RSA PRIVATE KEY-----\nMIIE\n-----END RSA PRIVATE KEY-----",gap),("校验 "+"0a"*16,"校验 "+gap),
+                          ("我手机13812345678、有事打我",f"我手机{gap}、有事打我"),("138-1234-5678",gap),("身份证110101199003071234",f"身份证{gap}"),("110101 19900307 123X",gap),
+                          ("地址是192.168.1.5",f"地址是{gap}"),("发到我邮箱lab.zhang@163.com",f"发到我邮箱{gap}"),("找 @小王 要",f"找 {gap} 要"),("ou_"+"3f"*16,gap),("数据在 D:\\data\\run3.csv",f"数据在 {gap}")):
+            with self.subTest(said):self.assertEqual(L.scrub(said),left);self.assertFalse(L.safe(said))
+        # Ordinary notation of a laboratory is none of that.
+        for said in ("光功率 12mW@780nm、失谐 -15 MHz","透过率 98%@852nm、12mW@780.24nm","detection_time 改成 5 ms、position_x 的单位是 um","ion_trap.py 读 calibration_1227.csv","20261227_MOT_loading_rate_vs_detuning_run3.csv",
+                     "PIN 二极管加 5 V","token 的长度上限是 4096","密钥长度为 2048","password 对话框会卡住 LabVIEW","mask-alignment 用 task-scheduling 排队","扫 1200 1210 1220 1230 MHz","固件 1.2.3"):
+            with self.subTest(said):self.assertEqual(L.scrub(said),said);self.assertTrue(L.safe(said))
 
     def test_the_reason_of_a_failure_is_no_answer(self):
         body=json.dumps({"choices":[{"message":{"content":"额度用完了。\n"+L.FAILED}}]}).encode()
@@ -84,7 +97,7 @@ class Learning(unittest.TestCase):
         done=[]
         with patch.object(L.threading,"Thread"):L.overheard("oc_1",lines,lambda:done.append(1))
         talk,after=L.INBOX.get_nowait();after()
-        self.assertEqual((done,talk[2]["talk"].splitlines()),([1],[f"{l[3]}：{l[4]}" for l in lines[:5]]))
+        self.assertEqual((done,talk[2]["talk"].splitlines()),([1],[f"{l[3]}：{l[4]}".replace("1234","[已隐去]") for l in lines]))
         # A quote belongs to the one who said it. What nobody said, what was said to the robot and what it answered is no evidence.
         for quote,source,kept in (("保险丝断了、换掉就好","human",1),("没输出了\n保险丝断了","human",0),("备用的在哪","human",0),("在 3 号柜","human",0),("保险丝规格是 2 A","human",0),("保险丝规格是 2 A","bot",1)):
             with self.subTest(quote,source=source):
@@ -190,9 +203,8 @@ class Learning(unittest.TestCase):
         self.assertEqual(([r[0] for r in self.rows()],[r[2] for r in self.rows("pending")]),([old[0]],[old[3]+"换 2 A 的。"]))
         with L.notebook() as db:db.execute("INSERT OR REPLACE INTO entries VALUES(?,?,?,?,?,?,?,?)",old)  # What that version writes still fits.
 
-    def test_what_somebody_keeps_private_is_not_read(self):
-        with patch.object(L.threading,"Thread"):
-            for text in ("T2 = 3.2 ms，未发表，别记","谢谢"):L.enqueue("om_1","ou_1","dm",text)
+    def test_a_word_of_thanks_is_not_read(self):
+        with patch.object(L.threading,"Thread"):L.enqueue("om_1","ou_1","dm","谢谢")
         self.assertTrue(L.INBOX.empty())
 
     def test_a_preference_stays_with_its_owner(self):

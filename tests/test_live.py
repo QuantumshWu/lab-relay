@@ -1,5 +1,6 @@
 """Work on the PC itself, messages sent while a task runs, long output. No model, account, network or container."""
 import asyncio
+import functools
 import http.client
 import importlib.util
 import itertools
@@ -401,6 +402,9 @@ class OnThePC(unittest.TestCase):
         self.assertEqual(card({"words":["password: abc"],"doing":""}),"我先看激光器现在的失谐。\n\n正在电脑上操作")
 
 
+CONTROL=live.control
+
+
 class Added(unittest.IsolatedAsyncioTestCase):
     """Whatever is written during a task reaches the model or gets an answer of its own. No wording decides about it."""
     def setUp(self):
@@ -470,7 +474,7 @@ class Added(unittest.IsolatedAsyncioTestCase):
         turn=self.turn();turn.loop=asyncio.get_running_loop();stands={};ran=[];box=N(open={},closed={})
         whole=lambda text:"<room>有人说到温度</room>\n\n<sent>今天</sent>\n"+text
         def came(m,text):
-            row=box.open[m.mid]=inbox.Row(m.mid);row.said,row.around=text,("<room>有人说到温度</room>","<sent>今天</sent>\n","")
+            row=box.open[m.mid]=inbox.Row(m.mid,message=m);row.said,row.around=text,("<room>有人说到温度</room>","<sent>今天</sent>\n","")
             m.text=m.event.text=inbox.reads(row);return m
         first=came(turn.first,"把功率调到 300 mW")
         async def write(text):
@@ -479,9 +483,10 @@ class Added(unittest.IsolatedAsyncioTestCase):
             """Everything is told once here, like in inbox.py, where a change is written down."""
             found=stands.pop(row.mid,False)
             if isinstance(found,Exception):raise found
-            return found
-        async def read(row,text):row.said=text
-        box.stands,box.read,box.reword,box.renew=now,read,AsyncMock(),lambda m:inbox.Box.renew(box,m)
+            return {"text":found} if found else found
+        async def read(row):row.said,row.unread=json.loads(row.event)["text"],False
+        box.stands,box.read,box.save=now,read,AsyncMock()
+        for name in ("renew","look_at","heir"):setattr(box,name,functools.partial(getattr(inbox.Box,name),box))
         async def step():
             found=await asyncio.to_thread(self.step,turn)
             return {int(n):text for n,text in re.findall('<added n="(\\d+)">\n(.*?)\n</added>',found[0]["content"],re.S)} if found else {}
@@ -632,6 +637,13 @@ class Added(unittest.IsolatedAsyncioTestCase):
         summary=N(ContextCompressor=type("C",(),{"_reappend_inflight_user_task":lambda self,talk,last:talk}))
         with patch.dict(sys.modules,{"agent":N(conversation_loop=loop,turn_api_error=errors),"agent.context_compressor":summary}):live.install_model_headers()
         turn=self.turn();touched=[];agent=N(_interrupt_requested=False,_touch_activity=touched.append,base_url="http://127.0.0.1:18761/v1")
+        request={"messages":[{"role":"user","content":"算一下"}],"api_messages":[{}]};looks=[]
+        def rounds():CONTROL(turn);return looks.pop()["rounds"]
+        with patch.object(live,"await_models"),patch.object(live,"reach",return_value=""),patch.object(research,"post",lambda path,data,timeout:looks.append(data)):
+            # The PC learns which conversations are in a round, from the first step of the model until the answer is out.
+            (first,none),head=rounds(),loop.build_api_request(agent,**request).api_kwargs["extra_headers"]
+            (later,one),place=rounds(),head["X-LabTwin-Place"]
+            live.close(turn);self.assertEqual((none,one,rounds()[1],len(place),later>=first),([],[place],[],64,True))
         ask=lambda code,wait="":asyncio.to_thread(errors.recover_before_classification,agent,N(status_code=code,response=N(headers={"Retry-After":wait})),active_system_prompt="p")
         self.assertEqual([await ask(424,"1"),await ask(400)],[(True,"p"),(False,"other")])
         self.assertTrue(touched)
@@ -639,9 +651,9 @@ class Added(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(.3);turn.cancelled=True
         self.assertEqual((await waits,time.monotonic()-began<5),((True,"p"),True))
         # The process that asks the model can be a new one. It is told of the stop.
-        request={"messages":[{"role":"user","content":"算一下"}],"api_messages":[{}]}
-        with patch.object(live,"await_models"),patch.object(office,"workspace_id",return_value="w"),patch.object(live,"reach",return_value=""):
-            self.assertEqual(loop.build_api_request(agent,**request).api_kwargs["extra_headers"]["X-LabTwin-Stopped"],"1")
+        with patch.object(live,"await_models"),patch.object(live,"reach",return_value=""):
+            head=loop.build_api_request(agent,**request).api_kwargs["extra_headers"]
+            self.assertEqual((head["X-LabTwin-Stopped"],head["X-LabTwin-Place"],turn.place),("1","",""))
 
     async def test_the_card_says_why_it_waits(self):
         turn=self.turn();turn.first.seen=True

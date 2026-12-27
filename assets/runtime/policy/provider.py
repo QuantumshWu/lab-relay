@@ -108,14 +108,14 @@ class Live:
         if past<86400:raise Away(min(60,max(5,past/4)))
 
 
-def flow(token,op="status"):
+def flow(token,op="status",rounds=None):
+    if rounds and "bridge" in globals():bridge.rounds(*rounds)
     if not isinstance(token,str) or not re.fullmatch("[a-f0-9]{32}",token):raise ValueError("invalid route")
     pc=dict(getattr(globals().get("bridge"),"shown",{}))
     if op=="pc":return {"pc":pc}
     with ROUTE_LOCK:
         if op=="close":
             ROUTES.pop(token,None)
-            rounds()
             return {}
         if op=="chat":return {"chat":so_far(ROUTES[token].rows if token in ROUTES else [])}
         if len(ROUTES)>256:
@@ -130,13 +130,7 @@ def flow(token,op="status"):
                 if one.request:
                     owner,key=one.request
                     owner.interrupt(key)
-            rounds()
         return {**r.view(),"helpers":{k:v.view() for k,v in r.helpers.items()},"stopped":r.stopped,"pc":pc}
-
-
-def rounds():
-    """For the PC, under the lock of the routes."""
-    if "bridge" in globals():bridge.rounds(sorted({r.place for r in ROUTES.values() if r.place and not r.stopped}))
 
 
 STOPPED={"role":"assistant","content":"已停止接收后续操作。"},"stop"
@@ -176,13 +170,7 @@ def routed_completion(body,token,open=None,place="",quiet=(),reach="",holds=Fals
     r.step={}
     if open:turn.open=open
     if not coder:turn.quiet,turn.gone,turn.reach,turn.holds=list(quiet),list(gone),reach,holds
-    if place:
-        with ROUTE_LOCK:
-            # A conversation has one round at a time. If the gateway breaks down, it closes nothing and asks again.
-            for other in ROUTES.values():
-                if other.place==place:other.place=""
-            turn.place=place
-            rounds()
+    if place:turn.place=place
     r.place=turn.place
     deadline=body.get("labtwin_deadline") if coder else None
     if deadline is not None and (type(deadline) not in (int,float) or deadline<=time.monotonic()):
@@ -232,7 +220,7 @@ class Bridge:
         self.tasks = {}  # On the PC, by request.
         self.shown = {}  # What each of them says and does.
         self.outgoing = queue.Queue()  # What is pending limits it.
-        self.told = []  # The conversations in the middle of a round, as the PC knows them.
+        self.told = 0,[]  # The conversations in the middle of a round, as the PC knows them.
         self.closed = False
 
     def exchange(self, payload):
@@ -330,12 +318,13 @@ class Bridge:
         with self.changed:
             if key in self.pending:self.outgoing.put({"type":"cancel","request_id":key})
 
-    def rounds(self,now):
+    def rounds(self,at,now):
         """Which conversations are in the middle of a round, whenever that changes. What the others have open on the PC only
-        rests, and somebody else may need the device."""
-        if now!=self.told:
-            self.told=now
-            self.outgoing.put({"type":"rounds","places":now})
+        rests, and somebody else may need the device. `at`: by the clock of this machine, a later word counts."""
+        with self.changed:
+            if at>self.told[0]:
+                if now!=self.told[1]:self.outgoing.put({"type":"rounds","places":now})
+                self.told=at,now
 
     def accept(self, frame):
         key = frame.pop("request_id")
@@ -594,14 +583,14 @@ def completion(body):
         reply,talk=ask(rows,{**flags,**({k:v for k,v in (("silent",live.quiet),("gone",live.gone)) if v} if live else {})},knowledge,live)
     except TimeoutError:
         if aside:raise Unwritten()
-        if flags["coder"]:raise CodingError("编程助手等待超时，请先检查已有结果。")
+        if flags["coder"]:raise CodingError("子 agent 等待超时，请先检查已有结果。")
         return failed("本轮模型等待超时。请让我根据已有结果继续，避免重复执行任务。")
     if reply.get("action")=="error":
         said=reason(reply.get("message"))
         if live and reply.get("code") in AWAY:live.missed(reply["code"])
         # What the conversation itself causes comes again every time. Then Hermes shortens it without the model.
         if aside:raise ValueError("no model output") if reply.get("code") in REFUSED else Unwritten()
-        if flags["coder"]:raise CodingError((said or "编程助手当前不可用，请核对登录与额度。")+"不要重复有副作用的任务。")
+        if flags["coder"]:raise CodingError((said or "子 agent 当前不可用，请核对登录与额度。")+"不要重复有副作用的任务。")
         if reply.get("code")=="slow":return failed("本轮模型生成超时。请让我从已有结果继续，未自动重做计算。")
         return failed(said or "本机助手暂时无法回答。")
     if live:live.reached()
@@ -700,7 +689,7 @@ class Handler(BaseHTTPRequestHandler):
                                    else {"error":{"message":"Request too large."}},413)
             body=json.loads(self.rfile.read(n))
             if control:
-                return self.result(flow(body.get("token"),body.get("op","status")))
+                return self.result(flow(body.get("token"),body.get("op","status"),body.get("rounds")))
             if job:
                 if not isinstance(body,dict):return self.result({"error":"无效的工作请求。"},400)
                 pc=body.get("target") in ("computer","windows","mcp","instrument")

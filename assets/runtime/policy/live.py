@@ -33,10 +33,10 @@ log=logging.getLogger(__name__)
 LOOK=15  # Seconds that a step has to itself before new words come in between.
 NUMBER=itertools.count(1)
 PRIVATE=re.compile(r"(?i)app[_ ]?secret|password\s*[:=]|authorization\s*:|bearer\s|(?:sk-|ghp_|github_pat_)\S{10,}|<(?:think|analysis|tool_call)>|(?:^|\s)MEDIA\s*[:：]|/workspace/|\\Users\\")
-WRITING={"answer":"正在写回答","shell":"正在写脚本","host":"正在写电脑上的命令","mcp":"正在准备电脑上的 MCP 操作","report":"正在写报告","instrument":"正在准备仪器操作","computer":"正在给电脑上的编程助手写任务",
+WRITING={"answer":"正在写回答","shell":"正在写脚本","host":"正在写电脑上的命令","mcp":"正在准备电脑上的 MCP 操作","report":"正在写报告","instrument":"正在准备仪器操作","computer":"正在给电脑上的子 agent 写任务",
          "feishu":"正在准备飞书操作","reference":"正在查阅资料"}
 RUNNING={"lab_shell":"正在运行命令","lab_computer":"正在电脑上操作","lab_host":"正在等这台电脑的结果","lab_mcp":"正在用电脑上的 MCP","lab_instrument":"正在等仪器程序的结果",
-         "lab_report":"正在排版 PDF","lab_delegate":"编程助手正在计算"}
+         "lab_report":"正在排版 PDF","lab_delegate":"子 agent 正在计算"}
 OUTSIDE={"lab_computer","lab_host","lab_mcp","lab_instrument"}  # They act on the PC itself. New words are read before they start.
 SECONDS={"seconds":{"type":"integer","description":"The longest time to wait for it here. After that it goes on under a task number."}}
 LONG=180  # Seconds. A script that may take longer shares its places with the work in the background, so that a short one finds room.
@@ -131,8 +131,9 @@ def install_model_headers():
             except Exception:log.warning("Words said during a running task wait for the next step")
         built=original(agent,**kwargs)
         if turn and not turn.finishing and isinstance(built.api_kwargs,dict):
+            turn.place="" if turn.cancelled else office.workspace_id(ctx)
             built.api_kwargs["extra_headers"]={**(built.api_kwargs.get("extra_headers") or {}),"X-LabTwin-Turn":turn.token,
-                "X-LabTwin-Place":"" if turn.cancelled else office.workspace_id(ctx),"X-LabTwin-Open":",".join(str(m.n) for m in turn.open() if m.seen),
+                "X-LabTwin-Place":turn.place,"X-LabTwin-Open":",".join(str(m.n) for m in turn.open() if m.seen),
                 "X-LabTwin-Quiet":",".join(str(m.n) for m in turn.open() if m.seen and m.quiet),"X-LabTwin-Gone":",".join(str(m.n) for m in turn.open() if m.seen and m.gone),"X-LabTwin-Reach":reach(turn,ctx),
                 **({"X-LabTwin-Holds":"1"} if unread(turn) else {}),**({"X-LabTwin-Stopped":"1"} if turn.cancelled else {})}
             built.api_kwargs["tools"]=manual(built.api_kwargs.get("tools") or [])
@@ -185,19 +186,22 @@ async def as_they_stand(messages):
     """A message counts as it stands in Feishu, with its files. So the robot has a look before the model reads on, before something
     starts on the PC, now and then while that runs, and before an answer goes out. Without a connection it counts as it came."""
     from . import inbox
-    if inbox.BOX:await asyncio.gather(*(inbox.BOX.renew(m) for m in messages),return_exceptions=True)
+    if inbox.BOX:await inbox.BOX.renew(messages)
 
 
-def look_again(turn):
-    with delivery.GUARD:waiting=[] if turn.finishing else turn.open()
-    if not turn.loop or not waiting:return
-    looks=asyncio.run_coroutine_threadsafe(as_they_stand(waiting),turn.loop)
-    while not turn.cancelled and not concurrent.futures.wait([looks],.25).done:turn.alive=time.monotonic()  # A new picture takes a moment.
+def look_again(turn,most=float("inf")):
+    """`most`: seconds. A step that changes nothing outside does not wait longer for a slow Feishu. The one after it knows."""
+    with delivery.GUARD:
+        waiting=[] if turn.finishing else turn.open()
+        if not turn.loop or not waiting:return
+        if not turn.looks or turn.looks.done():turn.looks=asyncio.run_coroutine_threadsafe(as_they_stand(waiting),turn.loop)
+    until=time.monotonic()+most
+    while not turn.cancelled and time.monotonic()<until and not concurrent.futures.wait([turn.looks],.25).done:turn.alive=time.monotonic()  # A new picture takes a moment.
 
 
 def take(turn):
     """What is new, as a row of the conversation in the words of Hermes."""
-    look_again(turn)
+    look_again(turn,1)
     with delivery.GUARD:
         new=[] if turn.finishing else fresh(turn)
         for m in new:m.seen=True
@@ -556,7 +560,7 @@ def left_by(mid):
 def after_break(turn,m):
     """For a message that is asked again: that it is, or that it reads otherwise now, and what the last run has begun for it on the
     PC. The model may have read the result of the last step before the break. Nobody knows that."""
-    said=[*[AGAIN]*m.again,*[CHANGED]*m.changed]
+    said=[] if m.gone else [*[AGAIN]*m.again,*[CHANGED]*m.changed]
     jobs=left_by(m.mid)
     for j in jobs:j.turn,j.m=turn,m
     if jobs:
@@ -672,7 +676,7 @@ def ask_job(op,ctx,task,text="",seconds=None):
         # What was done on the PC before that stays done.
         return {"ended":job.id,**(job.result or {} if job.kind in OUTSIDE else {})}
     if op=="tell":
-        if job.kind not in ("lab_delegate","lab_computer") or job.done.is_set():raise office.Problem("只有还在运行的编程助手和电脑上的任务能收到补充。")
+        if job.kind not in ("lab_delegate","lab_computer") or job.done.is_set():raise office.Problem("只有还在运行的子 agent 能收到补充。")
         if not isinstance(text,str) or not 0<len(text.strip())<=20000:raise office.Problem("请写明要补充的内容。")
         if job.kind=="lab_computer":
             if error:=job.tell("tell",text).get("error"):raise office.Problem(error)
@@ -731,6 +735,7 @@ def close(turn,down=False):
         elif not j.done.is_set() and not j.over and not j.noted and not (j.m and j.m.quiet and j.m.result is None):
             with contextlib.suppress(Exception):remember(j)
     for j in ready:threading.Thread(target=j.report,daemon=True).start()
+    turn.place=""
     # Hermes can let go of an answer while its agent still works. After a stop that agent gets nothing more.
     control(turn,"stop" if turn.cancelled or down else "close")
 
@@ -738,7 +743,9 @@ def close(turn,down=False):
 # --- The card ------------------------------------------------------------------------------------------------------------
 
 def control(turn,op="status"):
-    return research.post("live",{"op":op,"token":turn.token},4)
+    """With it goes for the PC which conversations are in a round. It asks all the time while there is one."""
+    with delivery.GUARD:rounds=[time.monotonic(),sorted({t.place for t in delivery.TURNS.values() if t.place})]
+    return research.post("live",{"op":op,"token":turn.token,"rounds":rounds},4)
 
 
 def preview(text):

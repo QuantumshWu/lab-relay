@@ -5,7 +5,7 @@ use super::{Res,machine::{self,NOT_YET,Order,Person,Place,Right,Work,REVOKED,rec
 use crate::{cli,os::{self,Tree},preferences};
 use serde_json::{Value,json};
 use std::{collections::{BTreeMap,BTreeSet},fs,io::{BufRead,BufReader,Read,Write},path::{Path,PathBuf},process::{Child,Command,Stdio},
-    sync::{Arc,Mutex,MutexGuard,Once,atomic::{AtomicU64,Ordering},mpsc},thread,time::{Duration,Instant,SystemTime,UNIX_EPOCH}};
+    sync::{Arc,Mutex,MutexGuard,Once,mpsc},thread,time::{Duration,Instant,SystemTime,UNIX_EPOCH}};
 #[path="mcp.rs"] mod mcp;
 
 /// So long a client stays open after its last use. The next task of the conversation finds it with its memory.
@@ -70,21 +70,21 @@ struct Desk{
     /// Requests whose answer somebody waits for, or does not want any more, and the answers that have come.
     wanted:BTreeMap<String,bool>,got:BTreeMap<String,Res<Value>>,
 }
-/// A client without a task. Its MCP servers stay connected for the conversation that it belongs to, as in a window of its own:
-/// what a server keeps for a connection, such as the experiment that was chosen or the page that is open, is never that of
-/// somebody else. `own`: the main agent itself calls through it. Its sub-agent has another one, or what one of them chooses at a
-/// server would change under the other. `people`: who spoke there. `at`: `since`, as a clock shows it.
-struct Resting{scope:String,own:bool,since:Instant,at:String,people:BTreeSet<Person>,calls:usize,desk:Arc<Mutex<Desk>>}
-static RESTING:Mutex<Vec<Resting>>=Mutex::new(Vec::new());
+/// A client with its MCP servers, from its start to its end, at work or at rest. It belongs to one conversation, as in a window
+/// of its own: what a server keeps for a connection, such as the experiment that was chosen or the page that is open, is never
+/// that of somebody else. `own`: the main agent itself calls through it. Its sub-agent has another one, or what one of them
+/// chooses at a server would change under the other. `uses`: its lines now. `since`: when the last one has ended, and `at`, as a
+/// clock shows it. `people`: who spoke there.
+struct Connection{scope:String,own:bool,since:Instant,at:String,people:BTreeSet<Person>,uses:usize,desk:Arc<Mutex<Desk>>}
+static OPEN:Mutex<Vec<Connection>>=Mutex::new(Vec::new());
 fn hold(desk:&Mutex<Desk>)->MutexGuard<'_,Desk>{desk.lock().unwrap_or_else(|e|e.into_inner())}
-impl Resting{
-    /// Of a conversation that has just used it.
+impl Connection{
     fn new(order:&Order,desk:Arc<Mutex<Desk>>)->Self{
-        Self{scope:order.scope.clone(),own:order.target=="mcp",since:Instant::now(),at:os::local_time(),people:BTreeSet::from([order.person()]),calls:0,desk}
+        Self{scope:order.scope.clone(),own:order.target=="mcp",since:Instant::now(),at:os::local_time(),people:BTreeSet::from([order.person()]),uses:0,desk}
     }
     fn serves(&self,order:&Order)->bool{self.scope==order.scope&&self.own==(order.target=="mcp")}
-    /// Something calls through it right now, or its conversation is at work. That whoever asks is at work himself does not count.
-    fn needed(&self,by:&str)->bool{self.calls>0||self.scope!=by&&machine::at_work(&self.scope)}
+    /// It is in use right now, or its conversation is at work. That whoever asks is at work himself does not count.
+    fn needed(&self,by:&str)->bool{self.uses>0||self.scope!=by&&machine::at_work(&self.scope)}
     /// For somebody who may want a device behind it. Where a server of the same name was set up says whether it is the same one.
     fn row(&self,by:&str)->Value{
         let (state,said)=if self.needed(by){("at_work",json!(true))}else{("rests_since",json!(self.at))};
@@ -93,30 +93,31 @@ impl Resting{
         json!({"connection":d.name,"of":whose,"agent":if d.codex{"codex"}else{"claude"},"folder":d.folder,"servers":d.open(),state:said})
     }
     /// As long as its conversation works and some time after the last use, if one of those who have used it may still use this
-    /// PC. A call looks after its own.
-    fn stays(&self)->bool{self.calls>0||(self.since.elapsed()<REST||machine::at_work(&self.scope))&&self.people.iter().any(machine::entitled)}
+    /// PC. Whatever uses it looks after that itself.
+    fn stays(&self)->bool{self.uses>0||(self.since.elapsed()<REST||machine::at_work(&self.scope))&&self.people.iter().any(machine::entitled)}
+    /// Whatever uses it listens itself.
     fn alive(&self)->bool{
         let mut desk=hold(&self.desk);
-        while matches!(desk.next(Duration::ZERO),Ok(Some(_))){}
+        while self.uses==0&&matches!(desk.next(Duration::ZERO),Ok(Some(_))){}
         matches!(desk.child.try_wait(),Ok(None))
     }
 }
 /// Takes out those that shall not stay.
-fn out(stays:impl FnMut(&Resting)->bool)->Vec<Resting>{
-    let mut all=RESTING.lock().unwrap();
+fn out(stays:impl FnMut(&Connection)->bool)->Vec<Connection>{
+    let mut all=OPEN.lock().unwrap();
     let (stay,go)=std::mem::take(&mut *all).into_iter().partition(stays);
     *all=stay;
     go
 }
 /// Closes them, side by side.
-fn close(stays:impl FnMut(&Resting)->bool){
+fn close(stays:impl FnMut(&Connection)->bool){
     let closing:Vec<_>=out(stays).into_iter().map(|r|thread::spawn(move||drop(r))).collect();
     for t in closing{let _=t.join();}
 }
 /// The connections of the other conversations that have a server open here.
 pub(super) fn open(by:&str)->BTreeMap<String,Vec<Value>>{
     let mut list=BTreeMap::<_,Vec<_>>::new();
-    for r in RESTING.lock().unwrap().iter().filter(|r|r.scope!=by&&r.alive()&&!hold(&r.desk).open().is_empty()){
+    for r in OPEN.lock().unwrap().iter().filter(|r|r.scope!=by&&r.alive()&&!hold(&r.desk).open().is_empty()){
         list.entry(r.scope.clone()).or_default().push(r.row(by));
     }
     list
@@ -124,7 +125,7 @@ pub(super) fn open(by:&str)->BTreeMap<String,Vec<Value>>{
 /// Of a device there is often only one, and whoever has it open keeps the others out. Nobody loses a connection unasked, since
 /// what its servers keep going ends with it. So whoever does not get in reads who is there, and decides.
 fn held(v:&mut Value,by:&str,servers:&[&str],but:Option<&Arc<Mutex<Desk>>>){
-    let others:Vec<_>=RESTING.lock().unwrap().iter().filter(|r|but.is_none_or(|b|!Arc::ptr_eq(b,&r.desk))&&r.alive()&&
+    let others:Vec<_>=OPEN.lock().unwrap().iter().filter(|r|but.is_none_or(|b|!Arc::ptr_eq(b,&r.desk))&&r.alive()&&
         hold(&r.desk).open().iter().any(|s|servers.contains(s))).map(|r|r.row(by)).collect();
     if others.is_empty(){return}
     v["also_open"]=json!(others);
@@ -139,29 +140,92 @@ fn watch(){
 }
 /// Whoever wants a device has to know what has come of a server that was still starting when somebody last looked.
 fn tend(){
-    for r in RESTING.lock().unwrap().iter(){
+    for r in OPEN.lock().unwrap().iter(){
         let mut d=hold(&r.desk);
         if d.servers.values().any(|s|s=="pending"){let _=d.look();}
     }
-    close(Resting::stays);
+    close(Connection::stays);
 }
 fn same(a:&Path,b:&Path)->bool{a==b||fs::canonicalize(a).is_ok_and(|a|fs::canonicalize(b).is_ok_and(|b|a==b))}
 
-impl Desk{
-    /// The one of this conversation that has nothing to do, or a new one.
-    fn find(order:&Order,work:&Work)->Res<Arc<Mutex<Self>>>{
-        let (kind,custom,settings)=&order.client;
-        let with=json!([kind,custom,settings]);
-        loop{
-            let mut all=RESTING.lock().unwrap();
-            let fits=|r:&Resting|{let d=hold(&r.desk);d.with==with&&(order.folder.is_empty()||same(&d.folder,Path::new(&order.folder)))};
-            let Some(i)=all.iter().rposition(|r|r.serves(order)&&fits(r))else{break};
-            let r=all.remove(i);
-            drop(all);
-            if r.alive(){work.runs(hold(&r.desk).tree.clone());return Ok(r.desk)}
+/// Whose connection is being opened right now, or a server started in it: that of a conversation itself, or of its sub-agent.
+static OPENING:Mutex<BTreeSet<(String,bool)>>=Mutex::new(BTreeSet::new());
+struct Opening((String,bool));
+impl Opening{
+    /// Whoever comes at the same time waits, and then finds it done.
+    fn of(order:&Order,over:&mut dyn FnMut()->bool)->Option<Self>{
+        let one=(order.scope.clone(),order.target=="mcp");
+        while !OPENING.lock().unwrap().insert(one.clone()){
+            if over(){return None}
+            thread::sleep(Duration::from_millis(50));
         }
-        Self::new(order,work).map(|d|Arc::new(Mutex::new(d)))
+        Some(Self(one))
     }
+}
+impl Drop for Opening{fn drop(&mut self){OPENING.lock().unwrap().remove(&self.0);}}
+
+/// One use of a connection: a call of the main agent, or a task of its sub-agent. So long the connection stays. `fresh`: it was
+/// opened for this one. `id`: the call, once it is out. `left`: it does not count any more.
+struct Line{desk:Arc<Mutex<Desk>>,fresh:bool,id:String,left:bool}
+impl Line{
+    /// The connection that this conversation has already, or a new one.
+    fn find(order:&Order,work:&Work)->Res<Self>{
+        let own=order.target=="mcp";
+        let (kind,custom,settings)=&order.client;
+        let folder=if order.folder.is_empty(){os::home().unwrap_or_default()}else{PathBuf::from(&order.folder)};
+        let used=|desk:Arc<Mutex<Desk>>,fresh:bool|{work.runs(hold(&desk).tree.clone());Ok(Self{desk,fresh,id:String::new(),left:false})};
+        let ready=||{
+            let mut all=OPEN.lock().unwrap();
+            // Calls go through one side by side. A task has its client for itself, and with the model that is set.
+            let fits=|r:&Connection|r.serves(order)&&(own||r.uses==0)&&r.alive()&&{
+                let mut d=hold(&r.desk);
+                d.hear().is_ok()&&d.with[0]==*kind&&d.with[1]==*custom&&(own||d.with[2]==*settings)&&(order.folder.is_empty()||same(&d.folder,&folder))
+            };
+            let i=(0..all.len()).filter(|i|fits(&all[*i])).max_by_key(|i|all[*i].since)?;
+            all[i].uses+=1;
+            all[i].people.insert(order.person());
+            Some(all[i].desk.clone())
+        };
+        if let Some(desk)=ready(){return used(desk,false)}
+        let _opening=Opening::of(order,&mut||work.stopped()).ok_or(STOPPED)?;
+        if let Some(desk)=ready(){return used(desk,false)}
+        close(|r|!r.serves(order)||r.uses>0||r.alive());
+        let desk=Arc::new(Mutex::new(Desk::new(order,work)?));
+        let mut r=Connection::new(order,desk.clone());
+        r.uses=1;
+        OPEN.lock().unwrap().push(r);
+        watch();
+        used(desk,true)
+    }
+    /// Closes the connection for good. Returns what runs all the same. `force`: it is not asked to end by itself.
+    fn leave(&self,force:bool)->Vec<String>{
+        drop(out(|r|!Arc::ptr_eq(&r.desk,&self.desk)));
+        let mut desk=hold(&self.desk);
+        if force{desk.tree.end()}
+        desk.leave()
+    }
+}
+impl Drop for Line{
+    fn drop(&mut self){
+        let (alive,waits)={
+            let mut d=hold(&self.desk);
+            let start=Instant::now();
+            // The answer to one that was left behind can be on its way.
+            while d.wanted.values().any(|w|!w)&&start.elapsed()<Duration::from_millis(500)&&d.next(Duration::from_millis(50)).is_ok(){}
+            (matches!(d.child.try_wait(),Ok(None)),d.wanted.values().all(|w|*w))
+        };
+        let mut all=OPEN.lock().unwrap();
+        let Some(i)=all.iter().position(|r|Arc::ptr_eq(&r.desk,&self.desk))else{return};
+        if !self.left{all[i].uses-=1}
+        (all[i].since,all[i].at)=(Instant::now(),os::local_time());
+        // A call that nobody waits for any more ends as soon as nothing else uses the connection.
+        let gone=(!alive||all[i].uses==0&&!waits).then(||all.remove(i));
+        drop(all);
+        drop(gone);
+    }
+}
+
+impl Desk{
     fn new(order:&Order,work:&Work)->Res<Self>{
         let desk=Self::once(order,work)?;
         // Codex trusts a folder that it has not seen before only when it begins there. Until then it says nothing of the servers
@@ -228,8 +292,13 @@ impl Desk{
         let (input,words)=mpsc::channel::<String>();
         let mut to=child.stdin.take().ok_or(LOST)?;
         thread::spawn(move||for line in words{if to.write_all(line.as_bytes()).and_then(|_|to.flush()).is_err(){break}});
-        static COUNT:AtomicU64=AtomicU64::new(1);
-        let name=format!("c{}",COUNT.fetch_add(1,Ordering::Relaxed));
+        // No name comes a second time, also not after a restart of this program: a conversation can still have an old one in mind.
+        static LAST:Mutex<u64>=Mutex::new(0);
+        let name={
+            let mut last=LAST.lock().unwrap();
+            *last=(*last+1).max(SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()%10_000_000);
+            format!("c{last}")
+        };
         let mut desk=Self{name,codex,with,folder,child,tree,input:Some(input),lines,errors,thread:String::new(),turn:None,busy:false,sent:BTreeMap::new(),
             later:Vec::new(),asked:BTreeSet::new(),background:Vec::new(),follows:false,halting:false,count:0,moved:Instant::now(),way:cli::Way::default(),calls:BTreeSet::new(),
             servers:BTreeMap::new(),down:BTreeMap::new(),born:Instant::now(),started:BTreeSet::new(),looks:None,brief:BTreeMap::new(),questions:Vec::new(),wanted:BTreeMap::new(),got:BTreeMap::new()};
@@ -281,8 +350,8 @@ impl Desk{
     /// Whether it is still on its way and worth waiting for. Codex itself ends the start of one that takes too long, and only
     /// somebody who has named this very one waits for that.
     fn starts(&self,server:&str,named:bool)->bool{
-        let soon=self.born.elapsed()<if named{mcp::UP}else{mcp::SOON};
-        match self.servers.get(server).map(String::as_str){Some("starting")=>soon||named,Some("")=>soon,_=>false}
+        let age=self.born.elapsed();
+        match self.servers.get(server).map(String::as_str){Some("starting")=>named||age<mcp::SOON,Some("")=>age<mcp::NAMED,_=>false}
     }
     /// Its servers, as far as they can have a device open. One that is still starting can have it already.
     fn open(&self)->Vec<&str>{self.of(&["ready","connected","starting","pending"])}
@@ -302,16 +371,11 @@ impl Desk{
         self.servers=all.iter().map(|s|(own(s,"name"),own(s,"status"))).collect();
         self.down=all.iter().filter(|s|s["status"]=="failed").map(|s|(own(s,"name"),mcp::reason(s).unwrap_or("").to_owned())).collect();
     }
-    /// At the end of a task: what has come of those that were not up at its beginning.
-    fn settle(&mut self){
-        if self.codex||self.servers.values().all(|s|matches!(s.as_str(),"connected"|"disabled"))||self.look().is_err(){return}
-        let start=Instant::now();
-        while self.looks.is_some()&&start.elapsed()<Duration::from_secs(2)&&self.next(Duration::from_millis(50)).is_ok(){}
-    }
-    /// Those that have not come up, and why.
-    fn missing(&self)->BTreeMap<String,String>{
-        let why=|name:&str|self.down.get(name).filter(|w|!w.is_empty()).map_or("failed".into(),|w|visible(w));
-        self.servers.iter().filter(|(_,s)|matches!(s.as_str(),"failed"|"cancelled")).map(|(name,_)|(name.clone(),why(name))).collect()
+    /// Those that have not come up, and why. `named`: the task needs these, so whatever else keeps one of them away counts too.
+    fn missing(&self,named:&[String])->BTreeMap<String,String>{
+        let state=|name:&str|self.servers.get(name).map_or("no server of this name is set up here",String::as_str);
+        let why=|name:&str|self.down.get(name).filter(|w|!w.is_empty()).map_or_else(||state(name).to_owned(),|w|visible(w));
+        self.servers.keys().filter(|n|matches!(state(n),"failed"|"cancelled")).chain(named.iter().filter(|n|!self.up(n))).map(|n|(n.clone(),why(n))).collect()
     }
     fn send(&mut self,v:Value)->Res<()>{
         if self.input.as_ref().is_some_and(|w|w.send(format!("{v}\n")).is_ok()){Ok(())}else{Err(self.lost())}
@@ -428,7 +492,14 @@ impl Desk{
         Ok(Some(if back&&matches!(event,Event::Nothing){Event::Waits("")}else{event}))
     }
     /// Takes in what it has said since somebody last listened.
-    fn hear(&mut self)->Res<()>{while self.next(Duration::ZERO)?.is_some(){}Ok(())}
+    fn hear(&mut self)->Res<()>{self.news(Duration::ZERO).map(|_|())}
+    /// What it says next, with everything that is there by then.
+    fn news(&mut self,wait:Duration)->Res<Vec<Event>>{
+        let mut all=Vec::new();
+        let mut next=self.next(wait)?;
+        while let Some(e)=next{all.push(e);next=self.next(Duration::ZERO)?}
+        Ok(all)
+    }
     /// A server wants to know something while its tool runs, and nobody sits there. A plain confirmation is given: whoever has
     /// called the tool wants it done. A form or a page stays open. The main agent reads both with the result.
     fn elicited(&mut self,server:&Value,p:&Value,form:&Value)->Value{
@@ -655,75 +726,97 @@ fn found<T>(found:Res<T>,work:&Work,exit:&mut Value)->Res<Result<T,Value>>{
 }
 pub(super) fn task(order:&Order,place:&Place,work:&Work,exit:&mut Value)->Res<Value>{
     if order.target=="mcp"{return mcp::serve(order,place,work,exit)}
-    let desk=match found(Desk::find(order,work),work,exit)?{Ok(d)=>d,Err(v)=>return Ok(v)};
+    let line=match found(Line::find(order,work),work,exit)?{Ok(l)=>l,Err(v)=>return Ok(v)};
+    if let Err(v)=found(line.ready(order,work),work,exit)?{return Ok(v)}
     let mut text=if order.chat.is_empty(){String::new()}else{format!("<chat>\n{}\n</chat>\n\n",order.chat)};
     text+=&order.text;
     if !place.names.is_empty(){text+=&format!("\n\nFiles from the chat, in {}: {}",place.came.display(),place.names.join(", "));}
     text+=&format!("\n\nFolder for files that go to the chat, up to 16 MB each and 28 MB together: {}",place.goes.display());
-    if let Err(v)=found(mcp::ready(&desk,order,work),work,exit)?{return Ok(v)}
-    let mut mine=hold(&desk);
-    let missing=mine.missing();
+    let (missing,late)={let d=hold(&line.desk);(d.missing(&order.servers),d.of(&["","starting","pending"]).join(", "))};
     if !missing.is_empty(){
         let names:Vec<_>=missing.iter().map(|(name,why)|format!("{name} ({why})")).collect();
-        text+=&format!("\n\nMCP servers that are set up here and have not come up: {}. If your part needs one of them, end and say so: the main agent can see who has it open.",names.join(", "));
+        text+=&format!("\n\nMCP servers that have not come up: {}. If your part needs one of them, end and say so: the main agent can see who has it open.",names.join(", "));
     }
-    let late=mine.of(&["","starting","pending"]).join(", ");
     if !late.is_empty(){text+=&format!("\n\nMCP servers that are still starting: {late}. Their tools come with one of your next steps, once they are up.")}
-    let mut result=follow(&mut mine,&text,order,place,work,exit);
-    let alive=matches!(mine.child.try_wait(),Ok(None));
-    if alive{mine.settle()}
-    let missing=mine.missing();
-    drop(mine);
-    if let Ok(v)=&mut result&&!missing.is_empty(){
-        held(v,&order.scope,&missing.keys().map(String::as_str).collect::<Vec<_>>(),None);
-        v["mcp_missing"]=json!(missing);
-    }
-    if result.is_ok()&&alive{
-        RESTING.lock().unwrap().push(Resting::new(order,desk));
-        watch();
+    let mut result=follow(&line,&text,order,place,work,exit);
+    settle(&line.desk);
+    let missing=hold(&line.desk).missing(&order.servers);
+    if let Ok(v)=&mut result{
+        if line.fresh{v["new_connection"]=json!(true)}
+        if !missing.is_empty(){
+            held(v,&order.scope,&missing.keys().map(String::as_str).collect::<Vec<_>>(),Some(&line.desk));
+            v["mcp_missing"]=json!(missing);
+        }
     }
     result
 }
-fn follow(desk:&mut Desk,text:&str,order:&Order,place:&Place,work:&Work,exit:&mut Value)->Res<Value>{
+/// At the end of a task: what has come of the servers that were not up at its beginning. Codex has said it by itself.
+fn settle(desk:&Mutex<Desk>){
+    {
+        let mut d=hold(desk);
+        let known=d.codex||d.servers.values().all(|s|matches!(s.as_str(),"connected"|"disabled"));
+        if known||!matches!(d.child.try_wait(),Ok(None))||d.look().is_err(){return}
+    }
+    let start=Instant::now();
+    while start.elapsed()<Duration::from_secs(2){
+        let mut d=hold(desk);
+        if d.looks.is_none()||d.next(Duration::from_millis(50)).is_err(){return}
+        drop(d);
+        thread::sleep(AWAY);
+    }
+}
+/// Whoever waits for its words lets go of it for so long each time, since others look at it meanwhile.
+const AWAY:Duration=Duration::from_millis(2);
+fn follow(line:&Line,text:&str,order:&Order,place:&Place,work:&Work,exit:&mut Value)->Res<Value>{
     // The client can take long to start.
     if let Some(v)=order.off(work,exit)?{return Ok(v)}
     *exit=json!("failed");
-    desk.say(text)?;
+    let desk=&line.desk;
+    hold(desk).say(text)?;
     let (mut said,mut doing,mut failed)=(Vec::<String>::new(),String::new(),None);
     let (mut right,mut since,mut forced,mut busy)=(Right::of(order),None::<Instant>,false,false);
     loop{
-        if since.is_none(){
-            if right.gone()||work.stopped(){(since,busy)=(Some(Instant::now()),!desk.calls.is_empty());desk.halt()?}
-            else{while let Some(words)=work.word(){desk.say(&words)?}}
-        }
-        if since.is_some_and(|t|t.elapsed()>PATIENCE){desk.tree.end();forced=true;break}
-        // It can go on telling something after its last turn.
-        if desk.finished()&&(since.is_some()||work.close()){break}
-        match desk.next(Duration::from_millis(200))?{
-            Some(Event::Said(words)) if !words.trim().is_empty()=>{said.push(visible(&words));doing.clear()}
-            Some(Event::Does(name,input))=>{
-                doing=shown(&activity(&name,&input));
-                let _=record(&place.base,json!({"by":order.actor,"run":place.run,"did":name,"input":input.to_string().chars().take(4000).collect::<String>()}));
+        let ends=since.is_none()&&(right.gone()||work.stopped());
+        let news={
+            let mut d=hold(desk);
+            if ends{(since,busy)=(Some(Instant::now()),!d.calls.is_empty());d.halt()?}
+            if since.is_none(){while let Some(words)=work.word(){d.say(&words)?}}
+            if since.is_some_and(|t|t.elapsed()>PATIENCE){forced=true;break}
+            // It can go on telling something after its last turn.
+            if d.finished()&&(since.is_some()||work.close()){break}
+            d.news(Duration::from_millis(50))?
+        };
+        thread::sleep(AWAY);
+        let mut told=false;
+        for event in news{
+            match event{
+                Event::Said(words) if !words.trim().is_empty()=>{said.push(visible(&words));doing.clear()}
+                Event::Does(name,input)=>{
+                    doing=shown(&activity(&name,&input));
+                    let _=record(&place.base,json!({"by":order.actor,"run":place.run,"did":name,"input":input.to_string().chars().take(4000).collect::<String>()}));
+                }
+                Event::Waits(why)=>doing=why.into(),
+                Event::Failed(why)=>failed=Some(why),
+                Event::Done=>failed=None,
+                _=>continue
             }
-            Some(Event::Waits(why))=>doing=why.into(),
-            Some(Event::Failed(why))=>failed=Some(why),
-            Some(Event::Done)=>failed=None,
-            _=>continue
+            told=true;
         }
+        if !told{continue}
         let last=said.len().saturating_sub(3);
         work.show(json!({"words":said[last..].iter().map(|s|shown(s).chars().take(400).collect::<String>()).collect::<Vec<_>>(),"doing":doing}));
     }
     // Without the right nothing of it goes on, also not what it has left running.
-    if right.gone(){desk.tree.end();*exit=json!("revoked");return Err(REVOKED.into())}
+    if right.gone(){line.leave(true);*exit=json!("revoked");return Err(REVOKED.into())}
     let report=said.pop().unwrap_or_default();
-    let mut result=json!({"agent":if desk.codex{"Codex"}else{"Claude Code"},"report":report.chars().take(REPORT).collect::<String>()});
+    let mut result=json!({"agent":if hold(desk).codex{"Codex"}else{"Claude Code"},"report":report.chars().take(REPORT).collect::<String>()});
     if !said.is_empty(){result["said_before"]=json!(tail(&said.join("\n"),6000))}
     *exit=json!("done");
     if since.is_some(){
         *exit=json!("stopped");
         result["stopped"]=json!(true);result["note"]=json!(if forced{FORCED}else{STOPPED});
         // Its model has let go of the call, and many servers go on with it. They only end with the client.
-        if busy&&!forced{left(&mut result,desk.leave())}
+        if busy||forced{left(&mut result,line.leave(forced))}
     }else if let Some(why)=failed{*exit=json!("failed");result["error"]=json!(why)}
     Ok(result)
 }
@@ -805,9 +898,9 @@ mod tests{
         fs::write(&file,script).unwrap();
         let cmd=os::scripted(&file);
         let desk=Desk::begins(cmd,codex,own,json!([NONE,"",null]),robot.dir.clone(),&Value::Null,&Work::default()).unwrap();
-        let mut r=Resting::new(&order(robot,scope,"-"),Arc::new(Mutex::new(desk)));
+        let mut r=Connection::new(&order(robot,scope,"-"),Arc::new(Mutex::new(desk)));
         r.own=own;
-        RESTING.lock().unwrap().push(r);
+        OPEN.lock().unwrap().push(r);
     }
     /// No client has this name. A test never starts a real one.
     const NONE:&str="stand-in";
@@ -886,7 +979,7 @@ mod tests{
                 go("-","stop").unwrap();
                 run.join().unwrap()
             });
-            assert!(v["stopped"]==true&&v["still_running"].is_null()&&!RESTING.lock().unwrap().iter().any(|r|r.scope==scope),"{v}");
+            assert!(v["stopped"]==true&&v["still_running"].is_null()&&!OPEN.lock().unwrap().iter().any(|r|r.scope==scope),"{v}");
             stand_in(&robot,codex,scope);
             leave(scope);
             assert!(go("nobody","run").is_err());
@@ -948,7 +1041,7 @@ mod tests{
         };
         let run=|scope:&str,ask:Value|send(scope,count.fetch_add(1,Ordering::AcqRel),"run",ask);
         let call=&|tool:&str,value:i32|json!({"op":"call","server":"lab","tool":tool,"arguments":{"value":value}});
-        let clients=||RESTING.lock().unwrap().iter().filter(|r|r.scope.starts_with("mcp-")).count();
+        let clients=||OPEN.lock().unwrap().iter().filter(|r|r.scope.starts_with("mcp-")).count();
         let begin=|scope:&str|start(&robot,false,true,SERVERS,scope);
         begin("mcp-a");
         begin("mcp-b");
@@ -966,13 +1059,13 @@ mod tests{
         let all=||json!({"op":"close"});
         assert!(clients()==2&&closed(all(),"mcp-b")==["you"]&&clients()==1);
         // While a long call runs others get through, also its own stop. Nothing is judged before it has ended, or the test would wait for it.
-        let sent=|scope:&str,n:usize|while RESTING.lock().unwrap().iter().filter(|r|r.scope==scope).map(|r|hold(&r.desk).wanted.len()).sum::<usize>()<n{thread::sleep(Duration::from_millis(20))};
+        let sent=|scope:&str,n:usize|while OPEN.lock().unwrap().iter().filter(|r|r.scope==scope).map(|r|hold(&r.desk).wanted.len()).sum::<usize>()<n{thread::sleep(Duration::from_millis(20))};
         let [beside,left,none,asked,scan]=thread::scope(|s|{
             let scan=s.spawn(||run("mcp-a",call("scan",0)));
             sent("mcp-a",1);
             let beside=run("mcp-a",call("look",0));
             // The task of a sub-agent does not take the client of the main agent.
-            assert!(Desk::find(&order(&robot,"mcp-a","x"),&Work::default()).is_err());
+            assert!(Line::find(&order(&robot,"mcp-a","x"),&Work::default()).is_err());
             // A stop of one of them leaves the other one alone, and says that it may go on.
             let second=s.spawn(||send("mcp-a",900,"run",call("scan",0)));
             sent("mcp-a",2);
@@ -986,7 +1079,7 @@ mod tests{
         assert!(beside["result"]=="at 10"&&asked["result"]=="asked"&&scan["result"]=="ended at 10","{beside} {asked} {scan}");
         assert!(left["stopped"]==true&&left["note"]==mcp::LEFT&&none["closed"]==json!([])&&none["note"]==mcp::KEPT,"{left} {none}");
         assert_eq!(run("mcp-a",call("look",0)).unwrap()["result"],"at 10");
-        assert!(RESTING.lock().unwrap().iter().filter(|r|r.scope=="mcp-a").all(|r|{let d=hold(&r.desk);d.wanted.is_empty()&&d.got.is_empty()&&d.asked.is_empty()}));
+        assert!(OPEN.lock().unwrap().iter().filter(|r|r.scope=="mcp-a").all(|r|{let d=hold(&r.desk);d.wanted.is_empty()&&d.got.is_empty()&&d.asked.is_empty()}));
         // Once nobody waits for anything, the connection ends together with the calls, also if there were two.
         let ends=thread::scope(|s|{
             let scans=[901,902].map(|n|s.spawn(move||send("mcp-a",n,"run",call("scan",0))));
@@ -1024,7 +1117,7 @@ mod tests{
         let v=thread::scope(|s|{
             let open=s.spawn(||send("mcp-k",904,"run",call("open",0)));
             sent("mcp-k",1);
-            while !RESTING.lock().unwrap().iter().any(|r|r.scope=="mcp-k"&&hold(&r.desk).tree.runs().len()>1){thread::sleep(Duration::from_millis(50));}
+            while !OPEN.lock().unwrap().iter().any(|r|r.scope=="mcp-k"&&hold(&r.desk).tree.runs().len()>1){thread::sleep(Duration::from_millis(50));}
             send("mcp-k",904,"stop",json!({})).unwrap();
             open.join().unwrap().unwrap()
         });
@@ -1085,6 +1178,22 @@ mod tests{
         stand_in(&robot,false,"mcp-l");
         assert_eq!(machine::handle(order(&robot,"mcp-l","hello"),"run",robot.lease(),&free,&|_|()).unwrap()["report"],"1 hello");
         assert_eq!(run("mcp-l",call("look",0)).unwrap()["result"],"at 4");
+        // While it works others read that it has the server open, and nobody can close it. Afterwards it rests under the same name.
+        let there=||super::open("mcp-q").remove("mcp-l").unwrap_or_default();
+        let rests=there();
+        assert!(rests.len()==2&&rests.iter().all(|r|!r["rests_since"].is_null()),"{rests:?}");
+        let sub=|text:&str,op:&str|{let mut o=order(&robot,"mcp-l",text);o.task="mcp-l-long".into();machine::handle(o,op,robot.lease(),&free,&|_|()).unwrap()};
+        let at_work=thread::scope(|s|{
+            let long=s.spawn(||sub("long","run"));
+            while OPEN.lock().unwrap().iter().all(|r|r.scope!="mcp-l"||r.uses==0){thread::sleep(Duration::from_millis(50));}
+            let at_work=there();
+            for r in &at_work{assert_eq!(run("mcp-q",json!({"op":"close","connection":r["connection"]})).unwrap()["note"],mcp::KEPT)}
+            sub("go on","tell");
+            assert!(long.join().unwrap()["report"].as_str().unwrap().ends_with("go on"));
+            at_work
+        });
+        let names=|all:&[Value]|all.iter().map(|r|r["connection"].clone()).collect::<Vec<_>>();
+        assert!(names(&at_work)==names(&rests)&&at_work.iter().all(|r|r["at_work"]==true)&&there().iter().all(|r|r["at_work"].is_null()),"{at_work:?}");
         assert!(closed(all(),"mcp-l")==["you","your sub-agent"]&&clients()==0);
         // The model wants the device for something else.
         begin("mcp-e");
@@ -1104,15 +1213,15 @@ mod tests{
         // Nor does a connection rest that nobody may use any more, and a round that goes on keeps its own.
         begin("mcp-h");
         machine::rounds(&[],&["mcp-h".into()]);
-        if let Some(long)=Instant::now().checked_sub(REST){RESTING.lock().unwrap().iter_mut().filter(|r|r.scope=="mcp-h").for_each(|r|r.since=long)}
-        close(Resting::stays);
+        if let Some(long)=Instant::now().checked_sub(REST){OPEN.lock().unwrap().iter_mut().filter(|r|r.scope=="mcp-h").for_each(|r|r.since=long)}
+        close(Connection::stays);
         assert_eq!(clients(),1);
         machine::rounds(&["mcp-h".into()],&[]);
-        close(Resting::stays);
+        close(Connection::stays);
         assert_eq!(clients(),0);
         begin("mcp-h");
         robot.sandbox(true);
-        close(Resting::stays);
+        close(Connection::stays);
         assert_eq!(clients(),0);
         robot.sandbox(false);
     }
@@ -1172,13 +1281,13 @@ mod tests{
         assert_eq!(v["servers"],json!([{"server":"lab","state":"connected","tools":[{"tool":"look","about":"asked 1, full"}]}]));
         // What is off, or has not come up, is known without a question and holds up nobody.
         let of=|v:&Value,name:&str|v["servers"].as_array().unwrap().iter().find(|s|s["server"]==name).unwrap().clone();
-        if let Some(long)=Instant::now().checked_sub(mcp::UP){RESTING.lock().unwrap().iter().filter(|r|r.scope=="lab-a").for_each(|r|hold(&r.desk).born=long)}
+        if let Some(long)=Instant::now().checked_sub(mcp::SOON){OPEN.lock().unwrap().iter().filter(|r|r.scope=="lab-a").for_each(|r|hold(&r.desk).born=long)}
         let v=run("lab-a",json!({"op":"list"})).unwrap();
         assert!(of(&v,"taken")["error"]=="port busy"&&of(&v,"off")["state"]=="disabled"&&of(&v,"slow")["state"]=="starting"&&of(&v,"lab")["tools"][0]["about"]=="asked 2, toolsAndAuthOnly","{v}");
         assert_eq!(run("lab-a",json!({"op":"call","server":"slow","tool":"look"})).unwrap()["result"],"slow after 2 questions");
         assert_eq!(of(&run("lab-a",json!({"op":"list","server":"slow"})).unwrap(),"slow")["state"],"connected");
         // Whoever wants one that has not come up starts it again, or one that was set up only now. The others go on.
-        assert_eq!(run("lab-a",json!({"op":"call","server":"taken","tool":"look"})).unwrap()["result"],"taken after 3 questions");
+        assert_eq!(run("lab-a",json!({"op":"call","server":"taken","tool":"look"})).unwrap()["result"],"taken after 4 questions");
         let v=run("lab-a",json!({"op":"list","server":"new"})).unwrap();
         assert!(of(&v,"new")["state"]=="connected"&&v["connection"].is_null()&&v["note"].as_str().unwrap().contains("five minutes"),"{v}");
         let v=run("lab-a",json!({"op":"start","server":"taken"})).unwrap();
@@ -1195,7 +1304,8 @@ mod tests{
     /// One of its servers takes a moment, and the device of the other one is free only at the second attempt.
     const HELPER:&str=r#"
         function say($o){[Console]::Out.WriteLine(($o|ConvertTo-Json -Depth 9 -Compress));[Console]::Out.Flush()}
-        function tell($name,$state,$why){say @{method='mcpServer/startupStatus/updated';params=@{threadId='t1';name=$name;status=$state;error=$why}}}
+        $is=@{lab='starting';taken='starting'};$gone=$false
+        function tell($name,$state,$why){$is[$name]=$state;say @{method='mcpServer/startupStatus/updated';params=@{threadId='t1';name=$name;status=$state;error=$why}}}
         function try_it{$script:tries++;tell 'taken' 'starting';if($script:tries -gt 1){tell 'taken' 'ready'}else{tell 'taken' 'failed' 'port busy'}}
         $in=[IO.StreamReader]::new([Console]::OpenStandardInput(),[Text.UTF8Encoding]::new($false))
         $next=$in.ReadLineAsync();$tries=0;$n=0;$starts=$null
@@ -1208,9 +1318,18 @@ mod tests{
                 'initialize'{say @{id=$m.id;result=@{}}}
                 'config/read'{say @{id=$m.id;result=@{config=@{mcp_servers=@{lab=@{enabled=$true};taken=@{enabled=$true}}}}}}
                 'thread/start'{say @{id=$m.id;result=@{thread=@{id='t1'}}};tell 'lab' 'starting';$starts=[Diagnostics.Stopwatch]::StartNew();try_it}
-                'config/mcpServer/reload'{say @{id=$m.id;result=@{}};try_it}
+                'config/mcpServer/reload'{say @{id=$m.id;result=@{}};if($is.taken -ne 'ready'-and -not $gone){try_it}}
+                # Asked for by its name, one that starts answers when it is up, and one that has ended is started again after a reload.
+                'mcpServerStatus/list'{
+                    $name=$m.params.serverName;if(-not $name){exit 4}
+                    if($name -eq 'lab'-and $starts){while($starts.ElapsedMilliseconds -le 700){Start-Sleep -Milliseconds 50};tell 'lab' 'ready';$starts=$null}
+                    if($name -eq 'taken'-and $gone){if($gone -eq 'asked'){$gone=$false;try_it}else{$gone='asked';$is.taken='failed'}}
+                    $data=@($is.Keys|?{$_ -ceq $name}|%{@{name=$_;runtimeStatus=$(if($is[$_]-eq 'ready'){'connected'}else{'failed'});tools=@{}}})
+                    say @{id=$m.id;result=@{data=$data;nextCursor=$null}}
+                }
                 'turn/start'{
                     $n++;say @{id=$m.id;result=@{turn=@{id="u$n"}}};say @{method='turn/started';params=@{threadId='t1';turn=@{id="u$n"}}}
+                    if($m.params.input[0].text -match 'break it'){$gone=$true}
                     $told=if($m.params.input[0].text -match 'not come up: (.*?)\. If'){$Matches[1]}else{'nothing'}
                     $late=if($m.params.input[0].text -match 'still starting: (.*?)\. Their'){$Matches[1]}else{'nothing'}
                     say @{method='item/completed';params=@{threadId='t1';item=@{type='agentMessage';text="lab $(if($starts){'starts'}else{'is up'}), missing: $told, late: $late"}}}
@@ -1241,9 +1360,13 @@ mod tests{
         assert_eq!(go("mcp",json!({"op":"close","connection":v["also_open"][0]["connection"]}),&[])["closed"][0]["of"],"you");
         let v=go("computer",json!("again"),&["taken"]);
         assert!(v["report"]=="lab is up, missing: nothing, late: nothing"&&v["mcp_missing"].is_null()&&v["note"].is_null(),"{v}");
+        // One that has ended in the middle of the work is there again for the next task that needs it. What is not set up here is told.
+        go("computer",json!("break it"),&["taken"]);
+        let v=go("computer",json!("again"),&["taken","TAKEN"]);
+        assert!(v["report"]=="lab is up, missing: TAKEN (no server of this name is set up here), late: nothing"&&v["mcp_missing"].as_object().unwrap().len()==1,"{v}");
         leave("sub");
         start(&robot,true,false,HELPER,"sub");
-        if let Some(long)=Instant::now().checked_sub(mcp::SOON){RESTING.lock().unwrap().iter().filter(|r|r.scope=="sub").for_each(|r|hold(&r.desk).born=long)}
+        if let Some(long)=Instant::now().checked_sub(mcp::SOON){OPEN.lock().unwrap().iter().filter(|r|r.scope=="sub").for_each(|r|hold(&r.desk).born=long)}
         assert_eq!(go("computer",json!("at once"),&[])["report"],"lab starts, missing: taken (port busy), late: lab");
         assert_eq!(go("computer",json!("with it"),&["lab"])["report"],"lab is up, missing: taken (port busy), late: nothing");
         leave("sub");

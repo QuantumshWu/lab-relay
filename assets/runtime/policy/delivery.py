@@ -59,7 +59,7 @@ class Message:
     task: str = ""  # Whose result that is.
     quiet: bool = False  # Nobody waits for an answer. Nothing is seen of it before there is one, and there need not be one.
     gone: bool = False  # Its author has taken it back. There need not be an answer any more.
-    again: bool = False  # It was under way when the robot broke down.
+    again: bool = False  # It was under way when the robot broke down, or its answer never went out.
     asked: int = 0
     seen: bool = True  # The model has it in front of it.
     changed: bool = False  # Its author has changed it after the model had read it.
@@ -99,6 +99,7 @@ class Turn:
     order: int = field(default_factory=lambda:next(ORDER))
     alive: float = field(default_factory=time.monotonic)  # The agent, or its work, was last heard of.
     session: str = ""
+    place: str = ""  # Its conversation, from the first step of the model until the answer is out.
     token: str = field(default_factory=lambda:secrets.token_hex(16))
     loop: Any = None
     adapter: Any = None
@@ -109,6 +110,7 @@ class Turn:
     checks: str = ""
     added: list[Message] = field(default_factory=list)  # Written while it was under way.
     to: int = 0  # The message that the last step was for.
+    looks: Any = None  # How its messages stand in Feishu is being looked up (live.py).
     sending: list = field(default_factory=list)  # Answers on their way out while the agent goes on.
     left: set[str] = field(default_factory=set)  # Work the model knows to go on when it ends the round (live.py).
     ends: list = field(default_factory=list)  # What a stop has ended, also of earlier rounds.
@@ -186,7 +188,7 @@ def known(event,n=0):
     """The message of this event under its number. One that is asked again keeps its card."""
     row=row_of(event.message_id)
     m=row and row.message or message(event)
-    if row:row.message,m.card_id,m.again,m.quiet=m,m.card_id or row.card,row.tries>0,row.quiet
+    if row:row.message,m.card_id,m.again,m.quiet=m,m.card_id or row.card,m.again or row.tries>0,row.quiet
     m.n,m.seen,m.event,m.stage,m.asked=n,not n,event,"",m.asked+1
     m.text=str(getattr(event,"text","") or "") or m.text
     m.finishing,m.result=False,None

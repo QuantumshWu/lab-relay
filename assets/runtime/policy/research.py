@@ -146,7 +146,7 @@ def on_pc(kind,text,job,given={},names=None):
             files[leaf]=base64.b64encode(office.work_file(path,ctx=ctx)).decode()
         if sum(map(len,files.values()))>37_400_000:raise office.Problem("要带过去的文件合计不能超过 28 MB。")
         agent=given.get("agent") or ""
-        if agent not in ("","codex","claude"):raise office.Problem("请从本轮可用的编程助手中选择 Codex 或 Claude Code。")
+        if agent not in ("","codex","claude"):raise office.Problem("请从本轮可用的子 agent 中选择 Codex 或 Claude Code。")
         said=chat(ctx,given.get("chat")) if kind=="lab_computer" else ""
         needs=[s for s in given.get("servers") or [] if isinstance(s,str)] if kind=="lab_computer" else []
         request=order(job,"run",text,files,str(given.get("folder") or ""),agent,said,needs)
@@ -212,7 +212,7 @@ def delegate(args,job=None,**kwargs):
     try:
         ctx=current()
         if agent not in ("codex","claude") or not {"task","agent"}<=set(args)<={"task","agent","chat"}:
-            return encode({"error":"请从本轮可用的编程助手中选择 Codex 或 Claude Code。"})
+            return encode({"error":"请从本轮可用的子 agent 中选择 Codex 或 Claude Code。"})
         task=args.get("task","")
         if not isinstance(task,str) or not 0<len(task.strip())<=20000:
             return encode({"error":"请提供具体的计算要求、输入与验收条件，最多 2 万字。"})
