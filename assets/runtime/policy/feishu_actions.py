@@ -47,7 +47,7 @@ SKILLS = {"lark-"+k for k in SHORTCUTS if k not in ("minutes","vc")} | {
     "lark-meeting","lark-doc","lark-contact","lark-whiteboard","lark-slides","lark-markdown","lark-note"}
 SPEC = """飞书工具，每次一项。示例 {"op":"identity"}。
 preference(action,kind,value) 只管理当前发言人的格式偏好。action=get 查询，明确要求长期使用时用 set，要求取消时用 clear。kind=plot 绘图、report 排版或 reply 答复，清空可用 all。value 仅为简短格式描述，不含身份、命令或权限。临时要求直接遵从，不保存。保存后仍要完成本轮任务。
-工作文件按成员、聊天和话题隔离。同一会话里的命令、子 agent、后台任务和报告共用一个工作目录，文件直接按相对路径使用。background(command) 在后台执行脚本，最长一小时，结束后结果自动发到本会话，图表和要交付的文件写入 $LABTWIN_OUTPUT_DIR，其他输出用不会重名的文件名。jobs 列任务，job(task) 查状态。等结果、补充和结束任务用 lab_task。workspace_share(file) 经本人确认后生成 24 小时取件码，workspace_get(token,file) 复制到当前目录。仅在用户明确要求共享时使用。
+工作文件按成员、聊天和话题隔离。同一会话里的命令、子 agent、后台任务和报告共用一个工作目录，文件直接按相对路径使用，同时在跑的任务用不会重名的文件名。jobs 列出还在运行的任务和对方用 !bg 提交的任务，job(task) 查状态。等结果、补充和结束任务用 lab_task。workspace_share(file) 经本人确认后生成 24 小时取件码，workspace_get(token,file) 复制到当前目录。仅在用户明确要求共享时使用。
 identity 当前发言人的飞书姓名与本应用 open_id；context 本群最近的发言（含没有 @ 你的消息和其他机器人的回答）；people 可选 name、chat_id、open_id。按姓名在本群或机器人所在群查，重名先请对方指明，不凭名字授权。
 会话范围：im 命令、attachment、reply、pin、announcement、people 的 chat_id，以及发到群的 send、card、file_send，只能用于本会话或发言人此刻所在的群。任何人的私聊都不能从别处读取。im +chat-messages-list 用 chat-id 指定会话，im +messages-mget 的 message-ids 每次最多 20 条，im +chat-list 只列发言人所在的群。被拒绝时直接说明，不要换编号或命令再试。
 read(doc) 读取云文档或知识库链接，按需传 keyword/start_block_id；create(title,content) 以 Markdown 创建并设置机构内凭链接可读；update(doc,content,mode=append/overwrite/str_replace,pattern) 编辑并回读；access(doc) 查询分享；share(doc,to,perm=view/edit) 添加指定人或群；unshare(doc,to) 移除协作者；delete(doc) 删除文档。
@@ -460,7 +460,7 @@ def jobs(ctx):
     """Work that runs, and what was handed to the background. A step that has been read is no news."""
     owner=workspace_id(ctx)
     with LOCK:
-        return {"jobs":[{"task":v.id,"state":v.state} for (s,_),v in JOBS.items() if s==owner and (v.slots or not v.taken)][-20:]}
+        return {"jobs":[{"task":v.id,"state":v.state} for (s,_),v in JOBS.items() if s==owner and (v.kind=="background" or not v.taken)][-20:]}
 
 
 def _background(a,ctx):
@@ -468,8 +468,10 @@ def _background(a,ctx):
     script=a.get("command")
     if not isinstance(script,str) or not script.strip() or len(script)>32000:raise Problem("需要工作容器脚本。")
     ident(ctx.get("message_id"),"om_")
-    job=live.Job(ctx,"background",lambda job:run({"command":script,"timeout":3600},ctx=job.ctx),slots=BACKGROUND_SLOTS)
-    try:job.start()
+    from . import delivery
+    turn=delivery.find(ctx)
+    job=live.Job(ctx,"background",lambda job:run({"command":script,"timeout":3600},ctx=job.ctx),slots=BACKGROUND_SLOTS,m=live.focus(turn) if turn else None,about=script)
+    try:live.remember(job);job.start()
     except RuntimeError:
         with LOCK:JOBS.pop((workspace_id(ctx),job.id),None)
         raise Problem("后台任务未能启动。")
@@ -647,6 +649,42 @@ def confirm(text,ctx):
     except Exception:return "未能核实结果，请先核对操作目标，勿直接重复。"
 
 
+WHOLE=90_000  # Characters. Of a longer result Hermes only keeps the beginning.
+
+
+def shorter(value,most):
+    if isinstance(value,str):
+        from . import clip
+        return clip(value,most)
+    if isinstance(value,dict):return {k:shorter(v,most) for k,v in value.items()}
+    if isinstance(value,list):return [shorter(v,most) for v in value]
+    return value
+
+
+def fitting(result,room=WHOLE):
+    """The long texts in it get shorter until all of it can be read. Its form stays, and so do numbers and the names of files."""
+    most,short=room,result
+    while len(encode(short))>room and most>250:
+        most=most*4//5
+        short=shorter(result,most)
+    return short
+
+
+READ=52_000  # Characters of an answer from Feishu that the model reads at once.
+
+
+def readable(text,ctx):
+    """The beginning of a long document or table. All of it lies in a file of the workspace, for a command that searches it or
+    calculates with it."""
+    if len(text)<=READ:return text
+    seen={"truncated":True,"excerpt":text[:READ]}
+    try:
+        name="feishu-"+secrets.token_hex(4)+".json"
+        work_file(name,text.encode(),ctx=ctx)
+        return encode({**seen,"file":name,"note":"这里只有开头。完整结果在工作目录的这个文件里，用命令查找或计算。"})
+    except (Problem,OSError,ValueError):return encode({**seen,"note":"这里只有开头。按关键字或分段读取其余部分。"})
+
+
 def tool(args,**kwargs):
     try:
         a=json.loads(args["request"])
@@ -659,8 +697,7 @@ def tool(args,**kwargs):
             if a.get("op") in state:delivery.stage(ctx,state[a["op"]])
         result=request(a,ctx)
         text=redact(encode(result)).replace("MEDIA:","MEDIA：")
-        if len(text)>52000:return encode({"truncated":True,"excerpt":text[:52000],"note":"按关键字或分段读取后续内容"})
-        return text
+        return text if a.get("op") in ("wait","drop") else readable(text,ctx)  # What a task returns has the right length already.
     except Problem as e:return encode({"error":str(e)})
     except Exception:return encode({"error":"飞书接口返回格式或参数异常，未能核实结果。"})
 

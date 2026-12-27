@@ -125,6 +125,10 @@ class Place:
     gone:asyncio.Event=field(default_factory=asyncio.Event)  # It is in, or away.
 
 
+# What the next run says in the place of a command that was under way when the robot broke down.
+CUT="机器人中途停机，这条指令可能没有执行完，也不会自动重做。请先核对已有的结果，需要的话再发一次。"
+
+
 async def either(limit,*events):
     """Until one of them is set, or the time is up."""
     tasks=[asyncio.ensure_future(e.wait()) for e in events]
@@ -264,8 +268,8 @@ class Box:
         self.later()
 
     def once(self,row):
-        """A command is never repeated by itself."""
-        self.store.do("update messages set open=0,event='' where mid=?",row.mid)
+        """A command is never repeated by itself. If the robot breaks down over it, the next run finds this answer to it."""
+        self.store.do("update messages set answer=? where mid=?",json.dumps({"text":CUT,"files":[]},ensure_ascii=False),row.mid)
 
     def rest(self,mid):
         """A stop of the robot is not the fault of a message."""
@@ -282,6 +286,7 @@ class Box:
             self.closed[r.mid]=time.time()
             self.store.do("update messages set open=0,event='',answer='' where mid=?",r.mid)
             live.spawn(self.unmark(r,failed))
+            live.let_go(r.mid)
 
     # --- The reaction that shows that the robot is at it ---
 
@@ -405,7 +410,7 @@ class Box:
     async def front(self,place):
         """Until Hermes is ready, what came before is known, and all of it has gone in."""
         await self.ready()
-        for ident in {place.row.chat,place.thread}&self.looking.keys():await either(10,self.looking[ident],place.halt)
+        for looked in [self.looking[i] for i in {place.row.chat,place.thread} if i in self.looking]:await either(10,looked,place.halt)
         while place.line[0] is not place and not place.halt.is_set():await either(None,place.line[0].gone,place.halt)
         place.inside=True
 
@@ -418,12 +423,17 @@ class Box:
             if getattr(event,k,None):setattr(event,k,attachments.plain(getattr(event,k)))
         # Another robot asks like any member, but it does not steer the program and approves nothing.
         if live.command(event.text) and self.robot(getattr(event.source,"user_id",None) or ""):return self.close(row.mid)
-        if not event.media_urls and live.stops(event.text):
+        stop=not event.media_urls and live.stops(event.text)
+        if stop:
             before=line[:line.index(place)]
             for p in before:p.halt.set()
             await self.ready()
-            if before and not live.mine(adapter,event):return await self.tell(row,"已取消，前面的没有执行。")
-        else:
+            goes_on=live.mine(adapter,event) or live.addressed(adapter,event) and live.at_work(delivery.message(event).ctx)
+            if before and not goes_on:return await self.tell(row,"已取消，前面的没有执行。")
+            # Nothing is left here that could be ended. What it has begun elsewhere may go on, such as the scan of an instrument.
+            # That is for the model, like any other word.
+            if not goes_on:stop,event.text=False,"stop"
+        if not stop:
             place.rows+=await attachments.take_in(adapter,event)
             await self.front(place)
             # In a group the next one may be meant for others. What has a card already gets its answer there.

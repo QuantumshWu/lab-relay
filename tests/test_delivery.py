@@ -316,7 +316,7 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(payload[0]["content"].startswith("未能附上 lost.csv（一次最多 8 份）、big.h5（文件超过 16 MB）、huge.h5（文件超过 16 MB）。\n\n已完成"),payload[0])
         self.assertEqual([c.args[2].key for c in sent.await_args_list],["file_fit.py","file_run.bin","file_chip.gds","file_long.png"])
         self.assertEqual((await d.carry(self.bot,read,"lost.csv"))[1],"没有读到")
-        self.assertIn("这些文件没有发出：fit.py、run.bin、chip.gds、long.png",str(self.normal.await_args))  # send_key says so.
+        self.assertIn("这些没有发出：fit.py、run.bin、chip.gds、long.png",str(self.normal.await_args))  # send_key says so.
 
     async def test_files_are_on_their_way_before_the_last_word(self):
         self.t.began=True;self.m.card_id="progress"
@@ -394,7 +394,7 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
             await begin(True,False)
             self.t.cancelled=True
             await d.deliver(self.bot,self.t,answer("好"));await d.finish(self.bot,self.e,"SUCCESS")
-            self.assertEqual((await again(),{v[-1] for v in shown.values()}),([],{"已停止。已经完成的操作不会自动撤销。"}))
+            self.assertEqual((await again(),{v[-1] for v in shown.values()}),([],{"已停止。已经完成的操作不会撤销。"}))
 
     async def test_what_nobody_waits_for_is_only_seen_when_it_is_finished_and_needed(self):
         async def turn(news,text,outcome="SUCCESS"):
@@ -544,12 +544,59 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
             self.assertIn("无耗散",text);self.assertNotIn("secret",text)
             self.box.close.assert_called_once_with(self.m.mid);self.normal.assert_not_called()
 
+    async def test_a_file_is_only_given_up_while_there_is_a_connection(self):
+        self.m.card_id="progress";row=self.box.open.get(self.m.mid);row.rounds=9
+        with patch.object(asyncio,"sleep",new=AsyncMock()),patch.object(d,"upload",side_effect=[OSError(),OSError(),"img_1"]) as up,\
+                patch.object(d,"patch_card",side_effect=[OSError()]*4+[success()]*2) as edit:
+            await d.render(self.bot,self.m,"图在这里",["plot.png"])
+            self.assertEqual((up.await_count,row.rounds,self.box.close.call_count),(1,10,0))
+            await d.render(self.bot,self.m,"图在这里",["plot.png"])  # The connection comes back in the middle.
+        self.assertEqual((up.await_count,body(edit.await_args.args[-1])[-1]["img_key"]),(3,"img_1"))
+        self.box.close.assert_called_once_with(self.m.mid)
+
+    async def test_what_feishu_was_too_busy_for_is_sent_again(self):
+        self.m.card_id="progress";self.m.read=lambda path:b"1,2";busy=N(success=False,error="busy",raw_response=N(code=230020));no=N(success=False,error="no",raw_response=N(code=230099))
+        text="正文 123\n\n"*5000;files=[]
+        async def send(bot,m,item,n=0):
+            files.append(item.name);item.sent=len(files)>1
+            return success() if item.sent else busy
+        with patch.object(asyncio,"sleep",new=AsyncMock()),patch.object(d,"upload",side_effect=key),patch.object(d,"patch_card",return_value=success()),\
+                patch.object(d,"send_key",side_effect=send),patch.object(d,"create_card",side_effect=lambda *a:more.pop(0) if more else success()):
+            more=[busy,success()]
+            await d.render(self.bot,self.m,text,["a.csv"])
+            self.assertEqual(files,["a.csv","a.csv"]);self.normal.assert_not_called()
+            # What Feishu does not take in any form is named.
+            self.m.result=None;more=[no];self.normal.side_effect=[busy,no,success()]
+            await d.render(self.bot,self.m,text,[])
+            self.assertIn("这些没有发出：回答的第 2 部分",str(self.normal.await_args))
+
+    async def test_a_result_that_arrives_by_itself_waits_for_the_connection_and_comes_once(self):
+        """Its task began on a connection that Hermes has replaced since. The first receipt of the new one is lost."""
+        names=[]
+        class Bot(N):
+            async def _feishu_send_with_retry(self,**k):
+                names.append((self.name,k["reply_to"],d.ONCE.get("")))
+                if self.name=="old" or len(names)==2:raise TimeoutError()
+                return "raw"
+            def _finalize_send_result(self,raw,text):return success("card")
+        self.t.loop=asyncio.get_running_loop();self.t.adapter=self.box.adapter=Bot(name="old");self.t.first.ctx=self.ctx
+        lab=N(**{"done":False})
+        with patch.object(office,"authorized",return_value=True),patch.object(office,"identity",return_value=self.ctx),patch.object(live,"remember"),patch.object(live,"forget"),\
+             patch.object(live.time,"sleep",side_effect=lambda t:setattr(self.box,"adapter",Bot(name="new"))):
+            office.JOBS.clear();job=live.Job(self.ctx,"lab_shell",lambda job:'{"status":0,"output":"5.2 MHz"}',self.t,m=self.m)
+            job.start();await asyncio.to_thread(job.done.wait,3)
+            with patch.object(asyncio,"sleep",new=AsyncMock()):await asyncio.to_thread(job.report)
+        self.assertTrue(job.delivered)
+        self.assertEqual((names[0][0],names[-1][0]),("old","new"))
+        self.assertEqual({n[1:] for n in names},{(self.m.mid,f"{self.m.mid}#{job.id}#card")})  # Feishu takes it once.
+
     async def test_card_rejected_keeps_picture_in_original_reply_context(self):
         self.m.card_id="progress"
         async def sent(bot,turn,item,n=0):
             self.assertEqual(turn.mid,self.e.message_id)
             self.assertEqual(turn.metadata["thread_id"],"topic")
             item.sent=True
+            return success()
         with patch.object(d,"upload",side_effect=key),patch.object(d,"patch_card",return_value=N(success=False,error="")),patch.object(d,"send_key",side_effect=sent) as media:
             await d.deliver(self.bot,self.t,answer("文字","plot.png"))
             self.assertEqual(self.normal.await_args.args,(self.bot,self.m,"文字"))
@@ -565,7 +612,9 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(d.TURNS)
 
     async def test_a_long_answer_goes_on_in_more_cards_and_a_very_long_one_as_a_file(self):
-        async def sent(bot,turn,item,n=0):item.sent=True
+        async def sent(bot,turn,item,n=0):
+            item.sent=True
+            return success()
         for lines,more,docs in ((5000,1,0),(40000,5,1)):
             text="正文 123\n\n"*lines;up=[]
             self.m.card_id,self.m.result="progress",None

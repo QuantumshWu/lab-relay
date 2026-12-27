@@ -11,7 +11,7 @@ import time
 from collections import OrderedDict
 
 FILE=Path("/opt/labtwin-access/members.json")
-VERIFIED=OrderedDict()
+VERIFIED=OrderedDict()  # The organisation that Feishu has named for somebody in a chat.
 LOCK=threading.Lock()
 
 def valid(value,prefix):
@@ -44,11 +44,14 @@ def permitted(uid,chat_id="",chat_type="",tenant_key=None):
             if tenant_key!=tenant:
                 VERIFIED.pop(key,None)
                 return False
-            VERIFIED[key]=(tenant,time.monotonic()+7200)
+            VERIFIED[key]=tenant
             VERIFIED.move_to_end(key)
             while len(VERIFIED)>4096:VERIFIED.popitem(last=False)
-        t,expires=VERIFIED.get(key,("",0))
-        return t==tenant and expires>time.monotonic()
+        return VERIFIED.get(key)==tenant
+
+def proof(uid,chat_id):
+    """For a task that outlives this run of the robot. permitted() compares it with the rules of that time."""
+    with LOCK:return VERIFIED.get((uid,chat_id),"")
 
 def heard(who,chat,tenant,robot=False):
     """Whether what somebody says in a group is taken in. The history names a robot by the id of its application."""

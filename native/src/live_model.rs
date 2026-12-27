@@ -26,13 +26,13 @@ fn public(text:&str)->Option<String>{
     let s=text.trim();
     (!s.is_empty()&&!s.starts_with(['{','['])&&!s.contains("<think")&&!s.contains("MEDIA:")&&!workspace::looks_private(s)).then(||s.chars().take(6000).collect())
 }
-/// What may be shown of an answer that is still being written.
+/// What may be shown of an answer that is still being written: the last message of the round, or a call of lab_answer.
 fn progress(raw:&str)->Option<Value>{
     let step=partial(raw)?;
     // It is certain for which message it is once a later key has begun.
-    if ["files","value"].iter().all(|k|step[k].is_null()){return None}
+    if step["to"].is_null()&&step["text"].is_string()||["files","value","text"].iter().all(|k|step[k].is_null()){return None}
     let mut news=json!({"action":"answer","to":addressee(&step)});
-    if let Some(value)=step["value"].as_str(){
+    if let Some(value)=step["value"].as_str().or(step["text"].as_str()){
         // The list of files is complete once the answer itself has begun.
         news["lines"]=json!(value.lines().count());news["files"]=step["files"].clone();
         if let Some(s)=public(value){news["text"]=json!(s)}
@@ -100,14 +100,17 @@ impl Size{
 
 /// What the model has called and has no result for yet.
 struct Call{id:Value,name:String,input:Value}
-/// What is new for the model: the result of the call it waits for, and everything else.
-pub(super) struct News<'a>{pub result:Option<&'a str>,pub words:&'a str,pub media:&'a [Value]}
+/// What is new for the model: the result of the call it waits for, and everything else. `heard`: somebody has said something,
+/// and not only a fact has changed.
+pub(super) struct News<'a>{pub result:Option<&'a str>,pub words:&'a str,pub media:&'a [Value],pub heard:bool}
 /// What a message of the client means for the step under way.
 enum Event{Nothing,Ready,Said,Writes,Calls,Done(String)}
 const LATER:&str="Not carried out, because the person has written something meanwhile. Read that first, then decide again.";
 const UNSEEN:&str="There is no result of this step, because the round ended before. Look at the present state before you do it again.";
 /// So long Codex may take to accept words for the turn that is running.
 const ACCEPT:Duration=Duration::from_secs(20);
+/// Without a connection Claude Code gives up after about so long. Codex never does. Then whoever has asked decides how it goes on.
+const RETRIES:Duration=Duration::from_secs(if cfg!(test){1}else{180});
 /// As Claude Code calls our tools.
 const PREFIX:&str="mcp__hermes__";
 
@@ -122,6 +125,7 @@ pub(super) struct Client{
     writing:String,tool:Option<&'static str>,say:String,
     /// The message that the last step was for, and words that Claude Code has not taken in yet.
     at:u64,unread:u64,
+    way:cli::Way,
 }
 impl Client{
     pub(super) fn start(mut cmd:Command,codex:bool,settings:&Value,role:String,tools:Vec<Value>)->Res<Self>{
@@ -142,7 +146,7 @@ impl Client{
     }
     fn over(codex:bool,settings:&Value,role:String,tools:Vec<Value>,to:Box<dyn Write+Send>,from:mpsc::Receiver<Value>)->Self{
         Self{codex,settings:settings.clone(),role,tools,held:None,to,from,early:VecDeque::new(),errors:None,thread:String::new(),turn:String::new(),asked:0,
-            size:Size::default(),calls:VecDeque::new(),late:false,writing:String::new(),tool:None,say:String::new(),at:0,unread:0}
+            size:Size::default(),calls:VecDeque::new(),late:false,writing:String::new(),tool:None,say:String::new(),at:0,unread:0,way:cli::Way::default()}
     }
     /// The model waits for the result of a call.
     pub(super) fn waits(&self)->bool{!self.calls.is_empty()}
@@ -215,11 +219,11 @@ impl Client{
             self.say.clear();
             return self.ask(news.words,news.media)
         }
-        let more=!news.words.is_empty()||!news.media.is_empty();
-        if more{self.add(news.words,news.media)?}
-        let result=news.result.unwrap_or(if self.calls[0].name=="lab_answer"{"Delivered."}else{UNSEEN}).to_owned();
+        let mut result=news.result.unwrap_or(if self.calls[0].name=="lab_answer"{"Delivered."}else{UNSEEN}).to_owned();
+        // Facts come with the result. What the model has called beside it stays as good as it was, also if there is a picture.
+        if news.heard||!news.media.is_empty(){self.add(news.words,news.media)?}else if !news.words.is_empty(){result+=&format!("\n\n{}",news.words)}
         self.answer(&result)?;
-        self.late=more;
+        self.late=news.heard;
         Ok(())
     }
 
@@ -236,7 +240,7 @@ impl Client{
             }
             self.give(news)?
         }
-        let mut last=None::<Instant>;
+        let (mut last,mut lost)=(None::<Instant>,None::<Instant>);
         loop{
             while let Some(call)=self.calls.front(){
                 let step=if self.late{Err(LATER.into())}else{tools::step(&call.name,&call.input,request)};
@@ -250,6 +254,7 @@ impl Client{
                 }
             }
             if closed.load(Ordering::Acquire){return Err(STOPPED.into())}
+            if lost.is_some_and(|t|t.elapsed()>=RETRIES){return Err(cli::sentence("network").into())}
             if start.elapsed().as_secs()>=seconds{return Err(SLOW.into())}
             let msg=match self.early.pop_front(){
                 Some(v)=>v,
@@ -258,6 +263,10 @@ impl Client{
                     Err(_)=>return Err(INVALID.into())
                 }
             };
+            if let Some(kind)=self.way.heard(&msg){
+                lost=(kind=="network").then(Instant::now);
+                preview(json!({"away":kind}))
+            }
             let event=if self.codex{self.from_codex(&msg)}else{self.from_claude(&msg)}?;
             let news=match event{
                 Event::Nothing=>None,
@@ -273,8 +282,8 @@ impl Client{
                 Event::Writes if last.is_some_and(|s|s.elapsed()<Duration::from_millis(240))=>None,
                 // A script or a report can take a minute to write: its kind and its length, never its content.
                 Event::Writes=>match self.tool{
-                    Some(a)=>Some(json!({"action":a,"to":self.at,"lines":1+self.writing.matches("\\n").count()})),
-                    None=>progress(&self.writing)
+                    Some("answer")|None=>progress(&self.writing),
+                    Some(a)=>Some(json!({"action":a,"to":self.at,"lines":1+self.writing.matches("\\n").count()}))
                 }
             };
             if let Some(news)=news{preview(news);last=Some(Instant::now())}
@@ -370,8 +379,8 @@ impl Client{
                         "serverInfo":{"name":"hermes","version":env!("CARGO_PKG_VERSION")}}))?,
                     Some("tools/list")=>{
                         // Otherwise it puts a longer result into a file that the model cannot open.
-                        let all:Vec<_>=self.tools.iter().cloned().map(|mut t|{t["_meta"]=json!({"anthropic/maxResultSizeChars":500_000});t}).collect();
-                        self.reply(&id,json!({"tools":all}))?
+                        let all:Vec<_>=self.tools.iter().cloned().map(|mut t|{t["_meta"]=json!({"anthropic/maxResultSizeChars":500_000});tools::written(&t)}).collect();
+                        send(&mut self.to,format_args!(r#"{{"type":"control_response","response":{{"subtype":"success","request_id":{},"response":{{"mcp_response":{{"jsonrpc":"2.0","id":{},"result":{{"tools":[{}]}}}}}}}}}}"#,id[0],id[1],all.join(",")))?
                     }
                     _=>self.reply(&id,json!({}))?
                 }
@@ -471,7 +480,9 @@ mod tests{
         assert_eq!(progress(r#"{"to":3,"files":["a.p"#),Some(json!({"action":"answer","to":3})));
         // Nor is it ever shown under the message of a number that is not complete.
         for end in (0..answer.len()).filter(|n|answer.is_char_boundary(*n)){if let Some(v)=progress(&answer[..end]){assert_eq!(v["to"],12)}}
-        for raw in [r#"{"to"#,r#"{"to":1"#,"我先看一下",r#"["to"]"#]{assert_eq!(progress(raw),None,"{raw}")}
+        for raw in [r#"{"to"#,r#"{"to":1"#,"我先看一下",r#"["to"]"#,r#"{"text":"为谁"#]{assert_eq!(progress(raw),None,"{raw}")}
+        // The answer to one of several messages goes out as a call.
+        assert_eq!(progress(r#"{"to":3,"files":[],"text":"还差两"#),Some(json!({"action":"answer","to":3,"files":[],"lines":1,"text":"还差两"})));
         for text in ["<think>a","{\\\"tool\\\":1}","MEDIA:/x"]{
             assert_eq!(progress(&format!(r#"{{"to":0,"files":[],"value":"{text}"}}"#)).unwrap().get("text"),None,"{text}");
         }
@@ -497,7 +508,10 @@ mod tests{
         fn step(&mut self,result:Option<&str>,words:&str,says:&[Value],seen:&mut Vec<Value>)->Res<Value>{
             for v in says{self.says.send(v.clone()).unwrap()}
             let all=Mutex::new(Vec::new());
-            let step=self.client.step(&News{result,words,media:&[]},&self.request,&AtomicBool::new(false),2,&|v|all.lock().unwrap().push(v));
+            // Words that are a mark stand for a picture that comes with the result of a tool.
+            let media=if words=="[picture]"{vec![json!({"name":"a.png","mime":"image/png","data":"AAAA"})]}else{vec![]};
+            let words=if media.is_empty(){words}else{""};
+            let step=self.client.step(&News{result,words,media:&media,heard:!words.is_empty()&&!words.starts_with('{')},&self.request,&AtomicBool::new(false),2,&|v|all.lock().unwrap().push(v));
             *seen=all.into_inner().unwrap();
             step
         }
@@ -542,6 +556,14 @@ mod tests{
         assert_eq!(seen,[json!({"action":"answer","to":0,"lines":1,"files":["a.png"],"text":"好了"})]);
         let sent=desk.sink.sent();
         assert!(sent.len()==2&&sent[1]["result"]["contentItems"][0]["text"].as_str().unwrap().contains("cannot be used"));
+        // The way to the model is closed for a while. The client goes on by itself, and if it is for too long, that is the reason.
+        let lost=on("error",json!({"error":{"message":"Reconnecting... waiting for network","additionalDetails":"error sending request"},"willRetry":true}));
+        let mut away=Desk::new(true);
+        let first=[json!({"id":1,"result":{}}),json!({"id":2,"result":{"isolatedDynamicTools":true,"thread":{"id":"T"}}}),json!({"id":3,"result":{"turn":{"id":"U"}}}),lost.clone()];
+        let back=[on("item/started",json!({"item":{"type":"reasoning"}})),call(0,"one")];
+        assert_eq!(away.step(None,"问题",&[&first[..],&back].concat(),&mut seen).unwrap()["value"],"one");
+        assert_eq!(seen,[json!({"away":"network"}),json!({"away":""})]);
+        assert_eq!(cli::code(&away.step(Some("结果"),"",&[lost],&mut seen).unwrap_err()),"network");
         // The next question is the next turn of the same thread.
         assert!(!desk.client.waits());
         desk.step(None,"还有吗",&[json!({"id":5,"result":{"turn":{"id":"V"}}}),on("item/completed",json!({"item":{"type":"agentMessage","text":text}})),done],&mut seen).unwrap();
@@ -565,13 +587,21 @@ mod tests{
         let sent=desk.sink.sent();
         assert_eq!((&sent[0]["request"]["sdkMcpServers"][0],&sent[1]["message"]["content"][0]["text"]),(&json!("hermes"),&json!("问题")));
         let listed=&sent[3]["response"]["response"]["mcp_response"]["result"]["tools"];
-        assert!(listed[0]["name"]=="lab_shell"&&listed[0]["_meta"]["anthropic/maxResultSizeChars"]==500_000);
+        assert!(listed[0]["name"]=="lab_shell"&&listed[0]["_meta"]["anthropic/maxResultSizeChars"]==500_000&&listed[0]["inputSchema"]["properties"]["command"].is_object());
         // It runs a second call of the same reply before it reads what the person has written.
         let step=desk.step(Some("结果一"),"停一下",&[call("d",3,"two"),read.clone(),event(json!({"type":"message_start","message":{}})),call("e",4,"three")],&mut seen).unwrap();
         assert_eq!(step["value"],"three");
         let sent=desk.sink.sent();
         let text=|v:&Value|v["response"]["response"]["mcp_response"]["result"]["content"][0]["text"].as_str().unwrap().to_owned();
         assert_eq!((&sent[0]["message"]["content"][0]["text"],text(&sent[1]),text(&sent[2])),(&json!("停一下"),"结果一".into(),LATER.into()));
+        // A fact that has changed comes with the result, and leaves the other calls alone.
+        let step=desk.step(Some("结果三"),r#"{"sandbox":true}"#,&[call("f",5,"four")],&mut seen).unwrap();
+        let sent=desk.sink.sent();
+        assert_eq!((&step["value"],sent.len(),text(&sent[0])),(&json!("four"),1,"结果三\n\n{\"sandbox\":true}".into()));
+        // So does a picture that the result brings.
+        let step=desk.step(Some("结果四"),"[picture]",&[call("g",6,"five"),read.clone()],&mut seen).unwrap();
+        let sent=desk.sink.sent();
+        assert_eq!((&step["value"],sent.len(),&sent[0]["message"]["content"][1]["type"],text(&sent[1])),(&json!("five"),2,&json!("image"),"结果四".into()));
         // Plain words are an answer as well.
         let end=|text:&str|json!({"type":"result","is_error":false,"result":text});
         let step=desk.step(None,"",&[end("已经停下，$\\frac{1}{2}$ 没有改。")],&mut seen).unwrap();

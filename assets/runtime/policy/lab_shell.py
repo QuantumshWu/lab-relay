@@ -49,8 +49,6 @@ def run(args, **kwargs):
                 uid=json.loads(stream.readline(4096))["uid"]
         result=research.post("job",{"command":args["command"],"scope":scope,"actor":actor,
             "private":private,"uid":uid,"timeout":seconds},seconds+1200)
-        if result.get("truncated"):  # The runner keeps the first 64 KB, so this end is not the real one.
-            result["output"]=str(result.get("output") or "")+"\n（输出超过 64 KB，后面的部分没有保留。可将完整结果写入工作文件。）"
         result["files"]=[path.removeprefix("/workspace/") for path in result.pop("artifacts",None) or []]
         warning=result.pop("artifact_warning",None)
         if warning:result["warning"]=warning
@@ -131,22 +129,22 @@ def on_admitted(platform="", text="", source=None, **kwargs):
         return {"action":"handled","reply":workspace_command(text,source)}
     if not text.startswith(("!run ", "!run\n", "!run\r\n")):
         return None
-    if __package__:
-        from .feishu_actions import authorized
-        permitted=authorized(source)
-    else:
-        permitted=not source.get("is_bot") and source.get("user_id") in os.getenv("FEISHU_ALLOWED_USERS","").split(",")
-    if not permitted:
-        return {"action":"handled"}
+    from . import delivery,live
+    from .feishu_actions import authorized
+    if not authorized(source):return {"action":"handled"}
     command = text[5:].strip()
     if not command:
         return {"action":"handled","reply":"在 !run 后面输入要执行的 Bash 命令。"}
-    if __package__:
-        from . import delivery,live
-        delivery.stage(source,live.RUNNING["lab_shell"])
+    delivery.stage(source,live.RUNNING["lab_shell"])
     files=[]
     try:
-        result = json.loads(run({"command":command,"timeout":180},direct=True,ctx=source))
+        # A stop finds it like all other work. Its result goes out from here.
+        turn=delivery.find(source)
+        job=live.Job(source,"lab_shell",lambda job:run({"command":command,"timeout":180},direct=True,ctx=source),turn,m=turn and turn.first,about=command)
+        job.taken=True
+        job.start()
+        job.done.wait()
+        result=job.result
         files = result.get("files") or []
         output = result.get("error") or result.get("output") or "（无输出）"
         if result.get("timed_out"):

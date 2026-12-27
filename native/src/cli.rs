@@ -376,7 +376,7 @@ const FAILURES:[(&str,&str);15]=[
     ("window","Codex 或 Claude Code 与 LabTwin 窗口的连接没有建立或已关闭。请保持 LabTwin 打开，然后重试。"),
     ("other","Codex 或 Claude Code 没有完成本次请求。请稍后重试。如果反复出现，请在运行 LabTwin 的电脑上检查它的登录和版本。"),
 ];
-fn sentence(kind:&str)->&'static str{FAILURES.iter().find(|f|f.0==kind).map_or("",|f|f.1)}
+pub fn sentence(kind:&str)->&'static str{FAILURES.iter().find(|f|f.0==kind).map_or("",|f|f.1)}
 /// The kind of a sentence from this table.
 pub fn code(text:&str)->&'static str{FAILURES.iter().find(|f|f.1==text).map_or("other",|f|f.0)}
 
@@ -384,6 +384,27 @@ pub fn code(text:&str)->&'static str{FAILURES.iter().find(|f|f.1==text).map_or("
 /// chat, the owner in the window. Neither raw JSON nor command lines, tokens,
 /// user names or paths are emitted.
 pub fn failure(output: &str) -> String { sentence(kind(output)).into() }
+/// The way of a client to the model service, as far as the client says something about it. When that is closed, it tries again
+/// by itself, and its turn only seems to take long.
+#[derive(Default)]
+pub struct Way(&'static str);
+impl Way{
+    /// The kind of the trouble, if this message changes it. Empty: the model can be reached again.
+    pub fn heard(&mut self,msg:&Value)->Option<&'static str>{
+        let p=&msg["params"];
+        // It counts as reached with the first thing that comes from the model itself.
+        let speaks=match msg["method"].as_str(){
+            Some(m)=>m.starts_with("item/")&&p["item"]["type"]!="userMessage",
+            None=>msg["type"]=="stream_event"||msg["type"]=="assistant"&&msg["message"]["model"]!="<synthetic>"
+        };
+        let now=if msg["method"]=="error"&&p["willRetry"]==true{kind(&p["error"].to_string())}
+            else if msg["subtype"]=="api_retry"{
+                // Without a status there was no answer at all.
+                if msg["error_status"].is_null(){"network"}else{kind(&json!({"status":msg["error_status"],"error":msg["error"]}).to_string())}
+            }else if speaks{""}else{return None};
+        (std::mem::replace(&mut self.0,now)!=now).then_some(now)
+    }
+}
 fn kind(output: &str) -> &'static str {
     // Claude Code describes an overload as "not your usage limit".
     let text = output.to_ascii_lowercase().replace('\\',"").replace("not your usage limit","");
@@ -445,6 +466,26 @@ fn kind(output: &str) -> &'static str {
 mod tests {
     use super::*;
 
+    #[test]fn a_client_that_tries_again_by_itself_says_why(){
+        let codex=|error:Value,again:bool|json!({"method":"error","params":{"error":error,"willRetry":again,"threadId":"T"}});
+        let mut way=Way::default();
+        assert_eq!(way.heard(&json!({"method":"item/started","params":{"item":{"type":"reasoning"}}})),None);
+        let lost=codex(json!({"message":"Reconnecting... waiting for network","codexErrorInfo":{"responseStreamDisconnected":{"httpStatusCode":null}},
+            "additionalDetails":"Connection failed: error sending request"}),true);
+        assert_eq!((way.heard(&lost),way.heard(&lost)),(Some("network"),None));
+        for other in [json!({"method":"thread/status/changed","params":{}}),json!({"method":"item/started","params":{"item":{"type":"userMessage"}}}),codex(json!({}),false)]{
+            assert_eq!(way.heard(&other),None,"{other}");
+        }
+        assert_eq!(way.heard(&json!({"method":"item/started","params":{"item":{"type":"reasoning"}}})),Some(""));
+        assert_eq!(way.heard(&codex(json!({"message":"Reconnecting... 2/5","codexErrorInfo":{"responseStreamDisconnected":{"httpStatusCode":503}}}),true)),Some("busy"));
+        let claude=|status:Value,error:&str|json!({"type":"system","subtype":"api_retry","attempt":1,"max_retries":10,"retry_delay_ms":587,"error_status":status,"error":error});
+        let mut way=Way::default();
+        assert_eq!(way.heard(&claude(Value::Null,"unknown")),Some("network"));
+        // Its own words about the end of its patience are not from the model.
+        assert_eq!(way.heard(&json!({"type":"assistant","message":{"model":"<synthetic>"}})),None);
+        assert_eq!(way.heard(&claude(json!(529),"overloaded")),Some("busy"));
+        assert_eq!(way.heard(&json!({"type":"stream_event","event":{"type":"message_start"}})),Some(""));
+    }
     #[test]fn proxy_for_claude(){
         assert_eq!(proxy_env("http://127.0.0.1:7897",true).len(),2);
         assert!(failure("API Error: Request blocked before it reached Anthropic's API (HTTP 403) · the network this request came from isn't allowed · signing in again won't change this").contains("网络和代理"));

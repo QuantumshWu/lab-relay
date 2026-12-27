@@ -24,7 +24,7 @@ sys.modules[spec.name]=plugin
 spec.loader.exec_module(plugin)
 sys.modules[spec.name+".audience"]=types.SimpleNamespace(
     permitted=lambda uid,chat,kind: uid in {"ou_alice","ou_bob"} and (kind=="dm" or chat=="oc_lab"))
-from test_work_plugin import delivery,feishu_actions as actions,research
+from test_work_plugin import delivery,feishu_actions as actions,live,research
 
 ALICE={"user_id":"ou_alice","chat_id":"oc_lab","chat_type":"group","thread_id":"topic","message_id":"om_one"}
 BOB={**ALICE,"user_id":"ou_bob","message_id":"om_two"}
@@ -113,7 +113,7 @@ class WorkspaceAPI(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(set(run.call_args.args[0]),{"command","timeout"})
 
     async def test_background_uses_owner_and_replies_to_original(self):
-        with patch.object(plugin,"run",return_value='{"status":0,"output":"ready"}') as run, \
+        with patch.object(plugin,"run",return_value='{"status":0,"output":"ready"}') as run,patch.object(live,"remember"), \
              patch.object(actions,"execute",wraps=actions.execute),patch.object(actions,"api",return_value={}) as api:
             job=actions.request({"op":"background","command":"echo ready"},ALICE)["started"]
             for _ in range(100):

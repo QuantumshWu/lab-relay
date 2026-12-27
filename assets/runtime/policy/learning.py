@@ -109,7 +109,7 @@ def presentation(**kwargs):
         values=personal(caller(ctx)[0])
         style={FIELDS[k]:v for k,v in values.items() if k in FIELDS and safe(v)}
         if style:
-            return {"context":STYLE+json.dumps(style,ensure_ascii=False)}
+            return {"context":"<gateway>"+STYLE+json.dumps(style,ensure_ascii=False).replace("<","＜")+"</gateway>"}
     except Exception:
         LOG.warning("Personal formatting settings unavailable for this turn")
     return None
@@ -289,7 +289,7 @@ def enqueue(mid,uid,channel,text,answer="",checks="",person="",at=None):
     if os.getenv("LABRELAY_GATEWAY")!="1" or not mid or not uid or not isinstance(text,str):return
     if text.strip().startswith(("!","/")) or FAILED in answer or PRIVATE.search(answer):return
     text=short(kept(text).strip(),4200)
-    if not text or not checks and len(text)<10:return
+    if not text or not checks and len(text)<6:return
     part="bot" if channel=="bot" else "human"
     source={"time":stamp(at or time.time()),part:text}
     said=[(digest(uid),part,text)]

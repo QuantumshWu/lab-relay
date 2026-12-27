@@ -46,7 +46,8 @@ class Inbox(unittest.IsolatedAsyncioTestCase):
     def open(self):
         inbox.STORE=None
         self.boxes.append(inbox.Box(self.adapter))
-        self.addCleanup(self.boxes[-1].store.db.close)
+        store=self.boxes[-1].store
+        self.addCleanup(lambda:store.pool.submit(store.db.close).result())  # In its own thread, after everything that still waits there.
         return self.boxes[-1]
 
     async def put(self,box,*data):
@@ -62,8 +63,10 @@ class Inbox(unittest.IsolatedAsyncioTestCase):
         self.box.carded("om_1","card_1");await self.box.finished("om_2","好了",["a.png"]);self.box.once(self.box.open["om_4"]);self.box.close("om_3")
         await self.settled()
         box=self.open()
-        self.assertEqual([(r.mid,r.card,r.answer) for r in box.left],[("om_1","card_1",""),("om_2","",json.dumps({"text":"好了","files":["a.png"]},ensure_ascii=False))])
-        self.assertEqual(set(box.closed),{"om_3","om_4"})  # Feishu may send them again. A command is never repeated.
+        said=lambda text,*files:json.dumps({"text":text,"files":files},ensure_ascii=False)
+        # A command is never repeated. Its author is told.
+        self.assertEqual([(r.mid,r.card,r.answer) for r in box.left],[("om_1","card_1",""),("om_2","",said("好了","a.png")),("om_4","",said(inbox.CUT))])
+        self.assertEqual(set(box.closed),{"om_3"})  # Feishu may send it again.
         self.assertEqual(box.talks["oc_1"][4],4000)
 
     async def test_the_reaction_goes_with_the_answer_whatever_happens_to_it(self):
@@ -113,6 +116,15 @@ class Inbox(unittest.IsolatedAsyncioTestCase):
         self.box.away=6000
         with mock.patch.object(self.box,"search") as search:await self.put(self.box,message("om_a",9500,chat="oc_2"))
         search.assert_called_once_with(["oc_2"]);self.assertEqual(self.box.talks["oc_2"][3],6000)
+
+    async def test_a_message_in_a_topic_waits_for_both_looks(self):
+        row=self.box.note(message("om_1",1000,thread="omt_1"));place=self.box.line_up(row,message("om_1",1000,thread="omt_1").event)
+        looks=self.box.looking={i:asyncio.Event() for i in ("oc_1","omt_1")}
+        with mock.patch.object(self.box,"ready",new=mock.AsyncMock()):
+            goes=asyncio.create_task(self.box.front(place));await asyncio.sleep(0)
+            for look in [looks.pop(i) for i in list(looks)]:look.set()  # Both are over before the first one is seen.
+            await asyncio.wait_for(goes,3)
+        self.assertTrue(place.inside)
 
     async def test_a_name_does_not_come_and_go(self):
         ask=mock.AsyncMock(side_effect=[None,"小组"])
@@ -190,6 +202,31 @@ class Inbox(unittest.IsolatedAsyncioTestCase):
         with mock.patch.object(inbox,"box",lambda _:N(ask=ask)):
             await adapter._process_inbound_message(message=N(message_type="interactive",content="{}",mentions=None),message_id="om_1",sender_id=None)
         self.assertEqual((ask.await_args[0],adapter.got),(("messages/om_1",),"all of it"))
+
+    async def test_a_stop_is_also_for_what_works_beside_the_waiting_messages(self):
+        """The file of a new question is still on its way from Feishu. A script of an earlier answer works on, or none does."""
+        for works in (True,False):
+            box,loads=self.open(),asyncio.Event()
+            async def take_in(adapter,event):await loads.wait();return []
+            async def hand(n,text):
+                data=message(f"om_{n}",n*1000);row=box.note(data);place=box.line_up(row,data.event)
+                await box.hand(place,N(text=text,media_urls=[],message_id=row.mid,source=N(user_id="ou_1",chat_id="oc_1",chat_type="dm",thread_id=None)))
+            with mock.patch.object(inbox.attachments,"take_in",new=take_in),mock.patch.object(live,"addressed",return_value=True),mock.patch.object(live,"mine",return_value=[]), \
+                 mock.patch.object(live,"at_work",return_value=["script"]*works),mock.patch.object(box,"go",new=mock.AsyncMock()) as go,mock.patch.object(box,"tell",new=mock.AsyncMock()) as tell:
+                first=asyncio.ensure_future(hand(1,"看看这个文件"))
+                await asyncio.sleep(.01);await hand(2,"/stop")
+                loads.set();await first
+            self.assertEqual([c.args[0].text for c in go.await_args_list],["/stop"]*works)  # live.py ends the script and says so.
+            self.assertEqual([c.args[1] for c in tell.await_args_list],["已取消，前面的没有执行。"]*(not works)+["已取消，没有执行。"])
+
+    async def test_a_stop_with_nothing_to_end_is_for_the_model(self):
+        """The answer "the scan has begun" is out. No task of the robot is left, and the instrument goes on."""
+        box=self.open();data=message("om_1",int(time.time()*1000));row=box.note(data);place=box.line_up(row,data.event)
+        with mock.patch.object(inbox.attachments,"take_in",new=mock.AsyncMock(return_value=[])),mock.patch.object(live,"addressed",return_value=True),mock.patch.object(live,"mine",return_value=[]), \
+             mock.patch.object(live,"at_work",return_value=[]),mock.patch.object(box,"go",new=mock.AsyncMock()) as go,mock.patch.object(box,"tell",new=mock.AsyncMock()) as tell:
+            await box.hand(place,N(text="/stop",media_urls=[],message_id=row.mid,source=N(user_id="ou_1",chat_id="oc_1",chat_type="dm",thread_id=None)))
+        (call,)=go.await_args_list
+        self.assertTrue(call.args[0].text.endswith("</sent>\nstop") and not live.command(call.args[0].text) and not tell.await_count)
 
     async def test_who_wrote_first_comes_first(self):
         rows=[self.box.note(message(f"om_{n}",n*1000)) for n in (3,1,2)]

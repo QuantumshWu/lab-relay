@@ -31,16 +31,20 @@ const LARGEST:u64=16*1024*1024;
 const MOST:usize=200;
 /// So many finished tasks can be asked for once more.
 const KEPT:usize=64;
-/// What takes less is over before anybody else could wait for it.
-const AWHILE:Duration=Duration::from_secs(15);
 /// A conversation goes on step by step. A shorter break belongs to its work.
 const BREAK:Duration=Duration::from_secs(120);
+/// So long after its last step a round counts as under way, if nobody has said that it is over.
+const ROUND:Duration=Duration::from_secs(1200);
+/// So much of what a script has printed is shown while it runs.
+const SO_FAR:usize=4000;
+const DAY:u128=Duration::from_secs(86400).as_nanos();
 /// A robot that has not been renewed yet asks for this time limit and takes less at once.
 const EARLIER:u64=180;
 
-/// One request of the chat, after the checks of runner.rs. `client` is the Codex or Claude Code that is asked for.
+/// One request of the chat, after the checks of runner.rs. `client` is the Codex or Claude Code that is asked for, `chat` the
+/// conversation so far for a sub-agent.
 pub(super) struct Order{
-    pub root:PathBuf,pub scope:String,pub actor:String,pub target:String,pub task:String,pub text:String,
+    pub root:PathBuf,pub scope:String,pub actor:String,pub target:String,pub task:String,pub text:String,pub chat:String,
     pub folder:String,pub files:Value,pub seconds:u64,pub client:(String,String,Value),
 }
 impl Order{
@@ -50,30 +54,33 @@ impl Order{
     }
     /// The file of the rights may just be replaced by another change.
     pub fn still(&self)->bool{self.allowed()||{thread::sleep(Duration::from_millis(300));self.allowed()}}
+    pub fn person(&self)->Person{(self.root.clone(),self.actor.clone())}
     /// For the moment before something begins, which can come long after the order: what to say if it must not any more.
     pub fn off(&self,work:&Work,exit:&mut Value)->Res<Option<Value>>{
         if work.stopped(){*exit=json!("stopped");return Ok(Some(stopped(NOT_YET)))}
         if !self.still(){*exit=json!("revoked");return Err(REVOKED.into())}
         Ok(None)
     }
-    /// In a few words, for other conversations. A task for a sub-agent is written for this one only.
+    /// What it occupies, for other conversations. What is said to it and what it sets are for this one only.
     fn about(&self)->String{
-        let ask=||serde_json::from_str::<Value>(&self.text).unwrap_or(Value::Null);
+        let ask=serde_json::from_str::<Value>(&self.text).unwrap_or(Value::Null);
+        let own=|k:&str|ask[k].as_str().unwrap_or("");
         let text=match self.target.as_str(){
             "computer"=>format!("{} {}",if self.client.0=="codex"{"Codex"}else{"Claude Code"},self.folder),
-            "mcp"=>{
-                let v=ask();
-                let mut parts=vec!["MCP".to_owned()];
-                parts.extend(["server","tool"].iter().filter_map(|k|v[*k].as_str().map(str::to_owned)));
-                if v["op"]!="call"{parts.push(v["op"].as_str().unwrap_or("").into())}else if !v["arguments"].is_null(){parts.push(v["arguments"].to_string())}
-                parts.join(" ")
-            }
-            "instrument"=>{let v=ask();format!("{} {}",v["program"].as_str().unwrap_or(""),v["input"])}
-            _=>self.text.lines().map(str::trim).filter(|l|!l.is_empty()&&!l.starts_with('#')).collect::<Vec<_>>().join("; ")
+            "mcp"=>format!("MCP {} {}",own("server"),if own("op")=="call"{own("tool")}else{own("op")}),
+            "instrument"=>own("program").into(),
+            _=>"a script".into()
         };
         visible(&text).chars().take(200).collect()
     }
     fn budget(&self)->usize{if self.seconds==EARLIER{2*1024*1024}else{PARCEL}}
+}
+/// The robot and who has asked it.
+pub(super) type Person=(PathBuf,String);
+/// Whether somebody may use everything on this PC. A connection that waits for its next use belongs to such people only.
+pub(super) fn entitled((root,actor):&Person)->bool{
+    let now=||workspace::execution(root,actor).is_ok_and(|(_,reach,_)|reach>=Reach::All);
+    now()||{thread::sleep(Duration::from_millis(300));now()}
 }
 /// Whether the person still has the right, looked at every second. It is gone once it was missing twice in a row: the file may
 /// just be replaced by another change.
@@ -140,7 +147,7 @@ impl Work{
     }
 }
 /// `since`: when the conversation has begun to work here without a longer break.
-struct Entry{scope:String,task:String,target:String,about:String,since:(Instant,String),work:Arc<Work>}
+struct Entry{scope:String,task:String,target:String,about:String,since:String,work:Arc<Work>}
 /// Under way, and the last ones that have ended.
 static TASKS:Mutex<Vec<Entry>>=Mutex::new(Vec::new());
 
@@ -152,7 +159,7 @@ pub(super) fn handle(order:Order,op:&str,lease:fs::File,closed:&AtomicBool,previ
     let add=|all:&mut Vec<Entry>,work:&Arc<Work>|{
         let mut old=all.iter().filter(|e|e.work.done()).count().saturating_sub(KEPT);
         all.retain(|e|!(old>0&&e.work.done()&&{old-=1;true}));
-        let since=all.iter().rev().find(|e|e.scope==order.scope&&e.work.last().elapsed()<BREAK).map(|e|e.since.clone()).unwrap_or_else(||(Instant::now(),os::local_time()));
+        let since=all.iter().rev().find(|e|e.scope==order.scope&&e.work.last().elapsed()<BREAK).map(|e|e.since.clone()).unwrap_or_else(os::local_time);
         all.push(Entry{scope:order.scope.clone(),task:order.task.clone(),target:order.target.clone(),about:order.about(),since,work:work.clone()});
     };
     let work=match (op,known){
@@ -195,17 +202,34 @@ pub(super) fn handle(order:Order,op:&str,lease:fs::File,closed:&AtomicBool,previ
     parcel(budget,&mut result);
     Ok(result)
 }
-/// Whether this conversation does something here, or did a moment ago.
-pub(super) fn at_work(scope:&str)->bool{TASKS.lock().unwrap().iter().any(|e|e.scope==scope&&e.work.last().elapsed()<BREAK)}
-/// The other conversations that are at work on this PC and their latest step, for somebody who may want the same device.
-/// Nobody: null. `all`: not only the prepared programs. No words of the others are in it.
+/// The conversations whose round is under way: their model thinks, or waits for what it has begun.
+static ROUNDS:Mutex<BTreeMap<String,Instant>>=Mutex::new(BTreeMap::new());
+/// At every step of the model (model.rs).
+pub(crate) fn round(scope:&str,open:bool){
+    let mut all=ROUNDS.lock().unwrap();
+    all.retain(|_,at|at.elapsed()<ROUND);
+    if open{all.insert(scope.into(),Instant::now());}else{all.remove(scope);}
+}
+/// Whether this conversation is in the middle of a round, does something here, or did a moment ago.
+pub(super) fn at_work(scope:&str)->bool{
+    ROUNDS.lock().unwrap().get(scope).is_some_and(|at|at.elapsed()<ROUND)||
+        TASKS.lock().unwrap().iter().any(|e|e.scope==scope&&e.work.last().elapsed()<BREAK)
+}
+/// The other conversations of this robot that work on this PC, for somebody who may want the same device: since when, and all
+/// that runs there now, or the last thing if they are between two steps. None: null. `all`: not only the prepared programs.
 pub(crate) fn elsewhere(scope:&str,all:bool)->Value{
     let tasks=TASKS.lock().unwrap();
-    let mut seen=vec![scope];
-    let list:Vec<_>=tasks.iter().rev().filter(|e|(all||e.target=="instrument")&&!seen.contains(&e.scope.as_str())&&{seen.push(&e.scope);true})
-        .filter(|e|{let last=e.work.last();last.elapsed()<BREAK&&last.duration_since(e.since.0)>=AWHILE})
-        .map(|e|json!({"since":e.since.1,"runs":e.about})).collect();
-    if list.is_empty(){Value::Null}else{json!(list)}
+    let mut list=BTreeMap::<&str,Value>::new();
+    for e in tasks.iter().filter(|e|e.scope!=scope&&(all||e.target=="instrument")&&e.work.last().elapsed()<BREAK){
+        let v=list.entry(&e.scope).or_insert_with(||json!({"runs":[]}));
+        v["since"]=json!(e.since);
+        if e.work.done(){v["last"]=json!(e.about)}else if let Some(runs)=v["runs"].as_array_mut(){runs.push(json!(e.about))}
+    }
+    for v in list.values_mut(){
+        let none=v["runs"].as_array().is_none_or(Vec::is_empty);
+        if let Some(v)=v.as_object_mut(){v.remove(if none{"runs"}else{"last"});}
+    }
+    if list.is_empty(){Value::Null}else{list.into_values().collect()}
 }
 pub(super) fn stopped(note:&str)->Value{json!({"stopped":true,"note":note})}
 /// The robot is stopped or removed: what it does here ends with it, within ten seconds and whether it wants to or not.
@@ -258,9 +282,9 @@ pub fn zone()->String{
 /// The owner's record of what ran on this PC. One earlier file is kept.
 pub(super) fn record(base:&Path,mut row:Value)->Res<()>{
     static ONE:Mutex<()>=Mutex::new(());
-    let _one=ONE.lock().unwrap();
-    row["at"]=json!(os::local_time());
     if let Some(text)=row["input"].as_str().map(visible){row["input"]=json!(text)}
+    let _one=ONE.lock().unwrap_or_else(|e|e.into_inner());
+    row["at"]=json!(os::local_time());
     let path=workspace::child(base,"history.log")?;
     if fs::metadata(&path).is_ok_and(|m|m.len()>=LOG_LIMIT){
         let _=fs::rename(&path,workspace::child(base,"history.old.log")?);
@@ -271,20 +295,69 @@ pub(super) fn record(base:&Path,mut row:Value)->Res<()>{
 /// What a program wrote, without the lines that carry a password or a key, and without the values that are named like one further
 /// on in a line. Paths and addresses stay, the next step needs them.
 pub(super) fn visible(text:&str)->String{
-    text.lines().map(|line|{
-        if workspace::looks_private(line){return "〔这一行含有密码或密钥，没有传出〕".into()}
+    let mut filter=Filter::default();
+    text.lines().filter_map(|line|filter.line(line)).collect::<Vec<_>>().join("\n").trim().to_owned()
+}
+/// `key`: below the first line of a private key.
+#[derive(Default,Clone)]
+struct Filter{key:bool}
+impl Filter{
+    fn line(&mut self,line:&str)->Option<String>{
+        let (own,low)=(line.trim(),line.to_ascii_lowercase());
+        self.key&=own.bytes().all(|b|b.is_ascii_alphanumeric()||b"+/=".contains(&b))||own.starts_with("Proc-Type:")||own.starts_with("DEK-Info:");
+        if self.key{return None}
+        self.key=low.contains("private key-----")&&low.contains("-----begin");
+        if workspace::looks_private(line){return Some("〔这一行含有密码或密钥，没有传出〕".into())}
         let mut line:String=line.chars().filter(|c|!c.is_control()||*c=='\t').collect();
         for value in workspace::secrets(&line).into_iter().rev(){line.replace_range(value,"〔已隐去〕")}
-        line
-    }).collect::<Vec<_>>().join("\n").trim().to_owned()
+        Some(line)
+    }
+}
+/// What a program has printed. A carriage return ends a line as well: devices end their answers with it, and so nothing that
+/// was printed is lost. Of more than fits the beginning and the end are kept, because the end says how it went.
+#[derive(Default)]
+struct Said{open:Vec<u8>,back:bool,filter:Filter,first:String,last:VecDeque<String>,size:usize,gone:usize,cut:bool}
+impl Said{
+    fn add(&mut self,data:&[u8],room:usize){
+        for part in data.split_inclusive(|b|b"\r\n".contains(b)){
+            self.open.extend_from_slice(part);
+            let most=room-self.first.len();
+            if self.open.len()>most{self.open.truncate(most);self.cut=true}
+            if !part.ends_with(b"\r")&&!part.ends_with(b"\n"){continue}
+            // The end of a line can consist of several signs, in UTF-16 with a zero between them.
+            let more=self.back&&self.open.iter().all(|b|b"\r\n\0".contains(b));
+            self.back=part.ends_with(b"\r");
+            if more{self.open.clear();continue}
+            let line=self.filter.line(&os::words(self.open.trim_ascii_end()));
+            self.open.clear();
+            let Some(line)=line else{continue};
+            if self.last.is_empty()&&self.first.len()+line.len()<room/4{self.first+=&line;self.first.push('\n');continue}
+            self.size+=line.len()+1;
+            self.last.push_back(line);
+            while self.size>room-self.first.len()&&self.last.len()>1{
+                let n=self.last.pop_front().map_or(0,|l|l.len()+1);
+                self.size-=n;self.gone+=n;self.cut=true;
+            }
+        }
+    }
+    fn text(&self)->String{
+        let mut all=self.first.clone();
+        if self.gone>0{all+=&format!("〔这里省略了约 {} KB。需要全部时让脚本写进文件〕\n",self.gone.div_ceil(1024))}
+        for line in &self.last{all+=line;all.push('\n')}
+        // The line that has no end yet.
+        all+=&self.filter.clone().line(&os::words(self.open.trim_ascii_end())).unwrap_or_default();
+        all.trim().to_owned()
+    }
 }
 /// A folder of its own for every task: what came from the chat, and what goes there.
 pub(super) struct Place{pub base:PathBuf,pub run:String,pub came:PathBuf,pub goes:PathBuf,pub names:Vec<String>}
 impl Place{
     fn make(order:&Order)->Res<Self>{
         let base=folder(&order.root,"machine-work")?;
-        let run=SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos().to_string();
-        let own=folder(&folder(&base,&order.scope)?,&format!("task-{run}"))?;
+        let run=SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
+        let all=folder(&base,&order.scope)?;
+        Self::sweep(&all,run);
+        let own=folder(&all,&format!("task-{run}"))?;
         let (came,goes)=(folder(&own,"in")?,folder(&own,"out")?);
         let mut names=Vec::new();
         for (name,data) in order.files.as_object().into_iter().flatten(){
@@ -293,12 +366,14 @@ impl Place{
             fs::write(workspace::child(&came,name)?,data).map_err(|_|IO)?;
             names.push(name.clone());
         }
-        Ok(Self{base,run,came,goes,names})
+        Ok(Self{base,run:run.to_string(),came,goes,names})
     }
-    /// Without files it is gone.
-    fn clear(&self){
-        for dir in [&self.came,&self.goes]{let _=fs::remove_dir(dir);}
-        if let Some(own)=self.goes.parent(){let _=fs::remove_dir(own);}
+    /// An empty one goes a day later. What a task has left running can still want to save something there.
+    fn sweep(all:&Path,now:u128){
+        for own in fs::read_dir(all).into_iter().flatten().flatten(){
+            let made=own.file_name().to_str().and_then(|n|n.strip_prefix("task-")?.parse::<u128>().ok());
+            if made.is_some_and(|at|now.saturating_sub(at)>DAY){for dir in [own.path().join("in"),own.path().join("out"),own.path()]{let _=fs::remove_dir(dir);}}
+        }
     }
 }
 /// The files for the chat, under their names below the folder. What does not fit stays here, and the result says where.
@@ -328,6 +403,9 @@ fn execute(order:&Order,work:&Work)->Res<Value>{
     // The connection to the MCP servers looks for room itself, if it has to be opened.
     if order.target!="mcp"{computer::make_room(&order.scope)}
     let place=Place::make(order)?;
+    // Every script of a conversation begins in the same folder. What one leaves there the next one finds. A prepared program
+    // finds an empty one.
+    let begins=if order.target=="windows"{folder(&place.base,&order.scope)?}else{place.goes.parent().ok_or(IO)?.into()};
     let mut name=order.client.0.clone();
     if order.target=="mcp"{name="mcp".into()}
     let prepared=if matches!(order.target.as_str(),"computer"|"mcp"){None}else{
@@ -339,14 +417,17 @@ fn execute(order:&Order,work:&Work)->Res<Value>{
     let row=json!({"by":order.actor,"program":name,"run":place.run});
     let mut first=row.clone();
     first["input"]=json!(prepared.as_ref().map_or(&order.text,|p|&p.1));
-    record(&place.base,first).inspect_err(|_|place.clear())?;
+    record(&place.base,first)?;
     let start=Instant::now();
     let mut exit=json!("unknown");
     let mut result=match prepared{
         Some((mut cmd,input))=>{
             cmd.env("LABTWIN_OUTPUT_DIR",&place.goes).env("LABTWIN_INPUT_DIR",&place.came)
-                .env("LABTWIN_INSTRUMENTS",folder(&order.root,"instruments")?).current_dir(place.goes.parent().ok_or(IO)?);
-            supervise(cmd,input,order,work,&mut exit)
+                .env("LABTWIN_INSTRUMENTS",folder(&order.root,"instruments")?).current_dir(begins)
+                // Python holds nothing back, and does not end over a letter that the code page of this PC lacks. Which one it uses
+                // stays as it is: programs here that read each other rely on it.
+                .env("PYTHONUNBUFFERED","1").env("PYTHONIOENCODING",":backslashreplace");
+            supervise(cmd,if order.target=="windows"{input}else{ascii(&input)},order,work,&mut exit)
         }
         None=>computer::task(order,&place,work,&mut exit),
     };
@@ -354,8 +435,11 @@ fn execute(order:&Order,work:&Work)->Res<Value>{
     let mut last=row;
     last["exit"]=exit;last["seconds"]=json!(start.elapsed().as_secs());
     let _=record(&place.base,last);
-    place.clear();
     result
+}
+/// A JSON in letters that every code page has. A PowerShell program reads its input in the one of the PC.
+fn ascii(json:&str)->String{
+    json.chars().map(|c|if c.is_ascii(){c.into()}else{c.encode_utf16(&mut [0;2]).iter().map(|unit|format!("\\u{unit:04x}")).collect::<String>()}).collect()
 }
 fn command(order:&Order)->Res<(Command,String,String)>{
     // The name of this way in the robot's files, on every system.
@@ -370,17 +454,15 @@ fn command(order:&Order)->Res<(Command,String,String)>{
     let (path,_)=entries.get(&name).ok_or(PROGRAM)?;
     Ok((os::program(path)?,if req["input"].is_null(){"{}".into()}else{req["input"].to_string()},name))
 }
-/// The beginning of what a pipe brings, readable at any time. A program that was left running can hold it open.
-fn listen(mut pipe:impl Read+Send+'static,cap:usize)->(Arc<Mutex<(Vec<u8>,bool)>>,thread::JoinHandle<()>){
-    let kept=Arc::new(Mutex::new((Vec::new(),false)));
-    let into=kept.clone();
-    (kept,thread::spawn(move||{
+/// What a pipe brings, readable at any time. A program that was left running can hold it open.
+fn listen(mut pipe:impl Read+Send+'static,room:usize)->(Arc<Mutex<Said>>,thread::JoinHandle<()>){
+    let said=Arc::new(Mutex::new(Said::default()));
+    let into=said.clone();
+    (said,thread::spawn(move||{
         let mut buf=[0;8192];
         while let Ok(n)=pipe.read(&mut buf){
             if n==0{break}
-            let mut to=into.lock().unwrap();
-            let fits=n.min(cap-to.0.len());
-            to.0.extend_from_slice(&buf[..fits]);to.1|=fits<n;
+            into.lock().unwrap().add(&buf[..n],room);
         }
     }))
 }
@@ -396,6 +478,7 @@ fn supervise(mut cmd:Command,input:String,order:&Order,work:&Work,exit:&mut Valu
     thread::spawn(move||{let _=stdin.write_all(input.as_bytes());});
     let start=Instant::now();
     let mut right=Right::of(order);
+    let mut looked=start;
     let status=loop{
         if let Some(status)=child.try_wait().map_err(|_|UNCERTAIN)?{break Some(status)}
         // A prepared program goes on without the right: an instrument could be left half-way.
@@ -409,12 +492,19 @@ fn supervise(mut cmd:Command,input:String,order:&Order,work:&Work,exit:&mut Valu
             if late{return Err(UNCERTAIN.into())}
             break None
         }
+        // What it has printed so far, for the model that waits for it.
+        if looked.elapsed().as_secs()>=1{
+            looked=Instant::now();
+            // Warnings and the bars of a program come on the second channel.
+            let said=[(&out,SO_FAR),(&err,SO_FAR/4)].map(|(from,most)|computer::tail(&from.lock().unwrap().text(),most)).join("\n");
+            if !said.trim().is_empty(){work.show(json!({"output":said.trim()}))}
+        }
         thread::sleep(Duration::from_millis(40));
     };
     // What it has left running keeps the pipes open. The rest of its own words is there by then.
     let ended=Instant::now();
     while !(a.is_finished()&&b.is_finished())&&ended.elapsed()<Duration::from_secs(2){thread::sleep(Duration::from_millis(20));}
-    let said=|from:&Mutex<(Vec<u8>,bool)>|{let kept=from.lock().unwrap();(visible(&String::from_utf8_lossy(&kept.0)),kept.1)};
+    let said=|from:&Mutex<Said>|{let said=from.lock().unwrap();(said.text(),said.cut)};
     let ((out,a),(err,b))=(said(&out),said(&err));
     let mut result=json!({"output":out,"stderr":err,"truncated":a||b});
     match status{

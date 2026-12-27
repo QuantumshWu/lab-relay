@@ -255,7 +255,7 @@ pub(crate) fn clean_excerpt(raw:&str,limit:usize)->String{
 }
 
 /// Stands where a private piece was taken out. Neither the mark nor the text
-/// around it may trip `looks_private`, which guards every load of a version.
+/// around it may trip `looks_private`, which guards what is published.
 pub(crate) const HIDDEN:&str="[已隐藏]";
 // Behind the first names any value is hidden, `looks_private` would reject it.
 // Behind the second ones only a value that looks like a credential.
@@ -549,8 +549,8 @@ pub fn validate(input:&Value)->Result<Value,String>{
         if ![key,hash].iter().all(|s|s.len()==64&&s.bytes().all(|b|b.is_ascii_hexdigit()))
             || !seen.insert(key)||!matches!(kind,"memory"|"skill"|"asset")||!matches!(source,"Codex"|"Claude Code"|"AI 蒸馏")
             ||title.is_empty()||title.chars().count()>80||title.chars().any(char::is_control)
-            ||body.is_empty()||body.len()>256000||body.contains('\0')||looks_private(title)||looks_private(body){
-            return Err("请检查选中资料的标题、正文、重复项及疑似凭据。单条上限 256 KB。".into())
+            ||body.is_empty()||body.len()>256000||body.contains('\0'){
+            return Err("请检查选中资料的标题、正文和重复项。单条上限 256 KB。".into())
         }
         let summary=extract(body,title).1;
         let mut entry=json!({"key":key,"hash":hash,"kind":kind,"source":source,"title":title,"body":body,

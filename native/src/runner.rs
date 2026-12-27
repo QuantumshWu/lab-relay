@@ -29,7 +29,7 @@ pub(crate) fn on_this_pc(root:PathBuf,client:(String,String,Value),lease:std::fs
     };
     // A robot that has not been renewed yet has no names for its tasks.
     let task=if req["task"].is_null(){own("request_id")}else{own("task")};
-    let order=super::machine::Order{root,scope:text("scope")?,actor:text("actor")?,target,task,text:own("command"),folder:own("folder").trim().into(),
+    let order=super::machine::Order{root,scope:text("scope")?,actor:text("actor")?,target,task,text:own("command"),chat:own("chat"),folder:own("folder").trim().into(),
         files:req["files"].clone(),seconds:req["timeout"].as_u64().unwrap_or(180),client};
     super::machine::handle(order,req["op"].as_str().unwrap_or("run"),lease,given_up,preview)
 }

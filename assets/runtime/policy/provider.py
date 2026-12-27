@@ -45,6 +45,20 @@ class Busy(Exception):
     pass
 
 
+# There is no way to the model just now, and the question is not the reason. What the card says meanwhile.
+AWAY={"network":"现在连不上模型服务。请检查运行 LabTwin 的电脑的网络和代理，连上后会自动接着做",
+      "busy":"模型服务繁忙，稍后会自动接着做",
+      "timeout":"模型服务没有及时回应，稍后会自动接着做",
+      "launch":"现在启动不了 Codex 或 Claude Code，可能正在更新。能启动后会自动接着做"}
+
+
+class Away(Exception):
+    """A step of the model changes nothing outside. So whoever wants this one can ask again, after so many seconds (live.py)."""
+    def __init__(self,pause):
+        super().__init__("The model cannot be reached just now.")
+        self.pause=pause
+
+
 # One random route per admitted Feishu turn. These keys never enter an LLM
 # prompt or a chat history.
 ACTIVE=threading.local()
@@ -54,26 +68,43 @@ ROUTE_LOCK=threading.RLock()
 
 class Live:
     """What the gateway may know about the model's work on one turn."""
-    def __init__(self,helper=True):
+    def __init__(self):
         self.at=time.monotonic()
         self.stopped=False
         self.place=""  # Of the conversation. Nobody else continues its session.
         self.open=[0]  # The numbers of the messages that wait for an answer. The model has read all of them.
         self.quiet=[]  # Those of them that nobody waits for. An empty answer means that the robot says nothing.
         self.reach=""  # What the person may use on the PC: nothing, the prepared "programs", or "all".
+        self.holds=False  # Work for the round goes on that the model has not been told about at its end (live.py).
         self.to=0  # The one that the last step was for.
         self.step={}  # The part that is written so far. Empty while the model thinks.
         self.say={}  # What the model said last, by message.
         self.waits=False  # All places are taken.
+        self.away="";self.since=0.0  # Why the model cannot be reached, and since when.
         self.rows=[]  # The conversation as the model has read it last.
         self.request=None
-        self.helper=Live(False) if helper else None  # It can work while the model itself thinks.
+        self.helpers={}  # The sub-agents of this turn, by task. Each works while the model itself thinks.
 
     def aim(self,to):
         """A step for a message that is not open is for the oldest one that is."""
         return to if to in self.open else self.open[0]
 
-    def view(self):return {"step":self.step,"to":self.to,"say":self.say,"waits":self.waits}
+    def view(self):return {"step":self.step,"to":self.to,"say":self.say,"waits":self.waits,"away":self.away}
+
+    def reached(self):
+        with ROUTE_LOCK:self.away,self.since="",0.0
+
+    def lost(self,code):
+        """There is no way to the model since now. Whoever looks at the card reads why."""
+        with ROUTE_LOCK:
+            if code in AWAY:self.away,self.since=AWAY[code],self.since or time.monotonic()
+
+    def missed(self,code):
+        """The model could not be reached. After a day that is the answer."""
+        with ROUTE_LOCK:
+            self.lost(code)
+            past=time.monotonic()-self.since
+        if past<86400:raise Away(min(60,max(5,past/4)))
 
 
 def flow(token,op="status"):
@@ -91,43 +122,52 @@ def flow(token,op="status"):
         if token not in ROUTES and len(ROUTES)>=512:raise Busy()
         r=ROUTES.setdefault(token,Live())
         if op=="stop":
-            for one in (r,r.helper):
+            for one in (r,*r.helpers.values()):
                 one.stopped=True
                 one.step={}
                 if one.request:
                     owner,key=one.request
                     owner.interrupt(key)
-        return {**r.view(),"helper":r.helper.view(),"stopped":r.stopped,"pc":pc}
+        return {**r.view(),"helpers":{k:v.view() for k,v in r.helpers.items()},"stopped":r.stopped,"pc":pc}
 
 
 STOPPED={"role":"assistant","content":"已停止接收后续操作。"},"stop"
 
 
 def so_far(rows):
-    """What the person and the robot have said to each other, for a sub-agent. Without the steps in between and their results."""
+    """What the person and the robot have said to each other, for a sub-agent. Without the steps in between, their results and
+    what the robot itself has added to the words. What was only overheard is marked, it asks the robot for nothing."""
+    import attachments
     said=[]
+    def add(who,text):
+        text=re.sub(r"<attachments\b[^>]*>(.*?)</attachments>",r"Files:\1",text,flags=re.S)  # Their names, without the note for the robot.
+        text=attachments.MARK.sub("",re.sub(r"\s*<(earlier|room|sent|delivery|gateway)\b[^>]*>.*?</\1>","",text,flags=re.S))
+        text="\n".join(l for l in text.splitlines() if l.strip())
+        if text:said.append(who+": "+text)
     for r in rows:
-        text=re.sub(r"(?s)<(earlier|room|sent|delivery)\b[^>]*>.*?</\1>\s*","",r["content"]).strip()
-        if r["role"]=="assistant":text=re.split(r"(?m)^lab_\w+ ",text)[0].strip()
-        if text and r["role"] in ("user","assistant"):said.append(("person: " if r["role"]=="user" else "robot: ")+text)
-    return "\n\n".join(said)[-24_000:]
+        if r["role"]=="user":
+            for text in (_ADDED.sub("",r["content"]),*_ADDED.findall(r["content"])):
+                add("not said to the robot" if "<room>" in text else "person",text)  # room.py adds that one below such words.
+        elif r["role"]=="assistant":add("robot",re.split(r"(?m)^lab_\w+ ",r["content"])[0])
+    return re.sub(r"<(?=/?chat\b)","＜","\n\n".join(said)[-24_000:],flags=re.I)
 
 
-def routed_completion(body,token,open=None,place="",quiet=(),reach=""):
+def routed_completion(body,token,open=None,place="",quiet=(),reach="",holds=False,stopped=False):
     if not token:return completion(body)
     flow(token)
     coder=bool(body.get("labtwin_coder"))
     turn=ROUTES[token]
-    r=turn.helper if coder else turn
+    turn.stopped|=stopped  # This process can be a new one that has not heard of it.
+    with ROUTE_LOCK:r=turn.helpers.setdefault(str(body.get("labtwin_task") or ""),Live()) if coder else turn
     r.step={}
     if open:turn.open=open
-    if not coder:turn.quiet,turn.reach=list(quiet),reach
+    if not coder:turn.quiet,turn.reach,turn.holds=list(quiet),reach,holds
     if place:turn.place=place
     r.place=turn.place
     deadline=body.get("labtwin_deadline") if coder else None
     if deadline is not None and (type(deadline) not in (int,float) or deadline<=time.monotonic()):
         raise CodingError("子 agent 的时间已用完。请先核对已有结果。")
-    if r.stopped:return STOPPED
+    if r.stopped or turn.stopped:return STOPPED
     ACTIVE.deadline=deadline
     ACTIVE.current=r
     try:result=completion(body)
@@ -185,7 +225,7 @@ class Bridge:
         caller=getattr(ACTIVE,"caller",None) if active or lane in ("job","pc") else None
         def bounded(seconds):
             return seconds if budget is None else max(0,min(seconds,budget-time.monotonic()))
-        if active and not payload.get("coder") and not payload.get("learn"):frame["live"]=True
+        if active and not payload.get("learn"):frame["live"]=True
         if lane=="job":
             waiting,width,timeout=self.job_waiting,4,payload["timeout"]+245
         elif lane=="pc":
@@ -280,9 +320,13 @@ class Bridge:
             if active:
                 with ROUTE_LOCK:
                     if active.request==(self,key) and not active.stopped:
-                        active.to=active.aim(frame.get("to"))
-                        active.step={**{k:frame[k] for k in ("action","files","lines","text") if k in frame},"to":active.to}
-                        if frame.get("say"):active.say[str(active.to)]=str(frame["say"])
+                        # A client that has lost the connection tries again by itself, and says so.
+                        if frame.get("away"):active.lost(frame["away"])
+                        else:active.reached()
+                        if "away" not in frame:
+                            active.to=active.aim(frame.get("to"))
+                            active.step={**{k:frame[k] for k in ("action","files","lines","text") if k in frame},"to":active.to}
+                            if frame.get("say"):active.say[str(active.to)]=str(frame["say"])
             return
         with self.changed:
             target = self.pending.pop(key, None)
@@ -468,11 +512,10 @@ def ask(rows,flags,knowledge="",live=None):
         with ROUTE_LOCK:
             at=next((n for n in range(len(rows)-1,0,-1) if marks[n-1] in TALKS),0)
             if at and TALKS[marks[at-1]].extra<=EXTRA:talk=TALKS.pop(marks[at-1])
-        if not talk and flags["coder"]:live.say.clear()  # Another helper.
     def step(talk,new,goes_on=False,shows=True,**more):
         new=[dict(r) for r in new]
         if knowledge and knowledge!=talk.knowledge:
-            new.insert(next((i for i,r in enumerate(new) if r["role"] not in ("system","developer")),0),{"role":"tool","content":knowledge})
+            new.insert(next((i for i,r in enumerate(new) if r["role"] not in ("system","developer")),0),{"role":"tool","name":"knowledge","content":knowledge})
             talk.knowledge=knowledge;talk.extra+=len(knowledge)
         # A session that reads everything again gets the pictures of the present question. It can open earlier ones.
         since=0 if goes_on else max((i for i,r in enumerate(new) if r["role"]=="user"),default=0)
@@ -484,8 +527,8 @@ def ask(rows,flags,knowledge="",live=None):
         reply,code,_=step(talk,rows[at:],True)
         if code!="gone":return reply,talk
     talk=afresh(place);reply,code,media=step(talk,rows)
-    # A model that answers in plain words once more means them for the person.
-    if code in PASSING:talk=afresh(place);reply,code,media=step(talk,rows,words=True)
+    # Whoever waits for a turn asks again as long as there is no way to the model.
+    if code in PASSING and not (stays and code in AWAY):talk=afresh(place);reply,code,media=step(talk,rows)
     if code in REFUSED and media:
         note={"role":"developer","content":"The attached pictures or recordings could not be delivered. Say so plainly and answer what is possible without them."}
         talk=afresh(place);reply,code,_=step(talk,[*rows,note],shows=False)
@@ -497,9 +540,9 @@ def completion(body):
     live=getattr(ACTIVE,"current",None)
     reach=live.reach if live else ""
     flags.update({k:flags[k] and reach=="all" for k in ("computer","host","mcp")},instrument=flags["instrument"] and reach!="")
+    if live:flags["patient"]=True  # Its tools can come back while their work goes on (live.py), and a script can take longer.
     if live and not flags["coder"]:
         live.rows=rows
-        flags["patient"]=True  # Its tools can come back while their work goes on (live.py).
         if reach:flags["scope"]=live.place
     knowledge=""
     if flags["reference"] and not flags["learn"] and not flags["coder"]:
@@ -519,12 +562,14 @@ def completion(body):
         return failed("本轮模型等待超时。请让我根据已有结果继续，避免重复执行任务。")
     if reply.get("action")=="error":
         said=reason(reply.get("message"))
+        if live and reply.get("code") in AWAY:live.missed(reply["code"])
         if flags["coder"]:raise CodingError((said or "编程助手当前不可用，请核对登录与额度。")+"不要重复有副作用的任务。")
         if reply.get("code")=="slow":return failed("本轮模型生成超时。请让我从已有结果继续，未自动重做计算。")
         # An auxiliary call, such as the compression of a long history, has neither
         # tools nor a turn. The sentence would be stored as its result.
         if not flags["shell"] and not live:raise ValueError("no model output")
         return failed(said or "本机助手暂时无法回答。")
+    if live:live.reached()
     ACTIVE.usage=reply.get("usage")
     message,finish=spoken(reply,flags,answers,live)
     if live:keep(talk,[*rows,row(message)],live.place+str(flags["coder"]))
@@ -550,9 +595,10 @@ def spoken(reply,flags,answers,live):
             if action!="answer":  # The text of an answer stays until it is delivered.
                 live.step={}
                 if say:live.say[str(to)]=say
-    after=reply.get("seconds") if type(reply.get("seconds")) is int else None
+    after,limit=(reply[k] if type(reply.get(k)) is int else None for k in ("seconds","limit"))
     def call(name,**arguments):
         if after and name!="lab_answer":arguments["seconds"]=after
+        if limit and name=="lab_shell":arguments["timeout"]=limit
         return {"role":"assistant","content":say,"tool_calls":[{"type":"function","id":"call_"+uuid.uuid4().hex,
                 "function":{"name":name,"arguments":json.dumps(arguments,ensure_ascii=False)}}]},"tool_calls"
     if action in ("codex","claude") and flags["delegate"]:
@@ -561,6 +607,7 @@ def spoken(reply,flags,answers,live):
         if isinstance(given,dict) and given.get("chat") is False and isinstance(given.get("task"),str):return call("lab_delegate",agent=action,task=given["task"],chat=False)
         return call("lab_delegate",agent=action,task=value)
     if action=="computer" and flags[action]:return call("lab_computer",task=value,files=reply.get("files") or [])
+    if action=="host" and flags[action] and reply.get("files"):return call("lab_host",command=value,files=reply["files"])
     fields = {"host":"command", "mcp":"request", "instrument":"request", "report":"source", "feishu":"request", "reference":"id", "shell":"command"}
     if action in fields and flags[action]:return call("lab_"+action,**{fields[action]:value})
     if action!="answer":
@@ -568,7 +615,7 @@ def spoken(reply,flags,answers,live):
     if live:
         import delivery
         files=reply.get("files") or []
-        if len(live.open)>1 and answers:
+        if answers and (len(live.open)>1 or live.holds):
             say=None
             return call("lab_answer",to=to,text=value,files=files)
         value=delivery.sealed(value,files,to)
@@ -589,10 +636,11 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-    def result(self, data, code=200, mime="application/json"):
+    def result(self, data, code=200, mime="application/json", later=None):
         if not isinstance(data,bytes):
             data=json.dumps(data, ensure_ascii=False).encode()
         self.send_response(code)
+        if later:self.send_header("Retry-After",str(round(later)))
         self.send_header("Content-Type",mime)
         self.send_header("Content-Length",str(len(data)))
         self.end_headers()
@@ -621,10 +669,10 @@ class Handler(BaseHTTPRequestHandler):
             if job:
                 if not isinstance(body,dict):return self.result({"error":"无效的工作请求。"},400)
                 pc=body.get("target") in ("computer","windows","mcp","instrument")
-                fields={"command","scope","actor","private","timeout",*(("target","op","task","folder","files","agent") if pc else ("uid",))}
+                fields={"command","scope","actor","private","timeout",*(("target","op","task","folder","files","agent","chat") if pc else ("uid",))}
                 if (set(body)!=fields or type(body["timeout"]) is not int
                     or (pc and (body["timeout"]!=0 or body["op"] not in ("run","wait","tell","stop") or not isinstance(body["files"],dict)
-                        or not isinstance(body["folder"],str) or body["agent"] not in ("","codex","claude") or not isinstance(body["task"],str) or not re.fullmatch("[a-f0-9]{8,64}",body["task"])))
+                        or not all(isinstance(body[k],str) for k in ("folder","chat")) or body["agent"] not in ("","codex","claude") or not isinstance(body["task"],str) or not re.fullmatch("[a-f0-9]{8,64}",body["task"])))
                     or (not pc and (not 1<=body["timeout"]<=3600 or type(body["uid"]) is not int or not 20000<=body["uid"]<=59999))
                     or type(body["private"]) is not bool or not isinstance(body["command"],str)
                     or not 0<len(body["command"].encode())<=256*1024
@@ -647,7 +695,7 @@ class Handler(BaseHTTPRequestHandler):
             ACTIVE.usage=None
             waiting,quiet=([int(n) for n in (self.headers.get("X-LabTwin-"+k) or "").split(",") if n.isdigit()] for k in ("Open","Quiet"))
             msg, finish=routed_completion(body,self.headers.get("X-LabTwin-Turn"),waiting,self.headers.get("X-LabTwin-Place") or "",quiet,
-                self.headers.get("X-LabTwin-Reach") or "")
+                self.headers.get("X-LabTwin-Reach") or "",self.headers.get("X-LabTwin-Holds")=="1",self.headers.get("X-LabTwin-Stopped")=="1")
             usage=counted(ACTIVE.usage)
             stream=bool(body.get("stream"))
             fields={"id":"chatcmpl-"+uuid.uuid4().hex, "created":int(time.time()), "model":MODEL,
@@ -663,6 +711,9 @@ class Handler(BaseHTTPRequestHandler):
             self.result({**fields,"choices":[{"index":0,"message":msg,"finish_reason":finish}],**usage})
         except CodingError as exc:
             return self.result({"labtwin_error":str(exc)})
+        except Away as exc:
+            # Hermes repeats a request at once if the status is one of a server that has failed.
+            return self.result({"error":{"message":str(exc)}},424,later=exc.pause)
         except Exception as exc:
             if isinstance(exc,Busy):
                 code,message=429,"LabTwin 工作队列已满，请稍后重试。"

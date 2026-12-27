@@ -8,7 +8,7 @@
 3. Nothing interrupts the step under way. A tool gives its result. Only work that takes long comes back in between when
    there is something new, and goes on meanwhile. The model waits for it again or ends it.
 4. A card shows what the model says about its step and what the program knows for certain, nothing else.
-5. Without the computer that runs the models a turn waits. It goes on when that computer is back.
+5. Without the computer that runs the models, or without its way to the model service, a turn waits. It goes on when that is back.
 
 The model endpoint is on the same container's loopback interface. A random per-turn key links its state to the turn.
 """
@@ -33,11 +33,12 @@ LOOK=15  # Seconds that a step has to itself before new words come in between.
 NUMBER=itertools.count(1)
 PRIVATE=re.compile(r"(?i)app[_ ]?secret|password\s*[:=]|authorization\s*:|bearer\s|(?:sk-|ghp_|github_pat_)\S{10,}|<(?:think|analysis|tool_call)>|(?:^|\s)MEDIA\s*[:：]|/workspace/|\\Users\\")
 WRITING={"answer":"正在写回答","shell":"正在写脚本","host":"正在写电脑上的命令","mcp":"正在准备电脑上的 MCP 操作","report":"正在写报告","instrument":"正在准备仪器操作","computer":"正在给电脑上的编程助手写任务",
-         "feishu":"正在准备飞书操作","reference":"正在查阅资料","codex":"正在给 Codex 写任务说明","claude":"正在给 Claude Code 写任务说明"}
+         "feishu":"正在准备飞书操作","reference":"正在查阅资料"}
 RUNNING={"lab_shell":"正在运行命令","lab_computer":"正在电脑上操作","lab_host":"正在等这台电脑的结果","lab_mcp":"正在用电脑上的 MCP","lab_instrument":"正在等仪器程序的结果",
          "lab_report":"正在排版 PDF","lab_delegate":"编程助手正在计算"}
 OUTSIDE={"lab_computer","lab_host","lab_mcp","lab_instrument"}  # They act on the PC itself. New words are read before they start.
 SECONDS={"seconds":{"type":"integer","description":"The longest time to wait for it here. After that it goes on under a task number."}}
+LONG=180  # Seconds. A script that may take longer shares its places with the work in the background, so that a short one finds room.
 BACKGROUND=set()
 WORK=contextvars.ContextVar("labtwin_work",default=None)  # The job that a thread works for.
 
@@ -75,6 +76,19 @@ def await_models(turn=None,agent=None,limit=86400):
         for m in turn.open():m.stage=""
 
 
+def later(error):
+    """After so many seconds provider.py can be asked again, because the model cannot be reached now. None: something else is wrong."""
+    if getattr(error,"status_code",getattr(error,"code",0))!=424:return None
+    return float(getattr(error,"response",error).headers.get("Retry-After") or 60)
+
+
+def pause(seconds,over,alive=lambda:None):
+    until=time.monotonic()+seconds
+    while time.monotonic()<until and not over():
+        alive()
+        time.sleep(.25)
+
+
 def reach(turn,ctx):
     """What the model may offer this person on the PC. The PC itself decides again whenever something is to run there."""
     rules=audience.policy()
@@ -86,10 +100,15 @@ def reach(turn,ctx):
     return "all" if rules.get("computer") is True else "programs"  # The owner has not confirmed the wider meaning yet.
 
 
+def manual(tools):
+    """Hermes keeps the tools of a conversation as they were when it began. What the model reads about ours is what holds today."""
+    return [{**t,"function":{**t["function"],"description":office.SPEC}} if (t.get("function") or {}).get("name")=="lab_feishu" else t for t in tools]
+
+
 def install_model_headers():
     # The pinned Hermes conversation loop builds a fresh request on every
     # model turn. Attach routing only on the loopback model request.
-    from agent import conversation_loop as loop
+    from agent import conversation_loop as loop,turn_api_error as errors
     original=loop.build_api_request
     if getattr(original,"_labtwin_stream",False):return
     @functools.wraps(original)
@@ -107,10 +126,26 @@ def install_model_headers():
         if turn and not turn.finishing and isinstance(built.api_kwargs,dict):
             built.api_kwargs["extra_headers"]={**(built.api_kwargs.get("extra_headers") or {}),"X-LabTwin-Turn":turn.token,
                 "X-LabTwin-Place":office.workspace_id(ctx),"X-LabTwin-Open":",".join(str(m.n) for m in turn.open() if m.seen),
-                "X-LabTwin-Quiet":",".join(str(m.n) for m in turn.open() if m.seen and m.quiet),"X-LabTwin-Reach":reach(turn,ctx)}
+                "X-LabTwin-Quiet":",".join(str(m.n) for m in turn.open() if m.seen and m.quiet),"X-LabTwin-Reach":reach(turn,ctx),
+                **({"X-LabTwin-Holds":"1"} if unread(turn) else {}),**({"X-LabTwin-Stopped":"1"} if turn.cancelled else {})}
+            built.api_kwargs["tools"]=manual(built.api_kwargs.get("tools") or [])
         return built
+    recover=errors.recover_before_classification
+    @functools.wraps(recover)
+    def again(agent,api_error,**kwargs):
+        """Without a way to the model the step has not taken place. Hermes puts it together anew, with what was said meanwhile."""
+        seconds=later(api_error)
+        if seconds is None:return recover(agent,api_error,**kwargs)
+        try:turn=delivery.find(office.identity())
+        except office.Problem:turn=None
+        def alive():
+            if turn:turn.alive=time.monotonic()
+            agent._touch_activity("waiting for the way to the model")
+        pause(seconds,lambda:agent._interrupt_requested or turn and (turn.cancelled or turn.finishing),alive)
+        return True,kwargs["active_system_prompt"]
     build._labtwin_stream=True
     loop.build_api_request=build
+    errors.recover_before_classification=again
 
 
 # --- What is said while the model works ---------------------------------------------------------------------------------
@@ -124,9 +159,14 @@ AGAIN=("机器人刚才中断过，这条消息还没有回答。上面如果有
        "上面为它写的内容对方都没有收到，回答要从头写完整。")
 
 
-def rows(messages):
+def by_gateway(text):
+    """What the robot itself adds to the words of a person. Nobody else reads it as theirs (attachments.py)."""
+    return f"<gateway>{attachments.plain(text)}</gateway>"
+
+
+def rows(turn,messages):
     """As the model reads them. provider.py knows these rows by their tag."""
-    return "\n".join(f'<added n="{m.n}">\n'+(f"（{AGAIN}）\n" if m.again else "")+m.text.replace("</added","＜/added")+"\n</added>" for m in messages)
+    return "\n".join(f'<added n="{m.n}">\n'+"".join(x+"\n" for x in after_break(turn,m))+m.text.replace("</added","＜/added")+"\n</added>" for m in messages)
 
 
 def take(turn):
@@ -137,7 +177,7 @@ def take(turn):
     if not new:return None
     try:
         from agent.prompt_builder import steer_user_row
-        return steer_user_row(rows(new))
+        return steer_user_row(rows(turn,new))
     except Exception:
         for m in new:m.seen=False
         raise
@@ -150,8 +190,7 @@ def opening(**kwargs):
         if turn:
             delivery.start(turn)
             row=take(turn)
-            left=take_over(turn)
-            said=[*([AGAIN] if turn.first.again else []),*([left] if left else []),*([row["content"]] if row else [])]
+            said=[*after_break(turn,turn.first),*([row["content"]] if row else [])]
             if said:return {"context":"\n\n".join(said)}
     except office.Problem:pass
     except Exception:log.warning("Words said before the first step wait for the next one")
@@ -161,6 +200,8 @@ def opening(**kwargs):
 def hand_over(turn,request):
     """Runs before every step of the model. Hermes only ever appends to a conversation, and never two rows of a person in
     a row. So new words follow the result of the last step. Before the first one there is none, and they wait for it."""
+    for j in own(turn):
+        if j.done.is_set() and j.taken:forget(j)  # The model has its result in front of it, and Hermes has stored it.
     with delivery.GUARD:
         if turn.finishing:return
         delivery.start(turn)
@@ -194,7 +235,7 @@ def mine(adapter,event):
     src,session=event.source,adapter._event_session_key(event)
     with delivery.GUARD:
         return sorted((t for t in delivery.TURNS.values() if t.actor==src.user_id and t.chat==src.chat_id and
-            t.adapter is adapter and t.session==session and not t.finishing),key=lambda t:t.order)
+            t.session==session and not t.finishing),key=lambda t:t.order)
 
 
 def command(text):
@@ -227,7 +268,7 @@ async def follow(adapter,event):
         turn.added.append(m)
         if stop:
             m.seen=True  # It needs no model.
-            for t in turns:t.cancelled=True
+            for t in turns:t.cancelled,t.ends=True,ends
     spawn(delivery.status(adapter,m,*view(turn,m,{})))
     for t in turns if stop else ():
         try:await asyncio.to_thread(control,t,"stop")
@@ -252,25 +293,36 @@ async def go_in(adapter,event):
 
 # --- What runs for longer than a question to the model --------------------------------------------------------------------
 
+@contextlib.contextmanager
+def place(job,slots):
+    """One of the places for what may take long. What is not wanted any more does not go on waiting for one."""
+    while slots and not slots.acquire(timeout=.5):
+        if job and job.over:raise office.Problem("已结束，没有执行。")
+    try:yield
+    finally:
+        if slots:slots.release()
+
+
 class Job:
     """A command, a helper, a report or a local operation. Its result reaches the model, or else the chat."""
-    def __init__(self,ctx,kind,work,turn=None,slots=None,m=None,id=None):
-        self.id,self.about=id or secrets.token_hex(6),""
+    def __init__(self,ctx,kind,work,turn=None,slots=None,m=None,id=None,about=""):
+        self.id,self.about=id or secrets.token_hex(6)," ".join(about.split())[:200]
         self.ctx,self.kind,self.work,self.turn,self.slots=dict(ctx),kind,work,turn,slots
-        self.m=m  # The message it is for.
+        self.m,self.mid=m,m.mid if m else ""  # The message it is for.
         self.target=delivery.background_target(ctx)
         self.state,self.created="待运行",int(time.time())
-        self.words=[]  # For a helper at work.
+        self.words=[]  # For a helper at work. None: it has written its last step.
         self.now={}  # What it has said, and what it does.
         self.read=""  # What of it the main agent knows.
         self.result=None
         self.taken=self.delivered=self.over=self.ending=False
+        self.noted=False  # The next run of the robot finds it.
         self.line=None  # The request it waits for.
         self.done=threading.Event()
         owner=office.workspace_id(ctx)
         with office.LOCK:
             jobs=office.JOBS
-            for key in [k for k,v in jobs.items() if v.done.is_set()][:max(0,len(jobs)-127)]:jobs.pop(key)
+            for key in [k for k,v in jobs.items() if v.done.is_set() and (v.taken or v.delivered)][:max(0,len(jobs)-127)]:jobs.pop(key)
             if slots and sum(v.slots is not None and v.state in ("排队中","运行中") for v in jobs.values())>=16:
                 raise office.Problem("后台队列已满，请稍后提交。")
             jobs[owner,self.id]=self
@@ -308,7 +360,7 @@ class Job:
     def run(self):
         WORK.set(self)
         try:
-            with self.slots or contextlib.nullcontext():
+            with place(self,self.slots):
                 if self.over:raise office.Problem("已结束，没有执行。")
                 self.state="运行中"
                 if not office.authorized(self.ctx):raise office.Problem("当前会话未授权。")
@@ -324,25 +376,33 @@ class Job:
         elif self.over:forget(self)
 
     def report(self):
-        """Nobody waits for the result any more. It goes to the chat it was asked for in."""
+        """Nobody waits for the result any more. It goes to the chat it was asked for in, as soon as Feishu can be reached."""
+        from . import inbox
         if self.m and self.m.quiet and self.m.result is None:return forget(self)  # The robot has said nothing there.
-        r=self.result
+        r,until=self.result,time.time()+inbox.KEPT
+        with contextlib.suppress(Exception):remember(self)
         text="任务 "+self.id+" · "+self.state+(" · 退出码 "+str(r["status"]) if "status" in r else "")+"\n"+str(self.view()["output"])
-        try:
-            if not office.authorized(self.ctx):return forget(self)
-            if self.target:
-                self.delivered=delivery.send_background(self.target,text,r.get("files") or [],
-                    lambda path:office.work_file(path,ctx=self.ctx),lambda:office.authorized(self.ctx))
-            else:
-                if r.get("files"):text+="\n结果文件在工作目录："+"、".join(r["files"])
-                office.execute({"op":"reply","message_id":self.ctx["message_id"],"text":text},self.ctx)
-                self.delivered=True
-            if self.delivered:forget(self)
-        except Exception:log.warning("The result of a finished task stays in the list of tasks")  # Never send twice.
+        for n,seconds in enumerate(itertools.chain((5,15),itertools.repeat(60))):
+            if self.taken:return  # The model has asked for it.
+            if not office.authorized(self.ctx) or time.time()>until:return forget(self)
+            try:
+                if self.target:
+                    said=delivery.send_background(self.target,text,r.get("files") or [],
+                        lambda path:office.work_file(path,ctx=self.ctx),lambda:office.authorized(self.ctx),self.id,n<4)
+                else:
+                    if r.get("files"):text+="\n结果文件在工作目录："+"、".join(r["files"])
+                    office.execute({"op":"reply","message_id":self.ctx["message_id"],"text":text},self.ctx)
+                    said=True
+            except Exception:said=None if self.target else False
+            if said is not None:break
+            time.sleep(seconds)
+        self.delivered=said
+        if said:forget(self)
+        else:log.warning("Feishu does not take the result of a finished task. It stays in the list of tasks")
 
     def view(self):
         r=self.result or {}
-        said="\n".join(str(r[k]) for k in ("result","report","output","error","note") if r.get(k))
+        said="\n".join(str(r[k]) for k in ("result","report","output","stderr","error","note") if r.get(k))
         if left:=r.get("left_on_this_pc"):said+=f"\n还有 {left['files']} 个文件没有发过来，在这台电脑的 {r.get('folder')}"
         if r.get("not_received"):said+="\n这些文件没有收下，还在这台电脑的 "+str(r.get("folder"))+"："+"、".join(r["not_received"])
         if self.kind=="lab_computer" and self.state=="运行中":
@@ -363,74 +423,127 @@ def here(ctx):
 
 
 def at_work(ctx):
-    """What works on the PC for this conversation, also if the answer is out already."""
-    return [j for j in here(ctx) if j.kind in OUTSIDE and j.state=="运行中" and not j.done.is_set()]
+    """What goes on for this conversation, also if the answer is out already."""
+    return [j for j in here(ctx) if j.state in ("排队中","运行中") and not j.done.is_set()]
 
 
 async def stopped(jobs):
-    """What is certain after a stop. The PC has a few seconds to confirm it."""
+    """What is certain after a stop. The PC has a few seconds to confirm it. It ends what the robot itself does there. What was
+    begun in another program, for example a scan of an instrument, belongs to that program."""
     until=time.monotonic()+12
     while not all(j.done.is_set() for j in jobs) and time.monotonic()<until:await asyncio.sleep(.1)
-    if all(j.done.is_set() for j in jobs):
-        # A call goes on if somebody else uses the same connection. The PC says so.
-        left=[j.result["note"] for j in jobs if isinstance(j.result,dict) and j.result.get("left") and j.result.get("note")]
-        return left[0] if left else "已停止。已经完成的操作不会自动撤销。"
-    return "已经要求停止，但电脑还没有确认，上面的任务可能还在运行。请到电脑前核对。"
+    if not all(j.done.is_set() for j in jobs):return "已经要求停止，但电脑还没有确认，上面的任务可能还在运行。请到电脑前核对。"
+    outside=[j for j in jobs if j.kind in OUTSIDE]
+    runs=list(dict.fromkeys(str(p) for j in outside for p in (j.result or {}).get("still_running") or []))
+    return ("已停止。已经完成的操作不会撤销。"+("任务启动的这些程序还在运行："+"、".join(runs[:8])+"。" if runs else "")+
+        ("已经在别的程序里开始的事，例如仪器正在做的扫描，可能还在继续，要停它请直接说。" if outside else ""))
 
 
 # What works on the PC does not need the robot. It is written down before it begins, and crossed out when its result has been
-# read or sent. So whatever breaks in between, the next run of the robot finds it again.
+# read or sent. So whatever breaks in between, the next run of the robot finds it again. What works in the container ends with
+# the robot. It is written down when its round is over, so that the next run can say in the chat that it is gone. A result that
+# nobody waits for is written down too, until Feishu has it.
 LEFT=object()  # Its question is asked again. That turn takes it over.
 
 
-def remember(job,text):
+def remember(job):
     from . import inbox
-    job.about=" ".join(text.split())[:200]
-    note={"id":job.id,"kind":job.kind,"ctx":job.ctx,"about":job.about,"for":job.m.mid if job.m else "","place":list(job.target[2:]) if job.target else None}
-    inbox.store().do("insert or replace into tasks values(?,?)",job.id,json.dumps(note,ensure_ascii=False)).result()
+    with office.LOCK:
+        if job.done.is_set() and (job.taken or job.delivered):return
+        job.noted=True
+        note={"id":job.id,"kind":job.kind,"ctx":job.ctx,"tenant":audience.proof(job.ctx["user_id"],job.ctx["chat_id"]),"about":job.about,
+              "for":job.mid,"place":list(job.target[2:]) if job.target else None,"result":job.result if job.done.is_set() else None}
+        written=inbox.store().do("insert or replace into tasks values(?,?)",job.id,json.dumps(note,ensure_ascii=False))
+    written.result()
 
 
 def forget(job):
+    """Nobody needs its result any more."""
     from . import inbox
-    if job.kind in OUTSIDE:inbox.store().do("delete from tasks where id=?",job.id)
+    with office.LOCK:
+        job.taken=True
+        if job.noted:job.noted=False;inbox.store().do("delete from tasks where id=?",job.id)
+
+
+def gone(job):
+    return office.encode({"error":"机器人重新启动时，它中断了，没有做完。需要的话请再说一次。内容："+job.about})
 
 
 def recover(box,note):
     """At the first connection of a run, before the open questions are asked again."""
-    try:job=Job(note["ctx"],note["kind"],research.again,id=note["id"])
-    except office.Problem:return  # The PC ends it by itself when the right is gone.
-    job.about=note["about"]
+    from . import inbox
+    ctx=note["ctx"]
+    audience.permitted(ctx["user_id"],ctx["chat_id"],ctx.get("chat_type",""),note.get("tenant") or None)
+    work=(lambda job:office.encode(note["result"])) if note.get("result") else research.again if note["kind"] in OUTSIDE else gone
+    try:job=Job(ctx,note["kind"],work,id=note["id"],about=note["about"])
+    except office.Problem:  # The PC ends it by itself when the right is gone.
+        inbox.store().do("delete from tasks where id=?",note["id"])
+        return
+    job.mid,job.noted=note["for"],True
     if note["place"]:job.target=(asyncio.get_running_loop(),box.adapter,*note["place"])
-    row=box.open.get(note["for"])
+    row=box.open.get(job.mid)
     if row and not row.answer:job.turn=LEFT
     job.start()
 
 
-def take_over(turn):
-    """What the last run has begun on the PC for this question, for the model that begins with it again."""
-    left=[j for j in here(turn.first.ctx) if j.turn is LEFT]
-    for j in left:j.turn,j.m=turn,turn.first
-    if not left:return ""
-    return ("机器人中断之前为它在这台电脑上开始的任务都还在，没有受影响。用 lab_task 的 wait 取它们的结果，不要重新开始：\n"+
-        "\n".join(f"- 任务号 {j.id}，{j.kind}，{'已经结束' if j.done.is_set() else '还在运行'}。内容：{j.about}" for j in left))
+def left_by(mid):
+    with office.LOCK:return [j for j in office.JOBS.values() if j.turn is LEFT and j.mid==mid]
+
+
+def after_break(turn,m):
+    """For a message that is asked again: that it is, and what the last run has begun for it on the PC. The model may have read
+    the result of the last step before the break. Nobody knows that."""
+    said=[AGAIN] if m.again else []
+    jobs=left_by(m.mid)
+    for j in jobs:j.turn,j.m=turn,m
+    if jobs:
+        said.append("机器人中断之前，为它在这台电脑上开始过下面的任务，它们的结果你可能还没有读到。用 lab_task 的 wait 取结果，不要重新开始：\n"+
+            "\n".join(f"- 任务号 {j.id}，{j.kind}，{'已经结束' if j.done.is_set() else '还在运行'}。内容：{j.about}" for j in jobs))
+    return [by_gateway("\n".join(said))] if said else []
+
+
+def let_go(mid):
+    """The question is closed. If no turn has taken over what the last run began for it, that reports to the chat itself."""
+    with office.LOCK:
+        jobs=left_by(mid)
+        for j in jobs:j.turn=None
+        ready=[j for j in jobs if j.done.is_set() and not j.taken]
+    for j in ready:threading.Thread(target=j.report,daemon=True).start()
+
+
+def unread(turn):
+    """Work for this round whose result the model has not read, and that it has not yet decided to leave to itself."""
+    return [j for j in own(turn) if not j.taken and j.state!="待运行" and j.id not in turn.left]
 
 
 def ended(turn,job=None):
-    """What else has finished in this turn. The model gets it together with the next result, whatever that is."""
-    done=[j for j in own(turn) if j is not job and j.done.is_set() and not j.taken]
-    for j in done:j.taken=True
-    return {"finished":[{"task":j.id,"for":j.m.n if j.m else 0,**j.result} for j in done]} if done else {}
+    """What else has finished in this turn. The model gets it together with the next result, whatever that is, as much as fits
+    beside that. The rest comes with the one after it."""
+    out=[];room=office.WHOLE-(len(office.encode(job.result)) if job and job.done.is_set() else 0)
+    for j in own(turn):
+        if j is job or not j.done.is_set() or j.taken:continue
+        one=office.fitting({"task":j.id,"for":j.m.n if j.m else 0,**j.result},office.WHOLE//2)
+        room-=len(office.encode(one))
+        if room<0 and (out or job and job.done.is_set()):break
+        j.taken=True;out.append(one)
+    return {"finished":out} if out else {}
 
 
 def so_far(job):
-    """What a sub-agent has said since the last look and does now, for the main agent that waits for it."""
-    if job.kind not in ("lab_delegate","lab_computer") or job.done.is_set():return {}
+    """How far it is, for the main agent that waits for it: what a sub-agent has said since the last look and does now, and the end
+    of what a script on the PC has printed."""
+    if job.done.is_set():return {}
+    past={"seconds":int(time.time())-job.created,**({"queued":True} if job.state=="排队中" else {})}
+    if job.kind in ("lab_host","lab_instrument"):
+        try:return {**past,"output":office.redact(research.post("live",{"op":"pc","token":"0"*32},4)["pc"].get(job.id,{}).get("output") or "")}
+        except Exception:return past
+    if job.kind not in ("lab_delegate","lab_computer"):return past
     try:pc=job.now if job.kind=="lab_delegate" else research.post("live",{"op":"pc","token":"0"*32},4)["pc"].get(job.id) or {}
-    except Exception:return {}
+    except Exception:return past
     said=office.redact("\n".join(pc.get("words") or []))
     new=said.removeprefix(job.read) if said.startswith(job.read) else said  # The model has read the rest already.
     job.read=said
-    return {"said":new.strip()[-4000:],"doing":office.redact(str(pc.get("doing") or ""))[:600],"seconds":int(time.time())-job.created}
+    return {**past,"said":new.strip()[-4000:],"doing":office.redact(str(pc.get("doing") or ""))[:600]}
 
 
 def wait(job,turn,most=float("inf")):
@@ -447,6 +560,7 @@ def wait(job,turn,most=float("inf")):
         if took>600 and job.kind not in OUTSIDE or took>=most or took>LOOK and (fresh(turn) or any(j is not job and j.done.is_set() and not j.taken for j in own(turn))):
             return {"running":job.id,**so_far(job),**ended(turn,job),"note":"它还在运行，没有受影响。用 wait 继续等结果，不要重复启动。确定不再需要时，用 drop 结束它。"}
     job.taken=True
+    job.result=office.fitting(job.result)
     return {**job.result,**ended(turn,job)}
 
 
@@ -458,8 +572,8 @@ def focus(turn):
 
 
 def limit(seconds):
-    """How long the model wants to wait."""
-    return max(1,seconds) if isinstance(seconds,(int,float)) and not isinstance(seconds,bool) and seconds>0 else float("inf")
+    """How long the model wants to wait. With 0 it only has a look."""
+    return max(1,seconds) if isinstance(seconds,(int,float)) and not isinstance(seconds,bool) and seconds>=0 else float("inf")
 
 
 def patient(kind,handler):
@@ -472,7 +586,9 @@ def patient(kind,handler):
             if turn.cancelled:return office.encode({"error":"任务已停止。"})
             m=focus(turn)
             given=dict(args);seconds=given.pop("seconds",None)
-            return office.encode(wait(Job(ctx,kind,lambda job:handler(given,job=job,**kwargs),turn,m=m),turn,limit(seconds)))
+            slots=office.BACKGROUND_SLOTS if kind=="lab_shell" and limit(given.get("timeout") or LONG)>LONG else None
+            about=next((given[k] for k in ("task","command","request","source") if isinstance(given.get(k),str)),"")
+            return office.encode(wait(Job(ctx,kind,lambda job:handler(given,job=job,**kwargs),turn,slots,m=m,about=about),turn,limit(seconds)))
         except office.Problem as e:return office.encode({"error":str(e)})
     return functools.wraps(handler)(call)
 
@@ -493,24 +609,38 @@ def ask_job(op,ctx,task,text="",seconds=None):
         if not isinstance(text,str) or not 0<len(text.strip())<=20000:raise office.Problem("请写明要补充的内容。")
         if job.kind=="lab_computer":
             if error:=job.tell("tell",text).get("error"):raise office.Problem(error)
-        else:job.words.append(text)
+        else:
+            with office.LOCK:
+                if job.words is None:raise office.Problem("它刚刚写完最后一步，收不到补充了。用 wait 取结果，再决定要不要另派。")
+                job.words.append(text)
         return {"told":job.id,"note":"它会在下一步看到。用 wait 继续等结果。"}
     if not turn:return job.view()
     job.turn=turn
-    if not m.quiet:job.m=m  # Its result is for somebody who waits for it.
+    if not m.quiet and job.m is not m:
+        job.m,job.mid=m,m.mid  # Its result is for somebody who waits for it.
+        if job.noted:remember(job)
     return wait(job,turn,limit(seconds))
 
 
+HELD=("这条回答还没有发出，因为为它开始的事还没有完，见 running，或者刚刚做完，见 finished。需要结果才算完成的，用 lab_task 的 wait 等到结果，再写回答。"
+      "不需要了的，用 drop 结束。本来就该自己运行下去的，把回答再发一次就会发出，它的输出以后会原样发到聊天里，你不会再看到。")
+
+
 def answer(args,**kwargs):
-    """provider.py turns an answer into this call while other messages are still open. The last answer ends the turn."""
+    """provider.py turns an answer into this call while other messages are still open, or while work for the round goes on. The
+    last answer ends the turn."""
     try:
         turn=delivery.find(office.identity())
         if not turn or turn.finishing or turn.cancelled:return office.encode({"error":"任务已停止。"})
         m,text,files=turn.at(args.get("to")),str(args.get("text") or ""),args.get("files") or []
+        goes_on=unread(turn) if len([x for x in turn.open() if x.seen])<2 else []
+        if goes_on:
+            turn.left|={j.id for j in goes_on}
+            return office.encode({"held":m.n,**ended(turn),"running":[{"task":j.id,"for":j.m.n if j.m else 0} for j in goes_on if not j.done.is_set()],"note":HELD})
         said=m.quiet and asyncio.run_coroutine_threadsafe(delivery.anew(m,text,files),turn.loop).result(60)
         if said:return office.encode({"held":m.n,"text":attachments.words(m.text)[:500],"note":said})
         if said is not None:delivery.answer(turn,m,text,files)
-        running=[{"task":j.id,"for":j.m.n if j.m else 0} for j in own(turn) if not j.done.is_set()]
+        running=[{"task":j.id,"for":j.m.n if j.m else 0} for j in own(turn) if not j.done.is_set() and j.state!="待运行"]
         return office.encode({"answered":m.n,"open":[{"n":x.n,"text":attachments.words(x.text)[:500]} for x in turn.open() if x.seen],
                               **({"running":running} if running else {}),**ended(turn)})
     except office.Problem as e:return office.encode({"error":str(e)})
@@ -529,6 +659,8 @@ def close(turn,down=False):
         ready=[j for j in left if j.done.is_set() and not j.taken]
     for j in left if not down else ():
         if j.done.is_set() and j.taken:forget(j)
+        elif not j.done.is_set() and not j.over and not j.noted and not (j.m and j.m.quiet and j.m.result is None):
+            with contextlib.suppress(Exception):remember(j)
     for j in ready:threading.Thread(target=j.report,daemon=True).start()
     # Hermes can let go of an answer while its agent still works. After a stop that agent gets nothing more.
     control(turn,"stop" if turn.cancelled or down else "close")
@@ -558,15 +690,19 @@ def view(turn,m,state):
         from . import cards
         return cards.draft(text)+"\n\n…","正在写回答"
     said=(state.get("say") or {}).get(str(m.n))
-    job=next((j for j in reversed(own(turn)) if j.m is m and j.state=="运行中"),None)
-    doing=m.stage or (RUNNING.get(job.kind,"正在等后台任务") if job else "")
-    if job and job.kind=="lab_delegate":said=((state.get("helper") or {}).get("say") or {}).get("0") or said
+    job=next((j for j in reversed(own(turn)) if j.m is m and j.state in ("运行中","排队中")),None)
+    doing=m.stage or ("" if not job else "前面有别的长时间计算，正在排队" if job.state=="排队中" else RUNNING.get(job.kind,"正在等后台任务"))
+    if job and job.kind=="lab_delegate":
+        helper=(state.get("helpers") or {}).get(job.id) or {}
+        said=(helper.get("say") or {}).get("0") or said
+        doing=helper.get("away") or doing
     if job and job.kind in ("lab_computer","lab_mcp"):
         pc=(state.get("pc") or {}).get(job.id) or {}
         said="\n".join(filter(None,map(preview,pc.get("words") or []))) or said
         if now:=preview(pc.get("doing")):doing+="（"+now[:80]+"）"
     said=preview(said)
     if here and state.get("waits"):doing="前面还有别的任务，正在排队"
+    if here and state.get("away"):doing=state["away"]
     if step.get("action") in WRITING:
         lines=int(step.get("lines") or 0)//5*5
         doing=WRITING[step["action"]]+(f"，已写 {lines} 行" if lines else "")

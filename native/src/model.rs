@@ -175,6 +175,8 @@ fn provider(kind:&str,custom:&str,settings:&Value,role:&str,hands:bool)->Res<Com
             "--no-session-persistence","--restricted","--strict-mcp-config","--tools","","--disable-slash-commands","--replay-user-messages","--system-prompt",role])
             // Its own limits for a result of our tools. What is too long has been cut before.
             .env("MAX_MCP_OUTPUT_TOKENS","400000").env("ENABLE_TOOL_SEARCH","false")
+            // And for their time. A step of the robot can wait for hours, and it always comes back by itself.
+            .env("MCP_TOOL_TIMEOUT","100000000").env("CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT","0").env("CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS","0")
             .env("CLAUDE_CODE_DISABLE_CLAUDE_MDS","1")
             // Otherwise every step also asks a model for a window title.
             .env("CLAUDE_CODE_DISABLE_TERMINAL_TITLE","1")
@@ -194,21 +196,22 @@ fn named(step:Value)->Value{
     let files:Vec<_>=step["files"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::trim)
         .filter(|s|!s.is_empty()).take(64).collect();
     let mut out=json!({"action":step["action"],"value":step["value"],"say":step["say"].as_str().unwrap_or("").trim(),"files":files,"to":addressee(&step)});
-    if step["seconds"].is_u64(){out["seconds"]=step["seconds"].clone()}
+    for key in ["seconds","limit"]{if step[key].is_u64(){out[key]=step[key].clone()}}
     out
 }
+/// Whether this is for a message that was only overheard in a group. Nobody waits for an answer to it, so it may be empty.
+fn overheard(request:&Value,step:&Value)->bool{request["silent"].as_array().is_some_and(|q|q.contains(&json!(addressee(step))))}
 /// The answer in the last words of the model. Codex is held to the form. Claude Code gets it as text and can put words around it.
 fn content(text:&str,request:&Value)->Res<Value>{
     let quiet=request["silent"].as_array().filter(|q|!q.is_empty());
     let form=text.match_indices('{').take(64).find_map(|(at,_)|serde_json::Deserializer::from_str(&text[at..]).into_iter::<Value>().next()?.ok()
         .filter(|v|v.get("value").is_some()&&["to","files","action"].iter().any(|k|v.get(k).is_some())));
     // Words without the form are for the person. What the robot says of its own accord needs the form, and so does a review.
-    let plain=||!text.trim().is_empty()&&!text.contains("\"value\"")&&quiet.is_none()&&(request["learn"]!=true||request["words"]==true);
+    let plain=||!text.trim().is_empty()&&!text.contains("\"value\"")&&quiet.is_none()&&request["learn"]!=true;
     let mut obj=match form{Some(v)=>v,None if plain()=>json!({"value":text}),None=>return Err(INVALID.into())};
     // Most values of a review are JSON as text. An object says the same.
     let value=match &obj["value"]{Value::String(s)=>s.clone(),v @ (Value::Object(_)|Value::Array(_))=>v.to_string(),_=>String::new()};
-    // What the robot says in a group of its own accord nobody waits for. With an empty answer it says nothing.
-    if value.trim().is_empty()&&!quiet.is_some_and(|q|q.contains(&json!(addressee(&obj))))||value.len()>=LARGEST{return Err(INVALID.into())}
+    if value.trim().is_empty()&&!overheard(request,&obj)||value.len()>=LARGEST{return Err(INVALID.into())}
     (obj["action"],obj["value"],obj["say"])=(json!("answer"),json!(value),Value::Null);
     Ok(named(obj))
 }
@@ -257,11 +260,6 @@ fn elsewhere(request:&Value)->Value{
     let all=request["computer"]==true;
     match request["scope"].as_str().filter(|_|all||request["instrument"]==true){Some(own)=>docker::machine::elsewhere(own,all),None=>Value::Null}
 }
-/// The next step of others there is no news as long as they are the same.
-fn unchanged(key:&str,old:&Value,new:&Value)->bool{
-    let since=|v:&Value|v.as_array().map(|all|all.iter().map(|x|x["since"].clone()).collect::<Vec<_>>());
-    if key=="running_elsewhere"{since(old)==since(new)}else{old==new}
-}
 fn step(kind:&str,custom:&str,settings:&Value,request:&Value,closed:&AtomicBool,preview:&dyn Fn(Value))->Res<Value>{
     let messages=request["messages"].as_array().filter(|m|!m.is_empty()).ok_or(INVALID)?;
     let settings=&crate::preferences::chat(settings,request["quick"]==true);
@@ -285,26 +283,36 @@ fn step(kind:&str,custom:&str,settings:&Value,request:&Value,closed:&AtomicBool,
             Session{client:live_model::Client::start(cmd,kind=="codex",settings,role,hands)?,with,told:Value::Null}
         }
     };
-    // The call that the model waits for gets its result: the last row of a tool. Everything else are words.
+    // The call that the model waits for gets its result: the last row of a tool. A row with a name is knowledge. Everything
+    // else are words.
     let mut rows=messages.clone();
-    let result=if session.client.waits(){rows.iter().rposition(|m|m["role"]=="tool").map(|n|rows.remove(n))}else{None};
+    let result=if session.client.waits(){rows.iter().rposition(|m|m["role"]=="tool"&&m["name"].is_null()).map(|n|rows.remove(n))}else{None};
+    let heard=rows.iter().any(|m|m["role"]=="user");
     let mut news=json!({});
     if !rows.is_empty(){news["messages"]=json!(rows)}
     for (key,v) in told.as_object().unwrap(){
-        if !unchanged(key,&session.told[key],v){news[key]=v.clone()}
+        if session.told[key]!=*v{news[key]=v.clone()}
     }
     let words=if news==json!({}){String::new()}else{news.to_string()};
     let result=result.as_ref().and_then(|m|m["content"].as_str());
     if words.len()+result.map_or(0,str::len)>LIMIT{return Err("本轮材料太长，请分批处理。".into())}
-    let live=request["live"]==true&&!learn&&request["coder"].is_null();
+    // Of a sub-agent nothing is shown but that it waits for the way to the model.
+    let shown=|news:Value|if request["live"]==true&&(!learn&&request["coder"].is_null()||!news["away"].is_null()){preview(news)};
     let seconds=request["seconds"].as_u64().unwrap_or(SECONDS).min(SECONDS);
-    let news=live_model::News{result,words:&words,media};
-    let mut answer=session.client.step(&news,request,closed,seconds,if live{preview}else{&|_|{}})?;
+    let news=live_model::News{result,words:&words,media,heard};
+    // As long as a round goes on, its connections to the PC stay.
+    let scope=request["scope"].as_str().filter(|_|request["computer"]==true||request["mcp"]==true);
+    let round=|open:bool|if let Some(own)=scope{docker::machine::round(own,open)};
+    round(true);
+    let answer=session.client.step(&news,request,closed,seconds,&shown);
+    let over=answer.as_ref().map_or(true,|a|a["action"]=="answer");
+    round(!over);
+    let mut answer=answer?;
     // The gateway plans the summary of a long conversation with it.
     if let Some(size)=session.client.size(){answer["usage"]=size}
     if let Some(id)=id{
         session.told=told;
-        let stays=if session.client.waits(){BUSY}else{IDLE};
+        let stays=if over{IDLE}else{BUSY};
         let surplus=WAITING.lock().unwrap().put(id,session,Instant::now(),stays);
         drop(surplus);
     }
@@ -655,9 +663,9 @@ mod tests{
         // Plain words are for the person, unless nobody has asked the robot. A review has a form of its own.
         let words="是 $\\frac{1}{2}$ 吗？例如 {\"name\":\"x\"}。请告诉我是哪一台激光器。";
         assert_eq!(content(words,&json!({"silent":[]})).unwrap(),json!({"action":"answer","value":words,"say":"","files":[],"to":0}));
-        assert!(content(words,&json!({"silent":[2]})).is_err()&&content(words,&json!({"learn":true})).is_err()&&content(words,&json!({"learn":true,"words":true})).is_ok());
+        assert!(content(words,&json!({"silent":[2]})).is_err()&&content(words,&json!({"learn":true})).is_err());
         assert_eq!(content(r#"{"to":0,"files":[],"value":{"b":1}}"#,&json!({"learn":true})).unwrap()["value"],r#"{"b":1}"#);
-        for bad in ["",r#"{"to":0,"files":[],"value":"断"#]{assert!(content(bad,&json!({"words":true})).is_err(),"{bad}")}
+        for bad in ["",r#"{"to":0,"files":[],"value":"断"#]{assert!(content(bad,&json!({})).is_err(),"{bad}")}
         let nothing=r#"{"to":0,"files":[],"value":""}"#;
         assert!(content(nothing,&json!({})).is_err()&&content(nothing,&json!({"silent":[1]})).is_err());
         assert_eq!(content(nothing,&json!({"silent":[0]})).unwrap()["value"],"");
