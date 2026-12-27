@@ -2,7 +2,7 @@
 Credentials come only from the gateway's Hermes profile. The model cannot name a
 program, arbitrary API URL, identity, configuration file, or gateway file path.
 """
-from collections import OrderedDict
+from collections import Counter,OrderedDict
 import base64
 import hashlib
 import json
@@ -25,6 +25,7 @@ LOCK = threading.RLock()
 JOBS = OrderedDict()
 BACKGROUND_SLOTS = threading.BoundedSemaphore(3)
 MEMBER = OrderedDict()
+SENT = Counter()
 MAX_FILE = 16 * 1024 * 1024
 FOREIGN = "只能查看本会话，或你所在群里的内容。"
 # Only shortcuts with structured scalar or JSON input. File operations use
@@ -579,13 +580,16 @@ def execute(a,ctx):
         if op=="card":
             if not isinstance(payload,dict):raise Problem("需要飞书卡片 JSON。")
         elif not isinstance(payload["text"],str) or not payload["text"].strip():raise Problem("消息正文为空。")
-        # Feishu sends it once for a question, also if a round goes on after a break and nobody knows whether it was sent.
-        once=encode([ctx.get("message_id"),op,a.get("to"),a.get("message_id"),payload])
-        body={"msg_type":"interactive" if op=="card" else "text","content":encode(payload),"uuid":hashlib.sha256(once.encode()).hexdigest()[:40]}
-        if op=="reply":
-            return api("POST","im/v1/messages/"+ident(a.get("message_id"),"om_")+"/reply",body=body)
-        body["receive_id"]=to=recipient(a)
-        return api("POST","im/v1/messages",{"receive_id_type":"open_id" if to.startswith("ou_") else "chat_id"},body)
+        # As long as nobody knows whether it has gone out it keeps its number, and Feishu takes it only once.
+        # Known to be out, it may go out again: a reminder can be wanted three times.
+        once=hashlib.sha256(encode([ctx.get("message_id"),op,a.get("to"),a.get("message_id"),payload]).encode()).hexdigest()[:40]
+        body={"msg_type":"interactive" if op=="card" else "text","content":encode(payload),"uuid":f"{once}-{SENT[once]}"}
+        if op=="reply":result=api("POST","im/v1/messages/"+ident(a.get("message_id"),"om_")+"/reply",body=body)
+        else:
+            body["receive_id"]=to=recipient(a)
+            result=api("POST","im/v1/messages",{"receive_id_type":"open_id" if to.startswith("ou_") else "chat_id"},body)
+        SENT[once]+=1
+        return result
     if op=="list":return api("GET","drive/v1/files",{"page_size":50,**({"folder_token":ident(a["folder_token"])} if a.get("folder_token") else {})})
     if op=="pin":return api("POST","im/v1/pins",body={"message_id":ident(a.get("message_id"),"om_")})
     if op=="announcement":return api("GET","im/v1/chats/"+ident(a.get("chat_id",ctx["chat_id"]),"oc_")+"/announcement")
@@ -651,6 +655,11 @@ def tool(args,**kwargs):
         from . import delivery
         turn=delivery.find(ctx)
         if turn and turn.cancelled:return encode({"error":"本轮已停止。"})
+        if turn and isinstance(a,dict) and a.get("op") not in ("wait","tell","drop"):
+            # As before a step on the PC: what is said by now counts, also if a message was changed or taken back.
+            from . import live
+            live.look_again(turn)
+            if live.fresh(turn):return encode({"held":a.get("op"),"note":"还没有执行，因为发言人又写了话，或者改了、撤回了消息。看过以后仍然要做，就再写一次。"})
         if isinstance(a,dict):
             state={"create":"正在创建并回读飞书文档…","read":"正在阅读文档正文…","update":"正在写入并核对文档…","people":"正在查找飞书成员…",}
             if a.get("op") in state:delivery.stage(ctx,state[a["op"]])

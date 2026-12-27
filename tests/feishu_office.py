@@ -63,10 +63,11 @@ class TestOffice(unittest.TestCase):
                 f.request(action,self.ctx);self.assertEqual(api.call_count+cli.call_count,1)
                 if op=="send":
                     self.assertEqual(api.call_args.args[3]["receive_id"],"ou_other")
-                    # Again after a break, with other words, and for another question. Feishu sends the same one only once.
-                    for more in ({},{"text":"ho"}):f.request({**action,**more},self.ctx)
-                    f.request(action,{**self.ctx,"message_id":"om_next"})
-                    one,two,three,four=(c.args[3]["uuid"] for c in api.call_args_list);self.assertEqual((one,len({one,three,four})),(two,3))
+                    # Known to be out, it may go out again, for example as a reminder. Not known, it keeps its number, and Feishu takes it only once.
+                    api.side_effect=[f.Problem("no answer"),*[{"message_id":"sent"}]*2]
+                    with self.assertRaises(f.Problem):f.request(action,self.ctx)
+                    f.request(action,self.ctx);f.request({**action,"text":"ho"},self.ctx);api.side_effect=None
+                    first,lost,again,other=(c.args[3]["uuid"] for c in api.call_args_list);self.assertEqual((again,len({first,lost,other})),(lost,3))
                 if op=="delete":
                     self.assertEqual(api.call_args.args[0],"DELETE")
                     with patch.object(f,"api",return_value={}):self.assertEqual(f.request(action,self.ctx),{"done":True})

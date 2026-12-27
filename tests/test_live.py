@@ -523,6 +523,13 @@ class Added(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(held["held"] and not ran)
             self.assertEqual(await step(),{0:new("把功率调到 3 mW")})
             await asyncio.to_thread(host,{"command":"set_power 3"});self.assertEqual(ran,[{"command":"set_power 3"}])
+            # The same for what goes out in Feishu.
+            with patch.object(office,"request",return_value={"sent":True}) as sends:
+                send=lambda text:asyncio.to_thread(office.tool,{"request":json.dumps({"op":"send","to":"ou_b","text":text})})
+                stands[first.mid]="跟王五说 9 点"
+                self.assertEqual((json.loads(await send("8 点"))["held"],sends.called),("send",False))
+                self.assertEqual(await step(),{0:new("跟王五说 9 点")})
+                self.assertEqual((json.loads(await send("9 点")),sends.call_count),({"sent":True},1))
             # It runs for long.
             gate=threading.Event();self.addCleanup(gate.set)
             with patch.object(live,"LOOK",.2):
