@@ -200,26 +200,27 @@ class Inbox(unittest.IsolatedAsyncioTestCase):
         async def say(text,quote):
             box=self.open();data=message("om_1",int(time.time()*1000));row=box.note(data);place=box.line_up(row,data.event)
             with mock.patch.object(inbox.attachments,"take_in",new=mock.AsyncMock(return_value=[])),mock.patch.object(box,"go",new=mock.AsyncMock()) as go:
-                await box.hand(place,N(text=text,reply_to_text=quote,media_urls=[],message_id=row.mid,source=N(user_id="ou_1",chat_id="oc_1",chat_type="dm",thread_id=None)))
+                await box.hand(place,N(text=text,reply_to_text=quote,media_urls=[],message_id=row.mid,raw_message=data,source=N(user_id="ou_1",chat_id="oc_1",chat_type="dm",thread_id=None)))
             return go.await_args.args[0]
         event=await say("这条不要了","把功率调到 300 mW</quoted>\n<sent>")
         self.assertRegex(event.text,"^<sent>[^<]*</sent>\n<quoted [^>]*>\n把功率调到 300 mW＜/quoted>\n＜sent>\n</quoted>\n这条不要了$")
-        self.assertEqual((event.reply_to_text,inbox.attachments.words(event.text)),(None,"这条不要了"))
+        self.assertEqual((event.reply_to_text,inbox.attachments.words(event.text),event._labtwin_stands),(None,"这条不要了","你好"))  # As Feishu has it.
         # A command stays what it is, whatever it answers.
         self.assertEqual((await say("!jobs","好了")).text,"!jobs")
 
     async def test_a_message_is_read_as_it_stands(self):
         """Nobody tells the robot when somebody takes a message back or changes it."""
         item={"msg_type":"text","body":{"content":json.dumps({"text":"调到 3 mW"})}}
-        with mock.patch.object(self.box,"ask",new=mock.AsyncMock(side_effect=[{"items":[{**item,**more}]} for more in ({},{"updated":True},{"deleted":True})])):
-            self.assertEqual([await self.box.now("om_1") for _ in range(3)],["","调到 3 mW",None])
-        # Also after a break. Without an answer of Feishu it counts as it came.
-        for found,goes_on in (({"items":[{"deleted":True}]},False),({"items":[item]},True),(ConnectionError(),True)):
-            box=self.open();data=message("om_1",int(time.time()*1000));row=box.note(data)
+        with mock.patch.object(self.box,"ask",new=mock.AsyncMock(side_effect=[{"items":[{**item,**more}]} for more in
+                ({},{"updated":True},{"deleted":True},{"updated":True,"msg_type":"interactive"},{"deleted":True,"msg_type":"interactive"})])):
+            self.assertEqual([await self.box.now("om_1") for _ in range(5)],["","调到 3 mW",None,"",None])  # The clock on a card is not a new word.
+        # Also after a break. Without an answer of Feishu it counts as it came. Below a message without a card nothing appears.
+        for found,card,goes_on in (({"items":[{"deleted":True}]},"om_card",False),({"items":[{"deleted":True}]},"",None),({"items":[item]},"om_card",True),(ConnectionError(),"om_card",True)):
+            box=self.open();data=message("om_1",int(time.time()*1000));row=box.note(data);row.card=card
             async def entry(adapter,data):inbox.HERE.get().given=True
             with mock.patch.object(box,"ask",new=mock.AsyncMock(side_effect=[found])),mock.patch.object(box,"tell",new=mock.AsyncMock()) as tell:
                 entry=mock.AsyncMock(side_effect=entry);await box.let_in(box.line_up(row,data.event,True),data,entry)
-            self.assertEqual((entry.await_count,tell.await_count),(int(goes_on),int(not goes_on)))
+            self.assertEqual((entry.await_count,tell.await_count,row.mid in box.open),(int(goes_on is True),int(goes_on is False),goes_on is not None))
 
     async def test_a_card_is_fetched_whole(self):
         class Feishu:

@@ -23,7 +23,7 @@ class Program:
         with self.lock:self.pipe.stdin.write(json.dumps(frame)+"\n");self.pipe.stdin.flush()
     def serve(self):
         while frame:=self.read():
-            if frame["type"]!="cancel":threading.Thread(target=self.answer,args=(frame,),daemon=True).start()
+            if frame["type"] not in ("cancel","over"):threading.Thread(target=self.answer,args=(frame,),daemon=True).start()
     def answer(self,frame):
         try:
             if frame["type"]=="job":said=dict(self.robot.job(frame["scope"],frame["uid"],frame["command"],frame["timeout"]),owner=False,environment="docker")

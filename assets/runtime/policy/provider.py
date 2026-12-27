@@ -112,6 +112,7 @@ def flow(token,op="status"):
     pc=dict(getattr(globals().get("bridge"),"shown",{}))
     if op=="pc":return {"pc":pc}
     with ROUTE_LOCK:
+        if op in ("stop","close") and token in ROUTES and "bridge" in globals():bridge.over(ROUTES[token].place)
         if op=="close":
             ROUTES.pop(token,None)
             return {}
@@ -309,6 +310,10 @@ class Bridge:
         with self.changed:
             if key in self.pending:self.outgoing.put({"type":"cancel","request_id":key})
 
+    def over(self,place):
+        """The round of this conversation has ended, however that came. What it has open on the PC only rests from now on."""
+        if place:self.outgoing.put({"type":"over","request_id":uuid.uuid4().hex,"scope":place})
+
     def accept(self, frame):
         key = frame.pop("request_id")
         if not isinstance(key, str) or not re.fullmatch("[0-9a-f]{32}", key):
@@ -406,7 +411,8 @@ TOOLS={"lab_shell":"shell","lab_reference":"reference","lab_delegate":"delegate"
 
 
 def row(item):
-    """A message as the model reads it. An answer always looks the same, whether or not the turn went on after it."""
+    """A message as the model reads it. An answer always looks the same, whether or not the turn went on after it. So does a call,
+    whoever has written it down: Hermes sorts its fields."""
     text=flatten(item.get("content"))
     for tool in item.get("tool_calls") or []:
         function=tool.get("function") or {}
@@ -416,7 +422,7 @@ def row(item):
         if name=="lab_answer" and isinstance(given,dict):
             import delivery
             text+="\n"+delivery.sealed(given.get("text") or "",given.get("files") or [],given.get("to") or 0)
-        elif name in TOOLS:text+="\n"+name+" "+(given if isinstance(given,str) else json.dumps(given,ensure_ascii=False))
+        elif name in TOOLS:text+="\n"+name+" "+(given if isinstance(given,str) else json.dumps(given,ensure_ascii=False,sort_keys=True))
     return {"role":item.get("role"),"content":text.strip("\n")}
 
 

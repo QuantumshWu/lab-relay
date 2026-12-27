@@ -115,15 +115,17 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((message["content"],end,p.flow("b"*32)["say"]),("我先看一下文件。","tool_calls",{"0":"我先看一下文件。"}))
 
     def test_a_conversation_stays_in_one_session_and_only_brings_what_is_new(self):
-        body={"tools":[{"function":{"name":n}} for n in ("lab_shell","lab_reference","lab_answer")],"messages":[{"role":"system","content":"规则"},{"role":"user","content":"算 A"}]}
+        body={"tools":[{"function":{"name":n}} for n in ("lab_shell","lab_reference","lab_answer","lab_delegate")],"messages":[{"role":"system","content":"规则"},{"role":"user","content":"算 A"}]}
         sent=[];replies=[];told=[""]
         def exchange(frame):
             sent.append(frame)
             return replies.pop(0)
         def ask(*rows,reply,token="c"*32,open=None,place="甲"):
-            """Hermes repeats the whole conversation at every step."""
+            """Hermes repeats the whole conversation at every step, and it sorts the fields of a call."""
             body["messages"]+=rows;replies[:]=reply if isinstance(reply,list) else [reply]
             message,_=p.routed_completion(body,token,open,place)
+            for call in message.get("tool_calls") or []:
+                call["function"]["arguments"]=json.dumps(json.loads(call["function"]["arguments"]),separators=(",",":"),sort_keys=True)
             body["messages"].append(message)
             return message
         def new():return [r["content"] for r in sent[-1]["messages"]]
@@ -132,7 +134,7 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
             told[0]="资料一"
             ask(reply={"action":"shell","value":"python a.py","say":"先算 A。"})
             self.assertEqual((new(),sent[-1].get("continues")),(["规则","资料一","算 A"],None))
-            ask({"role":"tool","content":"E = 1"},reply={"action":"shell","value":"python b.py"})
+            ask({"role":"tool","content":"E = 1"},reply={"action":"codex","value":"拟合","seconds":5})
             self.assertEqual((new(),sent[-1]["continues"],sent[-1]["session"]),(["E = 1"],True,sent[0]["session"]))
             # Several messages wait: the answer to one of them ends nothing. The model gets to see its own words as they were.
             told[0]="资料二"

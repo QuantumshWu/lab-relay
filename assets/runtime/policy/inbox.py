@@ -149,6 +149,16 @@ def quoted(event):
     return f'<quoted note="这条消息回复的是它">\n{attachments.plain(text)}\n</quoted>\n' if text else ""
 
 
+def came(event):
+    """The words of a message as they were when it came in, in the form of now()."""
+    try:
+        x=room.item(event.raw_message)
+        return room.words(x["msg_type"],x["body"]["content"],x["mentions"],event.message_id)
+    except Exception:
+        log.warning("The original of a message is not known")  # If it was changed before it came in, the model hears of that.
+        return ""
+
+
 class Box:
     def __init__(self,adapter):
         self.adapter=adapter
@@ -386,7 +396,8 @@ class Box:
         try:
             if place.again and await self.withdrawn(row):
                 place.given=True
-                return await self.tell(row,"这条消息已撤回，没有继续。")
+                # Without a card nobody waits for a word about it.
+                return await self.tell(row,"这条消息已撤回，没有继续。") if row.card else self.close(row.mid)
             for pause in (0,3,10,None):
                 if pause is None or place.given:
                     place.given=True
@@ -477,6 +488,7 @@ class Box:
             if not live.command(event.text):
                 # A conversation goes on for weeks. Without it nobody knows which day "tomorrow" is.
                 event._labtwin_head=f"<sent>当地时间 {learning.stamp(row.created/1000)}（UTC{learning.local(row.created/1000):%z}）</sent>\n"+quoted(event)
+                event._labtwin_stands=came(event)
                 event.text=event._labtwin_head+event.text
                 event._labtwin_words=event.text
                 if row.quiet:event.text+="\n\n"+await room.at(self,row.chat,place.thread).own(row)
@@ -570,7 +582,9 @@ class Box:
         robot about either."""
         item=(await self.ask("messages/"+mid))["items"][0]
         if item.get("deleted"):return None
-        return room.words(item.get("msg_type"),(item.get("body") or {}).get("content"),item.get("mentions") or [],mid) if item.get("updated") else ""
+        # A card is not changed by a person, but by its program, for as long as that runs. It was read when it was finished.
+        if not item.get("updated") or item.get("msg_type")=="interactive":return ""
+        return room.words(item.get("msg_type"),(item.get("body") or {}).get("content"),item.get("mentions") or [],mid)
 
     async def fetch(self,row):
         """The older version has left no more than the id of this message."""

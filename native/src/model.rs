@@ -484,6 +484,10 @@ fn multiplex(input:&mut impl BufRead,upstream:impl Write+Send,width:usize,
                     if let Some(flag)=stops.lock().unwrap().get(request["request_id"].as_str().unwrap()){flag.store(true,Ordering::Release)}
                     continue
                 }
+                if valid&&request["type"]=="over"{
+                    if let Some(own)=request["scope"].as_str(){docker::machine::round(own,false)}
+                    continue
+                }
                 if !valid||!matches!(request["type"].as_str(),Some("completion"|"compile"|"job")){
                     return Err(INVALID.into())
                 }
@@ -827,6 +831,9 @@ model="private""#;
                 Ok(json!({"action":"answer","value":n.to_string()}))
             })
         });
+        // What the robot says about the end of a round needs no answer.
+        docker::machine::round("told-over",true);
+        requests.send(format!("{}\n",json!({"type":"over","request_id":"f".repeat(32),"scope":"told-over"})).into_bytes()).unwrap();
         for n in 0..5{
             let kind=if n==4{"compile"}else{"completion"};
             let req=json!({"type":kind,"n":n,"request_id":format!("{n:032x}")});
@@ -835,6 +842,7 @@ model="private""#;
         let mut ids=(0..5).map(|_|in_flight.recv_timeout(deadline).unwrap()).collect::<Vec<_>>();
         ids.sort();
         assert_eq!(ids,[0,1,2,3,4]);
+        assert!(!docker::machine::at_work("told-over"));
         for n in (0..5).rev(){
             release[n].send(()).unwrap();
             let row=results.recv_timeout(deadline).unwrap();

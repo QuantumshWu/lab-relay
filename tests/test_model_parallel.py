@@ -138,6 +138,19 @@ class Multiplex(unittest.TestCase):
         p.flow(token,"stop")
         self.assertEqual([step(t,"x")[1] for t in ("a1","b2","c3")],["stop"]*3)
 
+    def test_the_computer_hears_when_a_round_is_over(self):
+        bridge=p.Bridge(1);place="d"*64
+        with patch.object(p,"bridge",bridge,create=True),patch.object(p,"exchange",return_value={"action":"answer","value":"好"}):
+            for token,op,times in (("c"*32,"close",1),("e"*32,"stop",2)):  # A stop is told once more at the end.
+                p.routed_completion(message("读一下失谐"),token,place=place)
+                p.flow(token,"status")
+                for _ in range(times):p.flow(token,op)
+                p.flow(token,"close")
+                said=[bridge.outgoing.get(timeout=1) for _ in range(bridge.outgoing.qsize())]
+                self.assertEqual({(v["type"],v["scope"],len(v["request_id"])) for v in said},{("over",place,32)},op)
+            p.flow("0"*32,"close")  # It never asked the model anything.
+            self.assertTrue(bridge.outgoing.empty())
+
     def test_an_answer_goes_to_the_gateway_first_while_work_goes_on(self):
         live=p.Live();p.ACTIVE.current=live;self.addCleanup(setattr,p.ACTIVE,"current",None)
         for holds in (True,False):

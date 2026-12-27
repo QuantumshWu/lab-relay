@@ -159,7 +159,7 @@ def install_model_headers():
 
 def fresh(turn):
     """What the model has not read yet."""
-    return [m for m in turn.added if not m.seen]
+    return [m for m in turn.all() if not m.seen]
 
 
 AGAIN=("机器人刚才中断过，这条消息还没有回答。上面如果有为它做的步骤和文件，都还在，接着做完，不要重复已经做过的、有外部作用的操作。"
@@ -176,29 +176,38 @@ def rows(messages,note):
     return "\n".join(f'<added n="{m.n}">\n'+"".join(x+"\n" for x in note(m))+m.text.replace("</added","＜/added")+"\n</added>" for m in messages)
 
 
+CHANGED="发言人改了这条消息，现在是下面这样，以它为准。照原来那样写的回答对方没有收到，已经照原来的做了的照实说。"
 BACK="发言人已经撤回这条消息，内容不再提供。还没有照它做的就不要做，已经做了的照实说。"
 
 
-def look_again(turn,waiting):
-    """Between its arrival and the next step somebody can take a message back or change it. The model reads it as it stands now."""
+async def as_they_stand(messages):
+    """A message counts as it stands in Feishu, and nobody tells the robot when somebody changes one or takes it back. So it has a
+    look before the model reads on, before something starts on the PC, now and then while that runs, and before an answer goes
+    out. What has changed is a new word of its author."""
     from . import inbox
-    if not waiting or not turn.loop or not inbox.BOX:return
-    async def now():return await asyncio.gather(*(inbox.BOX.now(m.mid) for m in waiting),return_exceptions=True)
-    try:found=asyncio.run_coroutine_threadsafe(now(),turn.loop).result(4)
-    except Exception:return  # Without a connection it counts as it came.
-    for m,words in zip(waiting,found):
-        if words is None:text=by_gateway(BACK)
-        elif words and isinstance(words,str):
-            before,head,rest=m.text.partition(m.event._labtwin_head)
-            text=before+head+words+rest.removeprefix(m.event._labtwin_said)
-        else:continue
-        m.text=m.event.text=m.event._labtwin_words=text  # Also if it is asked once more.
+    messages=[m for m in messages if hasattr(m.event,"_labtwin_head")]
+    if not messages or not inbox.BOX:return
+    try:found=await asyncio.wait_for(asyncio.gather(*(inbox.BOX.now(m.mid) for m in messages),return_exceptions=True),4)
+    except asyncio.TimeoutError:return  # Without a connection it counts as it came.
+    for m,words in zip(messages,found):
+        event=m.event
+        if words=="" or words==event._labtwin_stands or isinstance(words,BaseException):continue
+        before,head,rest=m.text.partition(event._labtwin_head)
+        text=by_gateway(BACK) if words is None else before+head+words+rest.removeprefix(event._labtwin_said)
+        m.changed=words is not None and (m.changed or m.seen)
+        event._labtwin_stands,event._labtwin_said,m.seen=words,words or "",False
+        m.text=event.text=event._labtwin_words=text  # Also if it is asked once more.
+
+
+def look_again(turn):
+    with delivery.GUARD:waiting=[] if turn.finishing else turn.open()
+    if turn.loop:
+        with contextlib.suppress(Exception):asyncio.run_coroutine_threadsafe(as_they_stand(waiting),turn.loop).result(5)
 
 
 def take(turn):
     """What is new, as a row of the conversation in the words of Hermes."""
-    with delivery.GUARD:waiting=[] if turn.finishing else fresh(turn)
-    look_again(turn,waiting)
+    look_again(turn)
     with delivery.GUARD:
         new=[] if turn.finishing else fresh(turn)
         for m in new:m.seen=True
@@ -396,11 +405,15 @@ class Job:
 
     def end(self):
         """Its result is not wanted any more. The computer removes the container it runs in and then answers, so it is
-        `done` when it has really ended. What works on the PC itself does not end with the connection. It is told to stop."""
+        `done` when it has really ended. What works on the PC itself does not end with the connection. It is told to stop.
+        What has never begun is over at once."""
         with office.LOCK:
             self.taken=self.over=True
             line,first=self.line,not self.ending
             self.ending=True
+            if self.state=="待运行":
+                self.state="已结束"
+                self.done.set()
         if self.kind in OUTSIDE:
             if first and self.state=="运行中":threading.Thread(target=self.halt,daemon=True).start()
         elif line:
@@ -551,9 +564,9 @@ def left_by(mid):
 
 
 def after_break(turn,m):
-    """For a message that is asked again: that it is, and what the last run has begun for it on the PC. The model may have read
-    the result of the last step before the break. Nobody knows that."""
-    said=[AGAIN] if m.again else []
+    """For a message that is asked again: that it is, or that it reads otherwise now, and what the last run has begun for it on the
+    PC. The model may have read the result of the last step before the break. Nobody knows that."""
+    said=[*[AGAIN]*m.again,*[CHANGED]*m.changed]
     jobs=left_by(m.mid)
     for j in jobs:j.turn,j.m=turn,m
     if jobs:
@@ -609,13 +622,17 @@ def so_far(job):
 def wait(job,turn,most=float("inf")):
     """The result. Work that takes long comes back in between if there is something new, and goes on. `most`: the model wants to
     have a look after so many seconds."""
-    if job.state=="待运行" and job.kind in OUTSIDE and fresh(turn):
-        return {"held":job.id,"note":"还没有开始，因为发言人又写了话。这一步仍然要做，就用 wait 开始并等结果。要改就另写一步。"}
+    if job.state=="待运行" and job.kind in OUTSIDE:
+        look_again(turn)
+        if fresh(turn):return {"held":job.id,"note":"还没有开始，因为发言人又写了话，或者改了、撤回了消息。这一步仍然要做，就用 wait 开始并等结果。要改就另写一步。"}
     job.start()
-    began=time.monotonic()
+    began=looked=time.monotonic()
     while not job.done.wait(.25):
         if turn.cancelled:return {"error":"任务已停止。"}
         took=time.monotonic()-began
+        if time.monotonic()-looked>2*LOOK:
+            look_again(turn)
+            looked=time.monotonic()
         # A calculation is looked after now and then. What works on the PC can take hours.
         if took>600 and job.kind not in OUTSIDE or took>=most or took>LOOK and (fresh(turn) or any(j is not job and j.done.is_set() and not j.taken for j in own(turn))):
             return {"running":job.id,**so_far(job),**ended(turn,job),"note":"它还在运行，没有受影响。用 wait 继续等结果，不要重复启动。确定不再需要时，用 drop 结束它。"}
@@ -693,6 +710,8 @@ def answer(args,**kwargs):
         turn=delivery.find(office.identity())
         if not turn or turn.finishing or turn.cancelled:return office.encode({"error":"任务已停止。"})
         m,text,files=turn.at(args.get("to")),str(args.get("text") or ""),args.get("files") or []
+        look_again(turn)
+        if not m.seen:return office.encode({"held":m.n,"note":"这条回答还没有发出，因为发言人刚刚改了或者撤回了这条消息。"})
         goes_on=unread(turn) if len([x for x in turn.open() if x.seen])<2 else []
         if goes_on:
             turn.left|={j.id for j in goes_on}

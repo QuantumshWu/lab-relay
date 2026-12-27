@@ -61,6 +61,7 @@ class Message:
     again: bool = False  # It was under way when the robot broke down.
     asked: int = 0
     seen: bool = True  # The model has it in front of it.
+    changed: bool = False  # Its author has changed it after the model had read it.
     started: float = field(default_factory=time.monotonic)
     stage: str = ""
     finishing: bool = False  # Its answer is written.
@@ -594,16 +595,17 @@ async def deliver(adapter,turn,content):
         for m in goes:m.finishing=True
     answer=to is not None and not turn.cancelled
     if not text and turn.cancelled:
-        ends=list(dict.fromkeys([*(j for j in live.own(turn) if j.kind in live.OUTSIDE),*turn.ends]))
+        ends=list(dict.fromkeys([*(j for j in live.own(turn) if j.kind in live.OUTSIDE and j.state!="待运行"),*turn.ends]))
         for j in ends:j.end()
         text=await live.stopped(ends)
     async def out(m):
-        said=await anew(m,text,list(dict.fromkeys(paths))) if answer else ""
+        # It is asked again when this turn is over, if there is something new. finish() does that with everything the model has not seen.
+        if answer:await live.as_they_stand([m])
+        said=await anew(m,text,list(dict.fromkeys(paths))) if answer and m.seen else ""
         if said is None:return True
-        if said:
-            # It is asked again when this turn is over. finish() does that with everything the model has not seen.
-            m.event.text=getattr(m.event,"_labtwin_words",m.text)+"\n\n"+said
-            m.finishing=m.seen=False
+        if said:m.event.text,m.seen=getattr(m.event,"_labtwin_words",m.text)+"\n\n"+said,False
+        if answer and not m.seen:
+            m.finishing=False
             return True
         return await say(adapter,m,text,list(dict.fromkeys(paths)),answer)
     results=await asyncio.gather(*map(out,goes))

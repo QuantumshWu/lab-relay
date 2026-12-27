@@ -91,6 +91,13 @@ impl Drop for Robot{fn drop(&mut self){let _=fs::remove_dir_all(&self.dir);}}
     assert!(at_work("round-a")&&!at_work("round-b"));
     round("round-a",false);
     assert!(!at_work("round-a"));
+    // What goes on after the answer counts, what has ended does not.
+    let work=Arc::new(Work::default());
+    TASKS.lock().unwrap().push(Entry{scope:"round-a".into(),task:"round-a-1".into(),target:"mcp".into(),about:"MCP lab scan".into(),since:"now".into(),work:work.clone()});
+    assert!(at_work("round-a"));
+    work.finish(Ok(Value::Null));
+    assert!(!at_work("round-a"));
+    TASKS.lock().unwrap().retain(|e|e.scope!="round-a");
 }
 #[test] fn what_a_script_has_printed_so_far_can_be_seen_while_it_runs(){
     let robot=Robot::new();
