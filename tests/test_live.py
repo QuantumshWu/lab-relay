@@ -442,7 +442,9 @@ class Added(unittest.IsolatedAsyncioTestCase):
         runs,waits=self.turn("om_1"),self.turn("om_2",began=False,waits=True)
         said=["发图","谢谢","为什么用 RK4？","另一个任务：查文献","先别画了，改成 88 kHz","停在 88 kHz","停","停止。","stop","算了，不用算了",
               # Only what the program knows as it stands is a command.
-              "/停止","/stop。","/stop 这次扫描，别的继续","/data/run3.csv 里有什么","/继续","！先停一下","!重要：先别动激光","!run","确认 3fa9c1d2 这个编号是什么"]
+              "/停止","/stop。","/stop 这次扫描，别的继续","/data/run3.csv 里有什么","/继续","！先停一下","!重要：先别动激光","!run","确认 3fa9c1d2 这个编号是什么",
+              # Hermes would refuse its other commands.
+              "/new","/model"]
         for text in said:self.assertTrue((await self.write(text))[0])
         self.assertEqual((waits.added,len({m.n for m in runs.added})),([],len(said)))
         # Every message shows at once that it has arrived, in a card of its own.
@@ -457,10 +459,37 @@ class Added(unittest.IsolatedAsyncioTestCase):
         # The same message twice, another person, another chat, and commands.
         self.assertTrue((await self.write("发图",runs.added[0].event.message_id))[0])
         self.assertEqual(len(runs.added),len(said))
-        for text,who in (("发图",{"user_id":"ou_second"}),("发图",{"chat_id":"oc_other"}),("/new",{}),("/HELP",{}),("!run ls",{}),("确认 3fa9c1d2",{}),("取消\n3fa9c1d2",{}),("飞书自检",{})):
+        for text,who in (("发图",{"user_id":"ou_second"}),("发图",{"chat_id":"oc_other"}),("/WhoAmI",{}),("/HELP",{}),("!run ls",{}),("确认 3fa9c1d2",{}),("取消\n3fa9c1d2",{}),("飞书自检",{})):
             with self.subTest(text,**who):self.assertFalse((await self.write(text,**who))[0])
         runs.finishing=waits.finishing=True
         self.assertFalse((await self.write("发图"))[0])
+
+    async def test_what_was_taken_back_or_changed_meanwhile_is_read_as_it_stands(self):
+        turn=self.turn();turn.loop=asyncio.get_running_loop()
+        for text in ("把功率调到 30 mW","温度多少","再画一张"):
+            _,event=await self.write(text)
+            event._labtwin_said,event._labtwin_head=text,"<sent>今天</sent>\n"
+            turn.added[-1].text="<room>有人说到 "+text+"</room>\n\n"+event._labtwin_head+text+"\n\n<attachments>\n- a.csv\n</attachments>"
+        async def now(mid):
+            if mid==turn.added[2].mid:raise ConnectionError
+            return {turn.added[0].mid:None}.get(mid,"湿度多少")
+        with patch.object(inbox,"BOX",N(now=now)):row,=await asyncio.to_thread(self.step,turn)
+        gone,changed,same=re.findall('<added n="\\d+">\n(.*?)\n</added>',row["content"],re.S)
+        self.assertEqual((gone,changed),(live.by_gateway(live.BACK),"<room>有人说到 温度多少</room>\n\n<sent>今天</sent>\n湿度多少\n\n<attachments>\n- a.csv\n</attachments>"))
+        self.assertTrue("再画一张\n\n<att" in same and turn.added[0].event.text==gone and turn.added[1].event._labtwin_words==changed)
+
+    async def test_a_line_typed_beside_a_round_holds_up_nobody(self):
+        """While Hermes takes a message on, it lets nobody else into the chat. For a typed line that is until it is carried out."""
+        done=asyncio.Event()
+        class Feishu:
+            _shared_runtime_owns_input=lambda self,event:True
+            async def _handle_message_while_active(self,event,key):await done.wait();event._gateway_accepted=True
+        live.install(Feishu);take=lambda text:asyncio.create_task(Feishu()._handle_message_while_active(N(text=text),"key"))
+        with patch.object(live.feishu_link,"processing",new=AsyncMock()) as shows:
+            typed,said=take("!run sleep 30"),take("温度多少")
+            await asyncio.wait([typed,said],timeout=.1);self.assertEqual((typed.done(),said.done()),(True,False))
+            done.set();await said;await asyncio.gather(*live.BACKGROUND)
+        self.assertEqual([c.args[1] for c in shows.await_args_list],["on_processing_start"]*2)
 
     async def test_hermes_only_gets_words_where_it_can_store_them(self):
         """It appends to a conversation and never holds two rows of a person in a row. Otherwise it stores them twice."""

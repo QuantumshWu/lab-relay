@@ -56,6 +56,8 @@ struct Desk{
     /// How each MCP server does, as the client has said. Empty: it is in the settings of Codex, which has said nothing about it
     /// yet. `down`: why one has not come up.
     servers:BTreeMap<String,String>,down:BTreeMap<String,String>,born:Instant,
+    /// Those that Codex has started since somebody wanted to know.
+    started:BTreeSet<String>,
     /// The servers in the settings of Codex, and whether their tools have its own limit: they were set up after this connection
     /// was opened, and the owner has not set another one.
     brief:BTreeMap<String,bool>,
@@ -126,6 +128,14 @@ impl Desk{
         Self::new(order,work).map(|d|Arc::new(Mutex::new(d)))
     }
     fn new(order:&Order,work:&Work)->Res<Self>{
+        let desk=Self::once(order,work)?;
+        // Codex trusts a folder that it has not seen before only when it begins there. Until then it says nothing of the servers
+        // of the project, so they have started with a limit that would cut off a measurement.
+        if !desk.brief.values().any(|b|*b){return Ok(desk)}
+        drop(desk);
+        Self::once(order,work)
+    }
+    fn once(order:&Order,work:&Work)->Res<Self>{
         let (kind,custom,settings)=&order.client;
         let with=json!([kind,custom,settings]);
         let folder=if !order.folder.is_empty(){PathBuf::from(&order.folder)}else{os::home().ok_or("找不到当前用户的文件夹。")?};
@@ -185,7 +195,7 @@ impl Desk{
         thread::spawn(move||for line in words{if to.write_all(line.as_bytes()).and_then(|_|to.flush()).is_err(){break}});
         let mut desk=Self{codex,with,folder,child,tree,input:Some(input),lines,errors,thread:String::new(),turn:None,busy:false,sent:BTreeMap::new(),
             later:Vec::new(),asked:BTreeSet::new(),background:Vec::new(),follows:false,halting:false,count:0,moved:Instant::now(),way:cli::Way::default(),calls:BTreeSet::new(),
-            servers:BTreeMap::new(),down:BTreeMap::new(),born:Instant::now(),brief:BTreeMap::new(),questions:Vec::new(),wanted:BTreeMap::new(),got:BTreeMap::new()};
+            servers:BTreeMap::new(),down:BTreeMap::new(),born:Instant::now(),started:BTreeSet::new(),brief:BTreeMap::new(),questions:Vec::new(),wanted:BTreeMap::new(),got:BTreeMap::new()};
         if codex{desk.begin(own,settings,work).inspect_err(|_|desk.tree.end())?}
         Ok(desk)
     }
@@ -216,6 +226,8 @@ impl Desk{
         // Otherwise Codex answers by itself what a server asks during a call, and nobody hears of it.
         if own{params["approvalPolicy"]=json!("on-request")}
         self.thread=start(self,"thread/start",params)?["thread"]["id"].as_str().ok_or(LOST)?.to_owned();
+        let set=start(self,"config/read",json!({"cwd":self.folder,"includeLayers":false})).unwrap_or_default();
+        self.expects(&set);
         self.born=Instant::now();
         Ok(())
     }
@@ -388,6 +400,7 @@ impl Desk{
             "mcpServer/startupStatus/updated"=>{
                 let (name,state)=(p["name"].as_str().unwrap_or("").to_owned(),p["status"].as_str().unwrap_or("").to_owned());
                 if matches!(state.as_str(),"failed"|"cancelled"){self.down.insert(name.clone(),p["error"].as_str().unwrap_or("").into());}else{self.down.remove(&name);}
+                if state=="starting"{self.started.insert(name.clone());}
                 self.servers.insert(name,state);
             }
             "turn/started"=>return self.begun(p["turn"]["id"].as_str().unwrap_or("")),
@@ -796,6 +809,7 @@ mod tests{
         while($null -ne ($line=[Console]::In.ReadLine())){
             $m=$line|ConvertFrom-Json;$r=$m.request;$id=$m.request_id
             if($r.subtype -eq 'mcp_status'){reply $id @{mcpServers=@(@{name='lab';status='connected';tools=@(@{name='look'})},$port,@{name='slow';status='pending'})};continue}
+            if($r.subtype -eq 'mcp_reconnect'-and $r.serverName -eq 'wave'){continue}
             if($r.subtype -eq 'mcp_reconnect'){
                 if($r.serverName -eq 'lab'){$at=0}else{$tries++;Start-Sleep -Milliseconds 300}
                 if($tries -gt 1){$port=@{name='taken';status='connected';tools=@(@{name='look'})}}
@@ -886,7 +900,7 @@ mod tests{
             for n in [901,902]{send("mcp-a",n,"stop",json!({})).unwrap();}
             scans.map(|t|t.join().unwrap().unwrap())
         });
-        assert!(ends.iter().all(|v|v["note"]==mcp::LEFT)&&clients()==0,"{ends:?}");
+        assert!(ends.iter().all(|v|v["note"]==format!("{}{}",mcp::LEFT,mcp::CLOSED))&&clients()==0,"{ends:?}");
         // A call that nobody waits for any more ends as soon as no other one needs the connection.
         begin("mcp-j");
         run("mcp-j",call("look",0)).unwrap();  // From here on the client is asked for nothing but the calls.
@@ -925,16 +939,30 @@ mod tests{
         // wants it, and the reason why it has not come up comes with the answer.
         begin("mcp-d");
         run("mcp-d",call("set",7)).unwrap();
+        // The client of another conversation that is not at work can hold the very port.
+        begin("mcp-q");
         let look=||run("mcp-d",json!({"op":"call","server":"taken","tool":"look"})).unwrap();
         let v=look();
-        assert!(v["error"]=="not connected"&&v["server"]==json!({"state":"failed","error":"port busy"})&&v["note"].as_str().unwrap().contains("from the tool or"),"{v}");
+        assert!(clients()==1&&v["error"]=="not connected"&&v["server"]==json!({"state":"failed","error":"port busy"})&&v["note"].as_str().unwrap().contains("from the tool or"),"{v}");
         // Of two that come at the same time one starts it. Nothing changes for the other servers.
         let two=thread::scope(|s|[0,1].map(|_|s.spawn(look)).map(|t|t.join().unwrap()["result"].clone()));
         assert_eq!((two,run("mcp-d",call("look",0)).unwrap()["result"].as_str()),([json!("free at try 2"),json!("free at try 2")],Some("at 7")));
         // Claude Code does not say that one has ended, or that its program was changed. Then it is started when that is asked for.
         let v=run("mcp-d",json!({"op":"start","server":"lab"})).unwrap();
         assert!(v["servers"][0]["state"]=="connected"&&v["servers"].as_array().unwrap().len()==1&&run("mcp-d",call("look",0)).unwrap()["result"]=="at 0","{v}");
-        assert_eq!(run("mcp-d",json!({"op":"close"})).unwrap()["closed"],1);
+        // A start that hangs can be given up, and the others know nothing of it.
+        run("mcp-d",call("set",8)).unwrap();
+        let v=thread::scope(|s|{
+            let hangs=s.spawn(||send("mcp-d",905,"run",json!({"op":"start","server":"wave"})));
+            sent("mcp-d",1);
+            send("mcp-d",905,"stop",json!({})).unwrap();
+            hangs.join().unwrap().unwrap()
+        });
+        assert!(v["stopped"]==true&&run("mcp-d",call("look",0)).unwrap()["result"]=="at 8","{v}");
+        // In another folder it is another client. It would start the same servers a second time.
+        let mut o=order(&robot,"mcp-d",&call("look",0).to_string());
+        (o.target,o.task,o.folder)=("mcp".into(),"mcp-906".into(),std::env::temp_dir().display().to_string());
+        assert!(machine::handle(o,"run",robot.lease(),&free,&|_|()).is_err()&&clients()==0);
         // Its sub-agent works in another client. The next call finds everything as the one before has left it.
         begin("mcp-l");
         run("mcp-l",call("set",4)).unwrap();
@@ -1036,6 +1064,9 @@ mod tests{
         assert!(of(&v,"new")["state"]=="connected"&&v["connection"].is_null()&&v["note"].as_str().unwrap().contains("five minutes"),"{v}");
         let v=run("lab-a",json!({"op":"start","server":"taken"})).unwrap();
         assert!(of(&v,"taken")["state"]=="connected"&&!v["note"].as_str().unwrap().contains("five minutes"),"{v}");
+        // One that is well stays as it is, and whoever wanted it to be started again reads that.
+        let v=run("lab-a",json!({"op":"start","server":"lab"})).unwrap();
+        assert!(of(&v,"lab")["state"]=="connected"&&v["note"].as_str().unwrap().starts_with("It was up already"),"{v}");
         assert!(run("lab-a",json!({"op":"list","server":"nobody"})).unwrap()["note"].as_str().unwrap().contains("Nothing fits"));
         leave("lab-a");
     }
@@ -1073,8 +1104,8 @@ mod tests{
         };
         // It takes its time to start and has read nothing yet.
         let since=Instant::now();
-        let v=begin("slow",&format!("Start-Sleep 3;{CLAUDE}"),"long",500,&|op|op("stop"));
-        assert!(v["note"]==STOPPED&&since.elapsed().as_secs()>=3,"{v} {:?}",since.elapsed());
+        let v=begin("slow",&format!("Start-Sleep 1;{CLAUDE}"),"long",500,&|op|op("stop"));
+        assert!(v["note"]==STOPPED&&since.elapsed().as_secs()>=1,"{v} {:?}",since.elapsed());
         leave("slow");
         // It neither reads nor listens, and the text is larger than a pipe takes.
         let deaf=format!("while($true){{Add-Content '{}' x;Start-Sleep -Milliseconds 200}}",marks.display());

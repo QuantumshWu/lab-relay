@@ -246,7 +246,8 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
         class SendResult(N):
             def __init__(self,success,message_id=None,error=None):super().__init__(success=success,message_id=message_id,error=error)
         base.SendResult=SendResult
-        for x in (patch.object(d.tick,"__defaults__",(.001,)),patch.object(live,"control",return_value={}),patch.object(inbox,"BOX",self.box),
+        # A machine that is busy does not change what is sent.
+        for x in (patch.object(d.tick,"__defaults__",(.001,)),patch.object(d,"AT_ONCE",9),patch.object(live,"control",return_value={}),patch.object(inbox,"BOX",self.box),
                   patch.object(d,"plainly",self.normal),patch.dict(sys.modules,{"gateway":type(sys)("gateway"),"gateway.platforms":type(sys)("p"),"gateway.platforms.base":base})):
             x.start();self.addCleanup(x.stop)
 
@@ -422,7 +423,7 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await turn([ConnectionError()],answer("是 6.07")),([],False,True,[]))
         # Its files are not ready. Nothing is seen of it before they are.
         async def slow(*a):await asyncio.sleep(.4);return "img_a"
-        with patch.object(d,"upload",side_effect=slow):self.assertEqual(await turn([""],answer("见图","a.png")),(["见图\n"],True,False,[]))
+        with patch.object(d,"upload",side_effect=slow),patch.object(d,"AT_ONCE",.05):self.assertEqual(await turn([""],answer("见图","a.png")),(["见图\n"],True,False,[]))
         self.assertEqual(await turn([],None,"FAILURE"),([],True,False,[]))
         self.box.close.assert_called_once_with("incoming",failed=False);self.normal.assert_not_called()
 

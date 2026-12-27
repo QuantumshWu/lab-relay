@@ -553,7 +553,7 @@ def completion(body):
     if flags["reference"] and not flags["learn"] and not flags["coder"]:
         try:
             import attachments,learning
-            knowledge=learning.context(attachments.words(asked(rows)))
+            knowledge=learning.context(attachments.words(re.sub(r"</?quoted\b[^>]*>","",asked(rows))))  # "Is that right?" is about what it quotes.
         except Exception:
             # An unavailable notebook must not interrupt normal messages.
             pass

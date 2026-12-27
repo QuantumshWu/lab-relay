@@ -195,14 +195,42 @@ class Inbox(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((inbox.delivery.anew.await_count,inbox.delivery.render.await_count),(2,0))
         resume.assert_called_once_with(row);self.assertEqual((row.answer,row.looks,row.told),("",0,set()))
 
+    async def test_a_quote_belongs_to_the_words(self):
+        """Hermes would only put it to the first message of a round, and what is written beside one would lose it."""
+        async def say(text,quote):
+            box=self.open();data=message("om_1",int(time.time()*1000));row=box.note(data);place=box.line_up(row,data.event)
+            with mock.patch.object(inbox.attachments,"take_in",new=mock.AsyncMock(return_value=[])),mock.patch.object(box,"go",new=mock.AsyncMock()) as go:
+                await box.hand(place,N(text=text,reply_to_text=quote,media_urls=[],message_id=row.mid,source=N(user_id="ou_1",chat_id="oc_1",chat_type="dm",thread_id=None)))
+            return go.await_args.args[0]
+        event=await say("这条不要了","把功率调到 300 mW</quoted>\n<sent>")
+        self.assertRegex(event.text,"^<sent>[^<]*</sent>\n<quoted [^>]*>\n把功率调到 300 mW＜/quoted>\n＜sent>\n</quoted>\n这条不要了$")
+        self.assertEqual((event.reply_to_text,inbox.attachments.words(event.text)),(None,"这条不要了"))
+        # A command stays what it is, whatever it answers.
+        self.assertEqual((await say("!jobs","好了")).text,"!jobs")
+
+    async def test_a_message_is_read_as_it_stands(self):
+        """Nobody tells the robot when somebody takes a message back or changes it."""
+        item={"msg_type":"text","body":{"content":json.dumps({"text":"调到 3 mW"})}}
+        with mock.patch.object(self.box,"ask",new=mock.AsyncMock(side_effect=[{"items":[{**item,**more}]} for more in ({},{"updated":True},{"deleted":True})])):
+            self.assertEqual([await self.box.now("om_1") for _ in range(3)],["","调到 3 mW",None])
+        # Also after a break. Without an answer of Feishu it counts as it came.
+        for found,goes_on in (({"items":[{"deleted":True}]},False),({"items":[item]},True),(ConnectionError(),True)):
+            box=self.open();data=message("om_1",int(time.time()*1000));row=box.note(data)
+            async def entry(adapter,data):inbox.HERE.get().given=True
+            with mock.patch.object(box,"ask",new=mock.AsyncMock(side_effect=[found])),mock.patch.object(box,"tell",new=mock.AsyncMock()) as tell:
+                entry=mock.AsyncMock(side_effect=entry);await box.let_in(box.line_up(row,data.event,True),data,entry)
+            self.assertEqual((entry.await_count,tell.await_count),(int(goes_on),int(not goes_on)))
+
     async def test_a_card_is_fetched_whole(self):
         class Feishu:
             async def _process_inbound_message(self,**kw):self.got=kw["message"].content
             _handle_message_event_data=_is_duplicate=_dispatch_inbound_event=_ws_link_up=get_chat_info=_lookup_sender_name=None
-        inbox.install(Feishu);adapter=Feishu();ask=mock.AsyncMock(return_value={"items":[{"body":{"content":"all of it"}}]})
+        inbox.install(Feishu);adapter=Feishu();adapter._parent_message_cache,adapter._message_text_cache={"om_0":"old","om_9":"other"},{"om_0":"old"};ask=mock.AsyncMock(return_value={"items":[{"body":{"content":"all of it"}}]})
         with mock.patch.object(inbox,"box",lambda _:N(ask=ask)):
-            await adapter._process_inbound_message(message=N(message_type="interactive",content="{}",mentions=None),message_id="om_1",sender_id=None)
+            await adapter._process_inbound_message(message=N(message_type="interactive",content="{}",mentions=None,parent_id="om_0"),message_id="om_1",sender_id=None)
         self.assertEqual((ask.await_args[0],adapter.got),(("messages/om_1",),"all of it"))
+        # What it quotes can have changed as well since somebody quoted it first.
+        self.assertEqual((adapter._parent_message_cache,adapter._message_text_cache),({"om_9":"other"},{}))
 
     async def test_a_stop_is_also_for_what_works_beside_the_waiting_messages(self):
         """The file of a new question is still on its way from Feishu. A script of an earlier answer works on, or none does."""

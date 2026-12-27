@@ -176,8 +176,29 @@ def rows(messages,note):
     return "\n".join(f'<added n="{m.n}">\n'+"".join(x+"\n" for x in note(m))+m.text.replace("</added","＜/added")+"\n</added>" for m in messages)
 
 
+BACK="发言人已经撤回这条消息，内容不再提供。还没有照它做的就不要做，已经做了的照实说。"
+
+
+def look_again(turn,waiting):
+    """Between its arrival and the next step somebody can take a message back or change it. The model reads it as it stands now."""
+    from . import inbox
+    if not waiting or not turn.loop or not inbox.BOX:return
+    async def now():return await asyncio.gather(*(inbox.BOX.now(m.mid) for m in waiting),return_exceptions=True)
+    try:found=asyncio.run_coroutine_threadsafe(now(),turn.loop).result(4)
+    except Exception:return  # Without a connection it counts as it came.
+    for m,words in zip(waiting,found):
+        if words is None:text=by_gateway(BACK)
+        elif words and isinstance(words,str):
+            before,head,rest=m.text.partition(m.event._labtwin_head)
+            text=before+head+words+rest.removeprefix(m.event._labtwin_said)
+        else:continue
+        m.text=m.event.text=m.event._labtwin_words=text  # Also if it is asked once more.
+
+
 def take(turn):
     """What is new, as a row of the conversation in the words of Hermes."""
+    with delivery.GUARD:waiting=[] if turn.finishing else fresh(turn)
+    look_again(turn,waiting)
     with delivery.GUARD:
         new=[] if turn.finishing else fresh(turn)
         for m in new:m.seen=True
@@ -268,11 +289,10 @@ TYPED=re.compile(r"!run\s.*|!(?:bg|jobs|job|get|share)(?:\s.*)?|!hermes(?:\s+(?:
 
 
 def command(text):
-    """A line that the program or Hermes knows as it stands. Everything else is for the model, whatever it begins with."""
+    """A line that the program or Hermes carries out as it stands. Everything else is for the model, whatever it begins with,
+    also the other commands of Hermes: as it is set up here (config.yaml) it would only refuse them."""
     text=attachments.words(text)
-    if not text.startswith("/"):return bool(TYPED.fullmatch(text))
-    from hermes_cli.commands import is_command_on_input
-    return is_command_on_input(text[1:].lower())
+    return bool(TYPED.fullmatch(text)) or text.lower() in ("/stop","/help","/whoami")
 
 
 def stops(text):
@@ -774,14 +794,16 @@ def install(cls):
     async def busy(self,event,session_key):
         """A message that Hermes puts in its queue. Hermes only opens it when it starts, and then without the data
         that Feishu sent. Take it on now: it shows at once that it waits, and it streams and sends files like any other."""
-        queued=self._shared_runtime_owns_input(event)
-        if queued:
-            event._labtwin_waits=True
-            try:await feishu_link.processing(self,"on_processing_start",event)
-            except Exception:log.warning("A queued Feishu message has no card")
-        try:return await original(self,event,session_key)
-        finally:
-            if queued:spawn(refused(self,event))
+        if not self._shared_runtime_owns_input(event):return await original(self,event,session_key)
+        event._labtwin_waits=True
+        try:await feishu_link.processing(self,"on_processing_start",event)
+        except Exception:log.warning("A queued Feishu message has no card")
+        async def goes_in():
+            try:await original(self,event,session_key)
+            finally:spawn(refused(self,event))
+        # A typed line never gets into that queue. Hermes waits until it is carried out, and lets nobody into the chat meanwhile.
+        if command(event.text):spawn(goes_in())
+        else:await goes_in()
     async def refused(self,event):
         for _ in range(20):
             if getattr(event,"_gateway_accepted",False):return

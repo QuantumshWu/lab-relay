@@ -142,6 +142,13 @@ def stopping(adapter):
     return bool(getattr(getattr(adapter,"gateway_runner",None),"_draining",False))
 
 
+def quoted(event):
+    """The message that this one answers belongs to its words, whichever way they take to the model. Hermes would only put it to
+    the first message of a round."""
+    text,event.reply_to_text=getattr(event,"reply_to_text",None),None
+    return f'<quoted note="这条消息回复的是它">\n{attachments.plain(text)}\n</quoted>\n' if text else ""
+
+
 class Box:
     def __init__(self,adapter):
         self.adapter=adapter
@@ -377,6 +384,9 @@ class Box:
         HERE.set(place)
         whole=False
         try:
+            if place.again and await self.withdrawn(row):
+                place.given=True
+                return await self.tell(row,"这条消息已撤回，没有继续。")
             for pause in (0,3,10,None):
                 if pause is None or place.given:
                     place.given=True
@@ -396,6 +406,10 @@ class Box:
             place.line.remove(place)
             place.gone.set()
             for key in [k for k,v in self.lines.items() if v is place.line and not v]:self.lines.pop(key)
+
+    async def withdrawn(self,row):
+        try:return await self.now(row.mid) is None
+        except Exception:return False
 
     def meant(self,place,m,sender,is_bot):
         """It is for the robot. What only needs Feishu starts now, all at the same time."""
@@ -434,8 +448,7 @@ class Box:
         row,line,adapter,told=place.row,place.line,self.adapter,None
         place.given=True
         event._labtwin_row=row
-        for k in ("text","reply_to_text"):
-            if getattr(event,k,None):setattr(event,k,attachments.plain(getattr(event,k)))
+        event.text=event._labtwin_said=attachments.plain(event.text or "").strip()
         # Another robot asks like any member, but it does not steer the program and approves nothing.
         if live.command(event.text) and self.robot(getattr(event.source,"user_id",None) or ""):return self.close(row.mid)
         place.whole.set()
@@ -463,7 +476,8 @@ class Box:
             if place.rows:attachments.put(event,place.rows)
             if not live.command(event.text):
                 # A conversation goes on for weeks. Without it nobody knows which day "tomorrow" is.
-                event.text=f"<sent>当地时间 {learning.stamp(row.created/1000)}（UTC{learning.local(row.created/1000):%z}）</sent>\n{event.text}"
+                event._labtwin_head=f"<sent>当地时间 {learning.stamp(row.created/1000)}（UTC{learning.local(row.created/1000):%z}）</sent>\n"+quoted(event)
+                event.text=event._labtwin_head+event.text
                 event._labtwin_words=event.text
                 if row.quiet:event.text+="\n\n"+await room.at(self,row.chat,place.thread).own(row)
                 if place.news:
@@ -550,6 +564,13 @@ class Box:
         if code in (None,99991400,230020):raise ConnectionError("Feishu is busy")
         if code:raise ValueError(f"Feishu answered {code}")
         return answer.get("data") or {}
+
+    async def now(self,mid):
+        """The words of a message as Feishu has them now. None: it was taken back. Empty: nothing has changed. Nobody tells the
+        robot about either."""
+        item=(await self.ask("messages/"+mid))["items"][0]
+        if item.get("deleted"):return None
+        return room.words(item.get("msg_type"),(item.get("body") or {}).get("content"),item.get("mentions") or [],mid) if item.get("updated") else ""
 
     async def fetch(self,row):
         """The older version has left no more than the id of this message."""
@@ -768,6 +789,9 @@ def install(cls):
     async def take(self,**kw):
         place=HERE.get()
         room.bare(kw["message"])
+        # A card changes while its answer is written. Hermes would go on quoting what it said when somebody quoted it first.
+        for kept in (self._parent_message_cache,self._message_text_cache):
+            for k in ("parent_id","upper_message_id","root_id"):kept.pop(getattr(kw["message"],k,None),None)
         if place:
             place.row.calls=tuple(x.name for x in getattr(kw["message"],"mentions",None) or [] if getattr(x,"name",None))
             box(self).meant(place,kw["message"],kw["sender_id"],kw.get("is_bot",False))

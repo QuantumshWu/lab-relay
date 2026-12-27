@@ -16,10 +16,13 @@ const SILENT:&str="This client does not say what its tools take. A call with arg
 const EARLIER:&str="Codex lists the tools that a server had when it connected. Those that a server shows later, for example after something was chosen there, can be called by the names it gives, and they are listed in a new connection after close if the server shows them at once.";
 /// The end of a call says nothing about what it has set going in another program.
 pub(super) const LEFT:&str="已不再等它的结果。它在别的程序或仪器上已经开始的事可能还在继续，请核对当前状态，需要时用这个服务自己的停止功能。";
+/// The other servers have ended with it.
+pub(super) const CLOSED:&str="这个对话的 MCP 连接也随之关闭，各个服务自己记着的状态没有了，下次调用会重新打开。";
 pub(super) const KEPT:&str="Another call still runs through a connection. That one stays open.";
 
 const UNSURE:&str="What the tool had begun may go on, so look at the present state before you repeat it. A server that has ended is there again after start.";
 const BRIEF:&str="Codex gives up a call to this server after five minutes, because it was set up after this connection was opened. After close there is no limit.";
+const WAS_UP:&str="It was up already, and Codex does not start such a one again. If its program has been changed, or it does not answer any more, close: the next call opens all servers anew.";
 /// So long a call that is stopped waits for the others that go through the same connection. Most of them take a moment.
 const OTHERS:Duration=Duration::from_secs(4);
 
@@ -61,7 +64,8 @@ impl Line{
         let _opening=Opening::of(&order.scope,&mut||work.stopped()).ok_or(STOPPED)?;
         if let Some(desk)=ready(){return used(desk,false)}
         make_room(&order.scope);
-        close(|r|!r.serves(order)||r.calls>0||r.alive());
+        // One for another folder or client has started its servers as well. Of a device there is only one.
+        close(|r|!r.serves(order)||r.calls>0);
         let desk=Arc::new(Mutex::new(Desk::new(order,work)?));
         let mut r=Resting::new(order,desk.clone());
         r.calls=1;
@@ -106,10 +110,11 @@ impl Line{
             thread::sleep(Duration::from_millis(2));  // Somebody else may want to ask.
         }
     }
-    /// A question to the client itself.
-    fn asks(&self,method:&str,input:Value,over:&mut dyn FnMut()->bool)->Asked{
+    /// A question to the client itself. Nothing goes on there if nobody waits for the answer any more, so the connection stays.
+    fn asks(&self,method:&str,input:Value,limit:Option<Duration>,over:&mut dyn FnMut()->bool)->Asked{
         let id=hold(&self.desk).ask(method,input)?;
-        let v=self.answer(&id,Some(UP),over)?;
+        let v=self.answer(&id,limit,over)?;
+        if v.is_none(){hold(&self.desk).wanted.remove(&id);}
         if v.is_none()&&!over(){Err(LATE.into())}else{Ok(v)}
     }
     /// Every server with its tools, as the client says it, once the one that is wanted has had its time to start, or all of
@@ -118,9 +123,10 @@ impl Line{
         if hold(&self.desk).codex{return self.told(server,over)}
         let start=Instant::now();
         loop{
-            let Some(v)=self.asks("mcp_status",json!({}),over)?else{return Ok(None)};
+            let Some(v)=self.asks("mcp_status",json!({}),Some(UP),over)?else{return Ok(None)};
             let all=v.map_err(|e|visible(&e))?["mcpServers"].as_array().cloned().unwrap_or_default();
-            let starts=|s:&Value|start.elapsed()<UP&&s["status"]=="pending";
+            // Claude Code itself ends the start of a server that takes too long. Only what is named waits for that.
+            let starts=|s:&Value|s["status"]=="pending"&&(start.elapsed()<UP||!server.is_empty());
             if !all.iter().any(|s|starts(s)&&(server.is_empty()||s["name"]==server)){
                 let name=|s:&Value|s["name"].as_str().unwrap_or("").to_owned();
                 let mut d=hold(&self.desk);
@@ -177,25 +183,27 @@ impl Line{
     }
     /// Starts one server that has not come up or was set up only now, and any other one only if that is asked for (`again`):
     /// Claude Code does not say that one has ended. Everything else goes on, since another server of this connection may hold a
-    /// device, and its output would end with it.
-    fn start(&self,scope:&str,server:&str,again:bool,over:&mut dyn FnMut()->bool)->Res<Option<()>>{
+    /// device, and its output would end with it. false: it was up, and this client leaves such a one as it is.
+    fn start(&self,scope:&str,server:&str,again:bool,over:&mut dyn FnMut()->bool)->Res<Option<bool>>{
         let codex=hold(&self.desk).codex;
         // Codex says by itself how its servers do, and lets a call wait for one that starts.
         let known=codex||hold(&self.desk).servers.get(server).is_some_and(|s|s!="pending");
         if !known&&self.servers(server,over)?.is_none(){return Ok(None)}
         let fine=||self.fresh||!again&&hold(&self.desk).up(server);
-        if fine(){return Ok(Some(()))}
+        if fine(){return Ok(Some(true))}
         let Some(_one)=Opening::of(scope,over)else{return Ok(None)};
-        if fine(){return Ok(Some(()))}
+        if fine(){return Ok(Some(true))}
+        make_room(scope);
         if !codex{
             // Why it has not come up is told with its state.
-            if self.asks("mcp_reconnect",json!({"serverName":server}),over)?.is_none(){return Ok(None)}
-            return Ok(self.servers(server,over)?.map(|_|()))
+            if self.asks("mcp_reconnect",json!({"serverName":server}),None,over)?.is_none(){return Ok(None)}
+            return Ok(self.servers(server,over)?.map(|_|true))
         }
         // Codex reads its settings again and starts what is not up. What is well stays as it is.
-        let folder=hold(&self.desk).folder.clone();
-        if self.asks("config/mcpServer/reload",Value::Null,over)?.is_none(){return Ok(None)}
-        let Some(set)=self.asks("config/read",json!({"cwd":folder,"includeLayers":false}),over)?else{return Ok(None)};
+        let folder={let mut d=hold(&self.desk);d.started.clear();d.folder.clone()};
+        let Some(read)=self.asks("config/mcpServer/reload",Value::Null,Some(UP),over)?else{return Ok(None)};
+        read.map_err(|why|visible(&why))?;
+        let Some(set)=self.asks("config/read",json!({"cwd":folder,"includeLayers":false}),Some(UP),over)?else{return Ok(None)};
         let since=Instant::now();
         {
             let mut d=hold(&self.desk);
@@ -204,7 +212,7 @@ impl Line{
         }
         loop{
             let mut d=hold(&self.desk);
-            if d.up(server)||since.elapsed()>=NAMED{return Ok(Some(()))}
+            if d.up(server)||since.elapsed()>=NAMED{return Ok(Some(d.started.contains(server)||!d.up(server)))}
             d.next(Duration::from_millis(50))?;
             drop(d);
             thread::sleep(Duration::from_millis(2));
@@ -286,7 +294,7 @@ pub(super) fn serve(order:&Order,place:&Place,work:&Work,exit:&mut Value)->Res<V
     let name=if what=="read"{uri.split(['?','#']).next().unwrap_or("").trim_end_matches('/').rsplit('/').next().unwrap_or("")}else{tool};
     let lists=matches!(what,"list"|"start");
     if !lists{work.show(json!({"words":[],"doing":shown(&activity(&format!("{server} · {name}"),&ask["arguments"]))}))}
-    let ready=if server.is_empty(){Some(())}else{line.start(&order.scope,server,what=="start",&mut over)?};
+    let ready=if server.is_empty(){Some(true)}else{line.start(&order.scope,server,what=="start",&mut over)?};
     let answer=if ready.is_none(){None}else if lists{line.servers(server,&mut over)?.map(|all|Ok(listed(&all,server,own("find"),!hold(&line.desk).codex)))}else{
         line.call(&ask,&||!work.stopped()&&order.still(),&mut over)?.map(|r|r.map(|r|outcome(&r,name,place)))
     };
@@ -296,9 +304,10 @@ pub(super) fn serve(order:&Order,place:&Place,work:&Work,exit:&mut Value)->Res<V
             // Without the right nothing of it goes on, whatever else calls.
             let gone=right.gone();
             let still=line.end(gone);
+            let closed=!RESTING.lock().unwrap().iter().any(|r|Arc::ptr_eq(&r.desk,&line.desk));
             if gone{*exit=json!("revoked");return Err(REVOKED.into())}
             *exit=json!("stopped");
-            let mut v=stopped(LEFT);
+            let mut v=stopped(&format!("{LEFT}{}",if closed{CLOSED}else{""}));
             left(&mut v,still);
             v
         }
@@ -320,6 +329,7 @@ pub(super) fn serve(order:&Order,place:&Place,work:&Work,exit:&mut Value)->Res<V
         let since=hold(&line.desk).born.elapsed().as_secs();
         more+=&format!(" The servers are those that this connection found {since} s ago. One that was set up since then, or has other settings now, is there after start.");
     }
+    if ready==Some(false)&&what=="start"{more=if more.is_empty(){WAS_UP.into()}else{format!("{WAS_UP} {}",more.trim_start())}}
     if !more.is_empty(){v["note"]=json!(format!("{more} {}",v["note"].as_str().unwrap_or("")).trim())}
     Ok(v)
 }

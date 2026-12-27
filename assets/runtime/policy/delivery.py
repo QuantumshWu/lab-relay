@@ -613,6 +613,9 @@ async def deliver(adapter,turn,content):
     return turn.result
 
 
+AT_ONCE=.3  # So long the words wait for pictures and files. After that they are shown before them.
+
+
 async def render(adapter,m,text,paths):
     """The answer in its card. It is written down before it is sent, and crossed out when Feishu has it."""
     from gateway.platforms.base import SendResult
@@ -651,7 +654,7 @@ async def out(adapter,m,text,paths,strict=True):
     waiting=[f for f in (*going,pictures) if not f.done()]
     if waiting and not m.disabled and not m.quiet:
         try:
-            await asyncio.wait(waiting,timeout=.3)
+            await asyncio.wait(waiting,timeout=AT_ONCE)
             if any(not f.done() for f in waiting):await words()
         except Exception:pass
     await asyncio.wait([pictures],timeout=40)  # They are worth a wait, but not for ever.
