@@ -467,37 +467,42 @@ class Added(unittest.IsolatedAsyncioTestCase):
     async def test_a_message_counts_as_it_stands_in_feishu(self):
         """Nobody tells the robot when somebody changes a message or takes it back. The model reads that before it goes on, nothing
         starts on the PC before it has, and an answer to the old words does not go out."""
-        turn=self.turn();turn.loop=asyncio.get_running_loop();stands={};ran=[];whole="<room>有人说到温度</room>\n\n<sent>今天</sent>\n{}\n\n<attachments>\n- a.csv\n</attachments>"
+        turn=self.turn();turn.loop=asyncio.get_running_loop();stands={};ran=[];box=N(open={},closed={})
+        whole=lambda text:"<room>有人说到温度</room>\n\n<sent>今天</sent>\n"+text
         def came(m,text):
-            m.event._labtwin_said,m.event._labtwin_stands,m.event._labtwin_head=text,"@小甲 "+text,"<sent>今天</sent>\n"
-            m.text=m.event.text=whole.format(text);return m
+            row=box.open[m.mid]=inbox.Row(m.mid);row.said,row.around=text,("<room>有人说到温度</room>","<sent>今天</sent>\n","")
+            m.text=m.event.text=inbox.reads(row);return m
         first=came(turn.first,"把功率调到 300 mW")
         async def write(text):
             await self.write(text);return came(turn.added[-1],text)
-        async def now(mid):
-            if isinstance(stands.get(mid,""),Exception):raise stands[mid]
-            return stands.get(mid,"")
+        async def now(row):
+            """Everything is told once here, like in inbox.py, where a change is written down."""
+            found=stands.pop(row.mid,False)
+            if isinstance(found,Exception):raise found
+            return found
+        async def read(row,text):row.said=text
+        box.stands,box.read,box.reword,box.renew=now,read,AsyncMock(),lambda m:inbox.Box.renew(box,m)
         async def step():
             found=await asyncio.to_thread(self.step,turn)
             return {int(n):text for n,text in re.findall('<added n="(\\d+)">\n(.*?)\n</added>',found[0]["content"],re.S)} if found else {}
-        new=lambda text:live.by_gateway(live.CHANGED)+"\n"+whole.format(text)
-        with patch.object(inbox,"BOX",N(now=now,open={},closed={})):
-            # Not read yet. Without a connection it counts as it came, and what was changed before it came in is nothing new.
+        new=lambda text:live.by_gateway(live.CHANGED)+"\n"+whole(text)
+        with patch.object(inbox,"BOX",box):
+            # Not read yet. Without a connection it counts as it came.
             gone,other,lost,early=[await write(t) for t in ("把功率调到 30 mW","温度多少","再画一张","湿度多少")]
-            stands.update({gone.mid:None,other.mid:"气压多少",lost.mid:ConnectionError(),early.mid:"@小甲 湿度多少"})
-            self.assertEqual(await step(),{gone.n:live.by_gateway(live.BACK),other.n:whole.format("气压多少"),lost.n:whole.format("再画一张"),early.n:whole.format("湿度多少")})
-            self.assertEqual((gone.event.text,other.event._labtwin_words),(live.by_gateway(live.BACK),whole.format("气压多少")))
+            stands.update({gone.mid:None,other.mid:"气压多少",lost.mid:ConnectionError()})
+            self.assertEqual(await step(),{gone.n:live.by_gateway(live.BACK),other.n:whole("气压多少"),lost.n:whole("再画一张"),early.n:whole("湿度多少")})
+            self.assertEqual((gone.event.text,other.event.text),(live.by_gateway(live.BACK),whole("气压多少")))
             self.assertEqual(await step(),{})
             # Read already, also the one that the round began with. It is read anew, once for every change.
-            stands[first.mid]="@小甲 把功率调到 30 mW"
-            self.assertEqual((await step(),await step()),({0:new("@小甲 把功率调到 30 mW")},{}))
+            stands[first.mid]="把功率调到 30 mW"
+            self.assertEqual((await step(),await step()),({0:new("把功率调到 30 mW")},{}))
             stands[other.mid]="风速多少";self.assertEqual(await step(),{other.n:new("风速多少")})
             # What acts on the PC has not begun yet.
             host=live.patient("lab_host",lambda args,job=None,**kw:ran.append(args) or "{}")
-            stands[first.mid]="@小甲 把功率调到 3 mW"
+            stands[first.mid]="把功率调到 3 mW"
             held=json.loads(await asyncio.to_thread(host,{"command":"set_power 30"}))
             self.assertTrue(held["held"] and not ran)
-            self.assertEqual(await step(),{0:new("@小甲 把功率调到 3 mW")})
+            self.assertEqual(await step(),{0:new("把功率调到 3 mW")})
             await asyncio.to_thread(host,{"command":"set_power 3"});self.assertEqual(ran,[{"command":"set_power 3"}])
             # It runs for long.
             gate=threading.Event();self.addCleanup(gate.set)
@@ -512,9 +517,9 @@ class Added(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((json.loads(await asyncio.to_thread(live.answer,{"to":early.n,"text":"45%"}))["held"],out.called),(early.n,False))
             self.assertEqual(await step(),{early.n:new("气温多少")})
             for m in turn.added:m.finishing=True
-            stands[first.mid]="@小甲 把功率读出来"
+            stands[first.mid]="把功率读出来"
             with patch.object(delivery,"say",new=AsyncMock()) as says:self.assertIs(await delivery.deliver(self.bot,turn,delivery.sealed("已设为 3 mW",[])),True)
-            self.assertEqual((says.await_count,turn.open(),first.seen,first.event.text),(0,[first],False,whole.format("@小甲 把功率读出来")))
+            self.assertEqual((says.await_count,turn.open(),first.seen,first.event.text),(0,[first],False,whole("把功率读出来")))
             self.assertEqual(live.after_break(self.turn("om_again"),first),[live.by_gateway(live.CHANGED)])
 
     async def test_a_line_typed_beside_a_round_holds_up_nobody(self):

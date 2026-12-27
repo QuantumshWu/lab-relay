@@ -58,6 +58,7 @@ class Message:
     patient: bool = False  # Whoever sends such a result comes back with it as long as it is not out.
     task: str = ""  # Whose result that is.
     quiet: bool = False  # Nobody waits for an answer. Nothing is seen of it before there is one, and there need not be one.
+    gone: bool = False  # Its author has taken it back. There need not be an answer any more.
     again: bool = False  # It was under way when the robot broke down.
     asked: int = 0
     seen: bool = True  # The model has it in front of it.
@@ -555,9 +556,13 @@ def answer(turn,m,text,paths):
     turn.sending.append(asyncio.run_coroutine_threadsafe(post(),turn.loop))
 
 
+GONE="这条消息已撤回，没有继续。已经完成的操作不会撤销。"
+
+
 async def say(adapter,m,text,paths,answer=True):
     """What nobody waits for only goes out if the model has something to say. True: there is nothing to send."""
-    if not m.quiet or answer and (text or paths):return await render(adapter,m,text,paths)
+    if m.gone and m.card_id and not (text or paths):text=GONE
+    if (text or paths) and answer or not (m.quiet or m.gone and not text):return await render(adapter,m,text,paths)
     from . import inbox
     inbox.BOX.close(m.mid)
     return True
@@ -603,7 +608,10 @@ async def deliver(adapter,turn,content):
         if answer:await live.as_they_stand([m])
         said=await anew(m,text,list(dict.fromkeys(paths))) if answer and m.seen else ""
         if said is None:return True
-        if said:m.event.text,m.seen=getattr(m.event,"_labtwin_words",m.text)+"\n\n"+said,False
+        if said:
+            row=row_of(m.mid)
+            row.around="",row.around[1],said
+            m.event.text,m.seen=inbox.reads(row),False
         if answer and not m.seen:
             m.finishing=False
             return True

@@ -61,7 +61,7 @@ class Attachments(unittest.TestCase):
                 source=N(user_id="u",chat_id="c",chat_type="dm",thread_id=None),raw_message=N(event=N(message=N(message_type=kind,message_id="om_1"))))
             with mock.patch.dict(sys.modules,{"gateway":ModuleType("gateway"),"gateway.platforms":ModuleType("gateway.platforms"),"gateway.platforms.base":base}), \
                     mock.patch.object(files,"receive",**(failure or {"return_value":[("图片","/workspace/a.png","<shown>")]})):
-                files.put(event,asyncio.run(files.take_in(None,event)))
+                event.text=files.put(event.text,asyncio.run(files.take_in(None,event)))
             return event
         got=send("这个报错的问题出在哪","post")
         self.assertTrue(got.text.startswith("这个报错的问题出在哪\n\n<attachments"));self.assertIn("/workspace/a.png",got.text)

@@ -46,6 +46,11 @@ class Learning(unittest.TestCase):
         for text in (one[2]["human"],room[2]["talk"],one[3][0][2],room[3][0][2]):self.assertTrue(text.startswith(("ERROR","[10:00] 张三：ERROR")) and text.endswith("以上是网上找的例子") and len(text)<6000)
         self.assertEqual((one[2]["answer"][-6:],one[2]["tool"][-4:],L.short("abc",3)),("以上仅为示例","done","abc"))
 
+    def test_what_a_sentence_means_is_for_the_readers(self):
+        for said in ("从现在开始 CH3 的上限是 5 mW @ 780 nm","他叫小李、laser system: 找他。沙盒里装 pip 包也找他"):self.assertEqual(self.item("ou_1",said)[2]["human"],said)
+        with patch.object(L.threading,"Thread"):L.enqueue("om_9","ou_1","dm","这个先别记，数据还没有定")
+        self.assertTrue(L.INBOX.empty())
+
     def test_the_reason_of_a_failure_is_no_answer(self):
         body=json.dumps({"choices":[{"message":{"content":"额度用完了。\n"+L.FAILED}}]}).encode()
         class Reply:

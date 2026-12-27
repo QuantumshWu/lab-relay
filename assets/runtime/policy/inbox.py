@@ -23,7 +23,7 @@ import os
 from pathlib import Path
 import sqlite3
 import time
-from . import attachments,delivery,learning,live,room
+from . import attachments,delivery,feishu_link,learning,live,room
 
 log=logging.getLogger(__name__)
 FILE=Path("/opt/data/labtwin-inbox.sqlite3")
@@ -35,6 +35,10 @@ KEPT=7*86400  # Feishu can send a message again for hours. Its id is known for l
 TRIES=2  # A message that was under way at two crashes in a row may be the reason for them.
 PAGES=20
 BOX=STORE=None
+
+
+class Deleted(ValueError):
+    """Feishu does not have this message any more."""
 
 
 class Store:
@@ -104,6 +108,10 @@ class Row:
     told:set=field(default_factory=set)  # What the model knows that was said after it.
     looks:int=0
     calls:tuple=()  # The names in it.
+    said:str=""
+    files:list=field(default_factory=list)  # What came with it, as attachments.block() wants it.
+    around:tuple=("","","")  # What the robot puts before all of it, before its words and behind it. A command has nothing.
+    look:asyncio.Lock=field(default_factory=asyncio.Lock)
 
 
 @dataclass(eq=False)
@@ -115,7 +123,7 @@ class Place:
     line:list
     again:bool
     thread:str=""
-    rows:list=field(default_factory=list)  # Its files, as attachments.block() wants them.
+    only:list=None  # It is only read, into this list, and goes nowhere.
     arrived:float=field(default_factory=time.monotonic)
     given:bool=False  # It is for the robot.
     whole:asyncio.Event=field(default_factory=asyncio.Event)  # Hermes has read it, and there is something in it.
@@ -149,14 +157,16 @@ def quoted(event):
     return f'<quoted note="这条消息回复的是它">\n{attachments.plain(text)}\n</quoted>\n' if text else ""
 
 
-def came(event):
-    """The words of a message as they were when it came in, in the form of now()."""
-    try:
-        x=room.item(event.raw_message)
-        return room.words(x["msg_type"],x["body"]["content"],x["mentions"],event.message_id)
-    except Exception:
-        log.warning("The original of a message is not known")  # If it was changed before it came in, the model hears of that.
-        return ""
+def reads(row):
+    """A message as the model reads it."""
+    before,head,behind=row.around
+    files=[x for r in (*row.also,row) for x in r.files]
+    return "\n\n".join(x for x in (before,head+attachments.put(row.said,files),behind) if x)
+
+
+def calls(item):
+    """The people whom a message of the history names, in the form of one that comes in."""
+    return [{"key":x.get("key"),"name":x.get("name"),"id":{"open_id":x.get("id")}} for x in item.get("mentions") or []]
 
 
 class Box:
@@ -182,6 +192,10 @@ class Box:
         # They wait for the first connection.
         self.left=[Row(*r) for r in read("select mid,chat,created,event,asked,card,reaction,answer,tries,quiet from messages where open=1 order by created,rowid")]
         self.open={r.mid:r for r in self.left}
+        for r in self.left:
+            if r.answer:r.also=[self.open[mid] for mid in json.loads(r.answer).get("also",()) if mid in self.open]
+        joined={x.mid for r in self.left for x in r.also}
+        self.left=[r for r in self.left if r.mid not in joined]
         self.marked=[Row(m,reaction=r) for m,r in read("select mid,reaction from messages where open=0 and reaction<>''")]
         self.tasks=[json.loads(r[0]) for r in read("select note from tasks order by rowid")]
 
@@ -276,7 +290,7 @@ class Box:
         """The answer is written. From now on a break can only delay it."""
         row=self.open.get(mid)
         if row:
-            row.answer=json.dumps({"text":text,"files":list(files)},ensure_ascii=False)
+            row.answer=json.dumps({"text":text,"files":list(files),"also":[r.mid for r in row.also]},ensure_ascii=False)
             self.sending.add(mid)
             await self.save("update messages set answer=? where mid=?",row.answer,mid)
 
@@ -394,10 +408,6 @@ class Box:
         HERE.set(place)
         whole=False
         try:
-            if place.again and await self.withdrawn(row):
-                place.given=True
-                # Without a card nobody waits for a word about it.
-                return await self.tell(row,"这条消息已撤回，没有继续。") if row.card else self.close(row.mid)
             for pause in (0,3,10,None):
                 if pause is None or place.given:
                     place.given=True
@@ -405,7 +415,17 @@ class Box:
                     break
                 await asyncio.sleep(pause)
                 try:
-                    if data is None:data=await self.fetch(row)
+                    if place.again:
+                        try:now=await self.stands(row)
+                        except Exception:
+                            if data is None:raise
+                            now=False  # Without an answer of Feishu it counts as it came.
+                        if now is None:
+                            place.given=True
+                            return await self.taken_back(row)
+                        if now:
+                            delivery.recall(row).changed=data is not None
+                            await self.reword(row,data:=now)
                     await entry(self.adapter,data)
                     break
                 except Exception:
@@ -418,16 +438,79 @@ class Box:
             place.gone.set()
             for key in [k for k,v in self.lines.items() if v is place.line and not v]:self.lines.pop(key)
 
-    async def withdrawn(self,row):
-        try:return await self.now(row.mid) is None
-        except Exception:return False
+    # --- A message counts as it stands in Feishu ---
+
+    async def stands(self,row):
+        """Nobody tells the robot when somebody changes a message or takes it back. None: it was taken back. False: nothing has
+        changed. Else the event in which it would come now."""
+        import lark_oapi
+        from lark_oapi.api.im.v1 import P2ImMessageReceiveV1
+        try:
+            with feishu_link.brief():item=(await self.ask("messages/"+row.mid))["items"][0]
+        except Deleted:return None
+        if item.get("deleted"):return None
+        event=json.loads(row.event)
+        known=event["event"]["message"]
+        if "content" not in known:return await self.rebuild(item,self.talks.get(row.chat,["","","p2p"])[2])  # An older version has left no more than its id.
+        # A card is not changed by a person, but by its program, for as long as that runs. It was read when it was finished.
+        if not item.get("updated") or item.get("msg_type")=="interactive":return False
+        new={"message_type":item.get("msg_type"),"content":(item.get("body") or {}).get("content"),"mentions":calls(item),"update_time":item.get("update_time")}
+        def form(m):return room.words(m.get("message_type"),m.get("content"),m.get("mentions") or [],row.mid),list(attachments.resources(m.get("message_type"),m.get("content")))
+        if form(new)==form(known):return False
+        known.update(new)
+        return lark_oapi.JSON.unmarshal(json.dumps(event),P2ImMessageReceiveV1)
+
+    async def reword(self,row,data):
+        import lark_oapi
+        row.event=lark_oapi.JSON.marshal(data)
+        await self.save("update messages set event=? where mid=?",row.event,row.mid)
+
+    async def taken_back(self,row):
+        """Its author has done that. Without a card nobody waits for a word about it."""
+        if row.card:await self.tell(row,delivery.GONE)
+        else:self.close(row.mid)
+
+    async def renew(self,m):
+        """What has changed about a message of a round is a new word of its author. It is read anew, with its files, and takes its own
+        place there."""
+        row=self.open.get(m.mid)
+        if not row or not row.around[1]:return
+        async with row.look:
+            found=await asyncio.wait_for(asyncio.gather(*(self.stands(r) for r in (row,*row.also)),return_exceptions=True),4)
+            now,gone=found[0],[r for r,x in zip(row.also,found[1:]) if x is None]
+            if now is None:
+                row.said,row.around,m.gone,m.changed=live.by_gateway(live.BACK),("","",row.around[2]),True,False
+                for r in (row,*row.also):r.files=[]
+            else:
+                if now and not isinstance(now,BaseException):
+                    await self.read(row,now)
+                    await self.reword(row,now)
+                elif not gone:return
+                for r in gone:
+                    row.also.remove(r)
+                    self.close(r.mid)
+                m.changed=m.changed or m.seen
+            m.text=m.event.text=reads(row)  # Also if it is asked once more.
+            m.seen=False
+
+    async def read(self,row,data):
+        """As Hermes reads it. It goes nowhere from there."""
+        place=Place(row,"","",[],True,only=[])
+        data.event.message._labtwin_meant=True
+        async def enter():
+            HERE.set(place)
+            await type(self.adapter)._labtwin_entry(self.adapter,data)
+        await asyncio.create_task(enter())
+        event,=place.only
+        row.said,row.files=attachments.plain(event.text or "").strip(),await attachments.take_in(self.adapter,event)
 
     def meant(self,place,m,sender,is_bot):
         """It is for the robot. What only needs Feishu starts now, all at the same time."""
         if getattr(m,"chat_type","")=="group" and not self.adapter._mentions_self(m):return
         row=place.row
-        if row.reaction in ("","?") and not row.marking and not row.quiet:row.marking=live.spawn(self.mark(row))
         attachments.fetch_ahead(self.adapter,m)
+        if place.only is not None:return
+        if row.reaction in ("","?") and not row.marking and not row.quiet:row.marking=live.spawn(self.mark(row))
         live.spawn(self.adapter.get_chat_info(row.chat))
         if getattr(m,"chat_type","")=="group":
             place.news=live.spawn(room.at(self,row.chat,place.thread).news(getattr(sender,"open_id",None) or "",row))
@@ -457,9 +540,10 @@ class Box:
     async def hand(self,place,event):
         """It is complete. Its files go to the workspace at once, the message itself follows the ones before it."""
         row,line,adapter,told=place.row,place.line,self.adapter,None
+        if place.only is not None:return place.only.append(event)
         place.given=True
         event._labtwin_row=row
-        event.text=event._labtwin_said=attachments.plain(event.text or "").strip()
+        event.text=attachments.plain(event.text or "").strip()
         # Another robot asks like any member, but it does not steer the program and approves nothing.
         if live.command(event.text) and self.robot(getattr(event.source,"user_id",None) or ""):return self.close(row.mid)
         place.whole.set()
@@ -474,29 +558,26 @@ class Box:
             # That is for the model, like any other word.
             if not goes_on:stop,event.text=False,"stop"
         if not stop:
-            place.rows+=await attachments.take_in(adapter,event)
+            row.said,row.files=event.text,await attachments.take_in(adapter,event)
             await self.front(place)
             # In a group the next one may be meant for others. What has a card already gets its answer there.
             if place.kind in LOOSE and getattr(event.source,"chat_type","")=="dm" and not row.asked:
                 after=await self.follower(place)
                 if after:
-                    after.rows[:0]=place.rows
                     after.row.also+=[*row.also,row]
                     return
             if place.halt.is_set():return await self.tell(row,"已取消，没有执行。")
-            if place.rows:attachments.put(event,place.rows)
             if not live.command(event.text):
                 # A conversation goes on for weeks. Without it nobody knows which day "tomorrow" is.
-                event._labtwin_head=f"<sent>当地时间 {learning.stamp(row.created/1000)}（UTC{learning.local(row.created/1000):%z}）</sent>\n"+quoted(event)
-                event._labtwin_stands=came(event)
-                event.text=event._labtwin_head+event.text
-                event._labtwin_words=event.text
-                if row.quiet:event.text+="\n\n"+await room.at(self,row.chat,place.thread).own(row)
+                head=f"<sent>当地时间 {learning.stamp(row.created/1000)}（UTC{learning.local(row.created/1000):%z}）</sent>\n"+quoted(event)
+                before,behind="",await room.at(self,row.chat,place.thread).own(row) if row.quiet else ""
                 if place.news:
                     try:
                         said,told=await place.news
-                        event.text="\n\n".join(x for x in (said(),event.text) if x)
+                        before=said()
                     except Exception:log.warning("What was said in the group before is missing")
+                row.around=before,head,behind
+            event.text=reads(row)
         if live.command(event.text):self.once(row)
         HERE.set(None)
         await self.go(event)
@@ -574,22 +655,8 @@ class Box:
         answer=json.loads(content or b"{}")
         code=answer.get("code")
         if code in (None,99991400,230020):raise ConnectionError("Feishu is busy")
-        if code:raise ValueError(f"Feishu answered {code}")
+        if code:raise (Deleted if code==230110 else ValueError)(f"Feishu answered {code}")
         return answer.get("data") or {}
-
-    async def now(self,mid):
-        """The words of a message as Feishu has them now. None: it was taken back. Empty: nothing has changed. Nobody tells the
-        robot about either."""
-        item=(await self.ask("messages/"+mid))["items"][0]
-        if item.get("deleted"):return None
-        # A card is not changed by a person, but by its program, for as long as that runs. It was read when it was finished.
-        if not item.get("updated") or item.get("msg_type")=="interactive":return ""
-        return room.words(item.get("msg_type"),(item.get("body") or {}).get("content"),item.get("mentions") or [],mid)
-
-    async def fetch(self,row):
-        """The older version has left no more than the id of this message."""
-        item=(await self.ask("messages/"+row.mid)).get("items",[{}])[0]
-        return await self.rebuild(item,self.talks.get(row.chat,["","","p2p"])[2])
 
     async def rebuild(self,item,kind):
         """A message of the history in the form in which it would have come."""
@@ -602,14 +669,13 @@ class Box:
                 r=await self.adapter._run_blocking(self.adapter._client.contact.v3.user.get,GetUserRequest.builder().user_id(who).user_id_type("open_id").build())
                 self.meet(r.data.user)
             except Exception:log.warning("The author of an earlier Feishu message is only known by one id")
-        mentions=[{"key":x.get("key"),"name":x.get("name"),"id":{"open_id":x.get("id")}} for x in item.get("mentions") or []]
         return lark_oapi.JSON.unmarshal(json.dumps({"schema":"2.0","header":{"event_type":"im.message.receive_v1","create_time":item.get("create_time")},"event":{
             "sender":{"sender_type":"user","tenant_key":(item.get("sender") or {}).get("tenant_key") or "",
                       "sender_id":{"open_id":who,"union_id":self.other(who) or None}},
             "message":{"message_id":item.get("message_id"),"root_id":item.get("root_id"),"parent_id":item.get("parent_id"),
                        "thread_id":item.get("thread_id"),"create_time":item.get("create_time"),"update_time":item.get("update_time"),
                        "chat_id":item.get("chat_id"),"chat_type":kind,"message_type":item.get("msg_type"),
-                       "content":(item.get("body") or {}).get("content") or "{}","mentions":mentions}}}),P2ImMessageReceiveV1)
+                       "content":(item.get("body") or {}).get("content") or "{}","mentions":calls(item)}}}),P2ImMessageReceiveV1)
 
     def search(self,idents):
         """What Feishu has of the time without a connection. Messages that are known are passed over."""
@@ -676,13 +742,20 @@ class Box:
                 if row.quiet and delivery.holds(row.mid):continue  # Its turn is still at something else.
                 if not row.message:self.prove(row)
                 m,row.looks=delivery.recall(row),0
-                said=await delivery.anew(m,note["text"],note["files"])
+                try:now=await self.stands(row)
+                except (ValueError,LookupError):now=False  # It may not look.
+                except Exception:continue
+                if now is None:
+                    await self.taken_back(row)
+                    continue
+                said=now or await delivery.anew(m,note["text"],note["files"])
                 if said is None:continue
                 if said:
-                    # Nobody waits for it, and others have spoken since. The model has another look at all of it.
+                    # It reads otherwise now, or nobody waits for it and others have spoken since. The model has another look at all of it.
                     row.answer="";row.told.clear()
                     await self.save("update messages set answer='' where mid=?",row.mid)
-                    self.resume(row)
+                    also,row.also=row.also,[]
+                    for r in (*also,row):self.resume(r)
                     continue
                 await delivery.render(self.adapter,m,note["text"],note["files"])
                 if row.mid not in self.open:pause=5

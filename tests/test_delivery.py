@@ -61,7 +61,7 @@ def words(payload):
 class Rows(dict):
     """The inbox with a line for every message."""
     def get(self,mid,default=None):
-        return self.setdefault(mid,N(message=None,asked=0,card="",tries=0,rounds=0,answer="",quiet=False))
+        return self.setdefault(mid,inbox.Row(mid,said="算一个二能级系统拉比给我看？"))
 
 
 class Delivery(unittest.IsolatedAsyncioTestCase):
@@ -243,7 +243,7 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
         async def asked(row):
             before,row.asked=row.asked,1
             return bool(before)
-        self.box=N(open=Rows(),go=AsyncMock(),finished=AsyncMock(),close=Mock(),carded=Mock(),waits=Mock(),rest=Mock(),ask_card=asked)
+        self.box=N(open=Rows(),go=AsyncMock(),finished=AsyncMock(),close=Mock(),carded=Mock(),waits=Mock(),rest=Mock(),ask_card=asked,renew=AsyncMock())
         base=type(sys)("gateway.platforms.base")
         class SendResult(N):
             def __init__(self,success,message_id=None,error=None):super().__init__(success=success,message_id=message_id,error=error)
@@ -421,6 +421,12 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
             return [words(c.args[2]) for c in send.await_args_list],self.box.close.called,self.box.waits.called,[c.args[0].text for c in self.box.go.await_args_list]
         self.assertEqual(await turn([""],answer("是 6.07")),(["是 6.07"],True,False,[]))
         self.assertEqual(await turn([],answer("")),([],True,False,[]))  # It has nothing to say.
+        # Somebody has taken the question back. What was done for it is said, and otherwise only what became of it, where its card is.
+        for card,text,said in (("",'',None),("card","",d.GONE),("card","已设为 3 mW","已设为 3 mW"),("","已设为 3 mW","已设为 3 mW")):
+            m=d.message(event());m.gone,m.card_id=True,card
+            with self.subTest(card=card,text=text),patch.object(d,"render",new=AsyncMock()) as render:
+                await d.say(self.bot,m,text,[])
+                self.assertEqual([c.args[2] for c in render.await_args_list],[said] if said else [])
         self.assertEqual(await turn(["李四：是 6.07"],answer("是 6.07")),([],False,False,[event().text+"\n\n李四：是 6.07"]))  # Somebody was faster.
         self.assertEqual(await turn([ConnectionError()],answer("是 6.07")),([],False,True,[]))
         # Its files are not ready. Nothing is seen of it before they are.

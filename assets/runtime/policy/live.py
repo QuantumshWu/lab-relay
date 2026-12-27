@@ -13,6 +13,7 @@
 The model endpoint is on the same container's loopback interface. A random per-turn key links its state to the turn.
 """
 import asyncio
+import concurrent.futures
 import contextlib
 import contextvars
 import functools
@@ -132,7 +133,7 @@ def install_model_headers():
         if turn and not turn.finishing and isinstance(built.api_kwargs,dict):
             built.api_kwargs["extra_headers"]={**(built.api_kwargs.get("extra_headers") or {}),"X-LabTwin-Turn":turn.token,
                 "X-LabTwin-Place":"" if turn.cancelled else office.workspace_id(ctx),"X-LabTwin-Open":",".join(str(m.n) for m in turn.open() if m.seen),
-                "X-LabTwin-Quiet":",".join(str(m.n) for m in turn.open() if m.seen and m.quiet),"X-LabTwin-Reach":reach(turn,ctx),
+                "X-LabTwin-Quiet":",".join(str(m.n) for m in turn.open() if m.seen and m.quiet),"X-LabTwin-Gone":",".join(str(m.n) for m in turn.open() if m.seen and m.gone),"X-LabTwin-Reach":reach(turn,ctx),
                 **({"X-LabTwin-Holds":"1"} if unread(turn) else {}),**({"X-LabTwin-Stopped":"1"} if turn.cancelled else {})}
             built.api_kwargs["tools"]=manual(built.api_kwargs.get("tools") or [])
         return built
@@ -176,33 +177,22 @@ def rows(messages,note):
     return "\n".join(f'<added n="{m.n}">\n'+"".join(x+"\n" for x in note(m))+m.text.replace("</added","＜/added")+"\n</added>" for m in messages)
 
 
-CHANGED="发言人改了这条消息，现在是下面这样，以它为准。照原来那样写的回答对方没有收到，已经照原来的做了的照实说。"
-BACK="发言人已经撤回这条消息，内容不再提供。还没有照它做的就不要做，已经做了的照实说。"
+CHANGED="发言人改过这条消息，或者撤回了它带的图片、文件。这里写的是现在的样子，以它为准。照原来那样写的回答对方没有收到，已经照原来的做了的照实说。"
+BACK="发言人已经撤回这条消息，内容不再提供。还没有照它做的就不要再做。已经做了什么，就用一句话说明。什么都没有做，就把回答留空。"
 
 
 async def as_they_stand(messages):
-    """A message counts as it stands in Feishu, and nobody tells the robot when somebody changes one or takes it back. So it has a
-    look before the model reads on, before something starts on the PC, now and then while that runs, and before an answer goes
-    out. What has changed is a new word of its author."""
+    """A message counts as it stands in Feishu, with its files. So the robot has a look before the model reads on, before something
+    starts on the PC, now and then while that runs, and before an answer goes out. Without a connection it counts as it came."""
     from . import inbox
-    messages=[m for m in messages if hasattr(m.event,"_labtwin_head")]
-    if not messages or not inbox.BOX:return
-    try:found=await asyncio.wait_for(asyncio.gather(*(inbox.BOX.now(m.mid) for m in messages),return_exceptions=True),4)
-    except asyncio.TimeoutError:return  # Without a connection it counts as it came.
-    for m,words in zip(messages,found):
-        event=m.event
-        if words=="" or words==event._labtwin_stands or isinstance(words,BaseException):continue
-        before,head,rest=m.text.partition(event._labtwin_head)
-        text=by_gateway(BACK) if words is None else before+head+words+rest.removeprefix(event._labtwin_said)
-        m.changed=words is not None and (m.changed or m.seen)
-        event._labtwin_stands,event._labtwin_said,m.seen=words,words or "",False
-        m.text=event.text=event._labtwin_words=text  # Also if it is asked once more.
+    if inbox.BOX:await asyncio.gather(*(inbox.BOX.renew(m) for m in messages),return_exceptions=True)
 
 
 def look_again(turn):
     with delivery.GUARD:waiting=[] if turn.finishing else turn.open()
-    if turn.loop:
-        with contextlib.suppress(Exception):asyncio.run_coroutine_threadsafe(as_they_stand(waiting),turn.loop).result(5)
+    if not turn.loop or not waiting:return
+    looks=asyncio.run_coroutine_threadsafe(as_they_stand(waiting),turn.loop)
+    while not turn.cancelled and not concurrent.futures.wait([looks],.25).done:turn.alive=time.monotonic()  # A new picture takes a moment.
 
 
 def take(turn):
@@ -412,7 +402,7 @@ class Job:
             line,first=self.line,not self.ending
             self.ending=True
             if self.state=="待运行":
-                self.state="已结束"
+                self.state,self.result="已结束",{"error":"已结束，没有执行。"}
                 self.done.set()
         if self.kind in OUTSIDE:
             if first and self.state=="运行中":threading.Thread(target=self.halt,daemon=True).start()

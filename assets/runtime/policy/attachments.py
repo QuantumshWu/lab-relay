@@ -373,6 +373,8 @@ async def take_in(adapter,event):
     """The files of one message, as rows for block(). The message itself keeps nothing that Hermes would act on."""
     src=event.source;rows=[]
     if event.media_urls or getattr(raw_of(event),"message_type","")=="merge_forward":
+        from gateway.platforms.base import MessageType
+        event.message_type=MessageType.TEXT
         ctx={"user_id":src.user_id,"chat_id":src.chat_id,"chat_type":getattr(src,"chat_type",""),"thread_id":getattr(src,"thread_id",None) or "",
              "message_id":event.message_id,"platform":"feishu"}
         try:rows=await asyncio.wait_for(asyncio.to_thread(receive,ctx,event),240)
@@ -383,12 +385,9 @@ async def take_in(adapter,event):
     return rows
 
 
-def put(event,rows):
+def put(text,rows):
     """Files become words: where they are, and what the agent is shown of them."""
-    from gateway.platforms.base import MessageType
-    said=(event.text or "").strip()
-    event.text=(said or "（发言人只发了附件，没有写文字）")+"\n\n"+block(rows)
-    event.message_type=MessageType.TEXT
+    return (text or "（发言人只发了附件，没有写文字）")+"\n\n"+block(rows) if rows else text
 
 
 def card_text(payload):

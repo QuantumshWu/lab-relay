@@ -69,7 +69,7 @@ class Computer:
         while True:
             frame=bridge.outgoing.get()
             if frame["type"]=="cancel":STOP[frame["request_id"]]=now();continue
-            if frame["type"]=="over":continue
+            if frame["type"]=="rounds":continue
             threading.Thread(target=work,args=(frame,bridge),daemon=True).start()
     def off(self):
         SESSIONS.clear();self.bridge.close();self.server.shutdown();self.server.server_close()

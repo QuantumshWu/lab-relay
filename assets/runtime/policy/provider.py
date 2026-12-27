@@ -74,6 +74,7 @@ class Live:
         self.place=""  # Of the conversation. Nobody else continues its session.
         self.open=[0]  # The numbers of the messages that wait for an answer. The model has read all of them.
         self.quiet=[]  # Those of them that nobody waits for. An empty answer means that the robot says nothing.
+        self.gone=[]  # Those that were taken back. There need not be an answer either.
         self.reach=""  # What the person may use on the PC: nothing, the prepared "programs", or "all".
         self.holds=False  # Work for the round goes on that the model has not been told about at its end (live.py).
         self.to=0  # The one that the last step was for.
@@ -112,9 +113,9 @@ def flow(token,op="status"):
     pc=dict(getattr(globals().get("bridge"),"shown",{}))
     if op=="pc":return {"pc":pc}
     with ROUTE_LOCK:
-        if op in ("stop","close") and token in ROUTES and "bridge" in globals():bridge.over(ROUTES[token].place)
         if op=="close":
             ROUTES.pop(token,None)
+            rounds()
             return {}
         if op=="chat":return {"chat":so_far(ROUTES[token].rows if token in ROUTES else [])}
         if len(ROUTES)>256:
@@ -129,7 +130,13 @@ def flow(token,op="status"):
                 if one.request:
                     owner,key=one.request
                     owner.interrupt(key)
+            rounds()
         return {**r.view(),"helpers":{k:v.view() for k,v in r.helpers.items()},"stopped":r.stopped,"pc":pc}
+
+
+def rounds():
+    """For the PC, under the lock of the routes."""
+    if "bridge" in globals():bridge.rounds(sorted({r.place for r in ROUTES.values() if r.place and not r.stopped}))
 
 
 STOPPED={"role":"assistant","content":"已停止接收后续操作。"},"stop"
@@ -137,23 +144,29 @@ STOPPED={"role":"assistant","content":"已停止接收后续操作。"},"stop"
 
 def so_far(rows):
     """What the person and the robot have said to each other, for a sub-agent. Without the steps in between, their results and
-    what the robot itself has added to the words. What was only overheard is marked, it asks the robot for nothing."""
+    what the robot itself has added to the words. What was only overheard is marked, it asks the robot for nothing. Of a message that was
+    changed or taken back meanwhile only the last form counts."""
     import attachments
-    said=[]
-    def add(who,text):
+    said=[];at={}  # Where the words of a message stand, by its number in the round.
+    def add(who,text,n=None):
         text=re.sub(r"<attachments\b[^>]*>(.*?)</attachments>",r"Files:\1",text,flags=re.S)  # Their names, without the note for the robot.
         text=attachments.MARK.sub("",re.sub(r"\s*<(earlier|room|sent|delivery|gateway)\b[^>]*>.*?</\1>","",text,flags=re.S))
         text="\n".join(l for l in text.splitlines() if l.strip())
-        if text:said.append(who+": "+text)
+        if n in at:said[at.pop(n)]=""
+        if text:
+            if n is not None:at[n]=len(said)
+            said.append(who+": "+text)
     for r in rows:
         if r["role"]=="user":
-            for text in (_STILL.sub("",_ADDED.sub("",r["content"])),*_ADDED.findall(r["content"])):
-                add("not said to the robot" if "<room>" in text else "person",text)  # room.py adds that one below such words.
+            first=_STILL.sub("",_ADDED.sub("",r["content"])).strip()
+            if first:at.clear()  # A new round.
+            for n,text in (("0",first),*_ADDED.findall(r["content"])):
+                if text:add("not said to the robot" if "<room>" in text else "person",text,n)  # room.py adds that one below such words.
         elif r["role"]=="assistant":add("robot",re.split(r"(?m)^lab_\w+ ",r["content"])[0])
-    return re.sub(r"<(?=/?chat\b)","＜","\n\n".join(said)[-24_000:],flags=re.I)
+    return re.sub(r"<(?=/?chat\b)","＜","\n\n".join(filter(None,said))[-24_000:],flags=re.I)
 
 
-def routed_completion(body,token,open=None,place="",quiet=(),reach="",holds=False,stopped=False):
+def routed_completion(body,token,open=None,place="",quiet=(),reach="",holds=False,stopped=False,gone=()):
     if not token:return completion(body)
     flow(token)
     coder=bool(body.get("labtwin_coder"))
@@ -162,8 +175,14 @@ def routed_completion(body,token,open=None,place="",quiet=(),reach="",holds=Fals
     with ROUTE_LOCK:r=turn.helpers.setdefault(str(body.get("labtwin_task") or ""),Live()) if coder else turn
     r.step={}
     if open:turn.open=open
-    if not coder:turn.quiet,turn.reach,turn.holds=list(quiet),reach,holds
-    if place:turn.place=place
+    if not coder:turn.quiet,turn.gone,turn.reach,turn.holds=list(quiet),list(gone),reach,holds
+    if place:
+        with ROUTE_LOCK:
+            # A conversation has one round at a time. If the gateway breaks down, it closes nothing and asks again.
+            for other in ROUTES.values():
+                if other.place==place:other.place=""
+            turn.place=place
+            rounds()
     r.place=turn.place
     deadline=body.get("labtwin_deadline") if coder else None
     if deadline is not None and (type(deadline) not in (int,float) or deadline<=time.monotonic()):
@@ -213,6 +232,7 @@ class Bridge:
         self.tasks = {}  # On the PC, by request.
         self.shown = {}  # What each of them says and does.
         self.outgoing = queue.Queue()  # What is pending limits it.
+        self.told = []  # The conversations in the middle of a round, as the PC knows them.
         self.closed = False
 
     def exchange(self, payload):
@@ -310,9 +330,12 @@ class Bridge:
         with self.changed:
             if key in self.pending:self.outgoing.put({"type":"cancel","request_id":key})
 
-    def over(self,place):
-        """The round of this conversation has ended, however that came. What it has open on the PC only rests from now on."""
-        if place:self.outgoing.put({"type":"over","request_id":uuid.uuid4().hex,"scope":place})
+    def rounds(self,now):
+        """Which conversations are in the middle of a round, whenever that changes. What the others have open on the PC only
+        rests, and somebody else may need the device."""
+        if now!=self.told:
+            self.told=now
+            self.outgoing.put({"type":"rounds","places":now})
 
     def accept(self, frame):
         key = frame.pop("request_id")
@@ -358,8 +381,8 @@ class Bridge:
                 except queue.Empty:
                     continue
                 with self.changed:
-                    if frame["request_id"] not in self.pending:
-                        continue
+                    if "request_id" in frame and frame["request_id"] not in self.pending:
+                        continue  # Nobody waits for its answer any more.
                 send_frame(frame)
         finally:
             self.close()
@@ -390,7 +413,7 @@ def flatten(content):
 
 
 # Words that arrived during the task, and those that still wait after a summary (live.py), with what Hermes puts around them.
-_ADDED=re.compile(r"\s*(?:\[OUT-OF-BAND USER MESSAGE[^\n]*\n)?<added\b[^>]*>\n(.*?)\n</added>(?:\n\[/OUT-OF-BAND USER MESSAGE\])?",re.S)
+_ADDED=re.compile(r'\s*(?:\[OUT-OF-BAND USER MESSAGE[^\n]*\n)?<added(?: n="(\d+)")?[^>]*>\n(.*?)\n</added>(?:\n\[/OUT-OF-BAND USER MESSAGE\])?',re.S)
 _STILL=re.compile(r"\[STILL IN PROGRESS[^\n]*")
 
 
@@ -399,7 +422,7 @@ def asked(messages):
     said=[]
     for m in reversed(messages):
         if m["role"]!="user":continue
-        said+=_ADDED.findall(m["content"])[::-1]
+        said+=[text for _,text in _ADDED.findall(m["content"])][::-1]
         first=_ADDED.sub("",m["content"]).strip()
         if first or "<added" not in m["content"]:
             said.append(_STILL.sub("",first).strip());break
@@ -568,7 +591,7 @@ def completion(body):
         return {"role":"assistant","content":"未能确认本次执行结果。请核对工作文件，避免重复执行。"}, "stop"
     aside=not (flags["shell"] or flags["coder"] or live)  # An auxiliary call, such as this summary, has neither tools nor a turn.
     try:
-        reply,talk=ask(rows,{**flags,"silent":live.quiet} if live and live.quiet else flags,knowledge,live)
+        reply,talk=ask(rows,{**flags,**({k:v for k,v in (("silent",live.quiet),("gone",live.gone)) if v} if live else {})},knowledge,live)
     except TimeoutError:
         if aside:raise Unwritten()
         if flags["coder"]:raise CodingError("编程助手等待超时，请先检查已有结果。")
@@ -597,7 +620,7 @@ def spoken(reply,flags,answers,live):
     """The step of the model as Hermes stores it."""
     value,action=reply.get("value"),reply.get("action")
     to=live.aim(reply.get("to")) if live else 0
-    if not isinstance(value,str) or not value.strip() and not (action=="answer" and live and to in live.quiet):
+    if not isinstance(value,str) or not value.strip() and not (action=="answer" and live and to in (*live.quiet,*live.gone)):
         raise ValueError("no model output")
     # What the model says beside a step stays in the history. The gateway shows it below the message it is for.
     say=str(reply.get("say") or "").strip() or None
@@ -681,10 +704,10 @@ class Handler(BaseHTTPRequestHandler):
             if job:
                 if not isinstance(body,dict):return self.result({"error":"无效的工作请求。"},400)
                 pc=body.get("target") in ("computer","windows","mcp","instrument")
-                fields={"command","scope","actor","private","timeout",*(("target","op","task","folder","files","agent","chat") if pc else ("uid",))}
+                fields={"command","scope","actor","private","timeout",*(("target","op","task","folder","files","agent","chat","servers") if pc else ("uid",))}
                 if (set(body)!=fields or type(body["timeout"]) is not int
                     or (pc and (body["timeout"]!=0 or body["op"] not in ("run","wait","tell","stop") or not isinstance(body["files"],dict)
-                        or not all(isinstance(body[k],str) for k in ("folder","chat")) or body["agent"] not in ("","codex","claude") or not isinstance(body["task"],str) or not re.fullmatch("[a-f0-9]{8,64}",body["task"])))
+                        or not all(isinstance(body[k],str) for k in ("folder","chat")) or not isinstance(body["servers"],list) or body["agent"] not in ("","codex","claude") or not isinstance(body["task"],str) or not re.fullmatch("[a-f0-9]{8,64}",body["task"])))
                     or (not pc and (not 1<=body["timeout"]<=3600 or type(body["uid"]) is not int or not 20000<=body["uid"]<=59999))
                     or type(body["private"]) is not bool or not isinstance(body["command"],str)
                     or not 0<len(body["command"].encode())<=256*1024
@@ -705,9 +728,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.result({"ok":False,"error":str(report.get("error","报告编译未完成。"))[:4096]})
             ACTIVE.caller=self.connection
             ACTIVE.usage=None
-            waiting,quiet=([int(n) for n in (self.headers.get("X-LabTwin-"+k) or "").split(",") if n.isdigit()] for k in ("Open","Quiet"))
+            waiting,quiet,gone=([int(n) for n in (self.headers.get("X-LabTwin-"+k) or "").split(",") if n.isdigit()] for k in ("Open","Quiet","Gone"))
             msg, finish=routed_completion(body,self.headers.get("X-LabTwin-Turn"),waiting,self.headers.get("X-LabTwin-Place") or "",quiet,
-                self.headers.get("X-LabTwin-Reach") or "",self.headers.get("X-LabTwin-Holds")=="1",self.headers.get("X-LabTwin-Stopped")=="1")
+                self.headers.get("X-LabTwin-Reach") or "",self.headers.get("X-LabTwin-Holds")=="1",self.headers.get("X-LabTwin-Stopped")=="1",gone)
             usage=counted(ACTIVE.usage)
             stream=bool(body.get("stream"))
             fields={"id":"chatcmpl-"+uuid.uuid4().hex, "created":int(time.time()), "model":MODEL,

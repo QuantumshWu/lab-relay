@@ -30,7 +30,8 @@ pub(crate) fn on_this_pc(root:PathBuf,client:(String,String,Value),lease:std::fs
     // A robot that has not been renewed yet has no names for its tasks.
     let task=if req["task"].is_null(){own("request_id")}else{own("task")};
     let order=super::machine::Order{root,scope:text("scope")?,actor:text("actor")?,target,task,text:own("command"),chat:own("chat"),folder:own("folder").trim().into(),
-        files:req["files"].clone(),seconds:req["timeout"].as_u64().unwrap_or(180),client};
+        files:req["files"].clone(),seconds:req["timeout"].as_u64().unwrap_or(180),client,
+        servers:req["servers"].as_array().into_iter().flatten().filter_map(|s|s.as_str().map(str::to_owned)).collect()};
     super::machine::handle(order,req["op"].as_str().unwrap_or("run"),lease,given_up,preview)
 }
 /// `given_up`: nobody waits for the result any more. The container is removed. What runs on this PC itself goes on (machine.rs).

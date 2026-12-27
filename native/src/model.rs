@@ -199,8 +199,8 @@ fn named(step:Value)->Value{
     for key in ["seconds","limit"]{if step[key].is_u64(){out[key]=step[key].clone()}}
     out
 }
-/// Whether this is for a message that was only overheard in a group. Nobody waits for an answer to it, so it may be empty.
-fn overheard(request:&Value,step:&Value)->bool{request["silent"].as_array().is_some_and(|q|q.contains(&json!(addressee(step))))}
+/// Whether nobody waits for this answer, so that it may be empty: the message was only overheard in a group, or its author has taken it back.
+fn needless(request:&Value,step:&Value)->bool{["silent","gone"].iter().any(|k|request[*k].as_array().is_some_and(|q|q.contains(&json!(addressee(step)))))}
 /// The answer in the last words of the model. Codex is held to the form. Claude Code gets it as text and can put words around it.
 fn content(text:&str,request:&Value)->Res<Value>{
     let quiet=request["silent"].as_array().filter(|q|!q.is_empty());
@@ -211,7 +211,7 @@ fn content(text:&str,request:&Value)->Res<Value>{
     let mut obj=match form{Some(v)=>v,None if plain()=>json!({"value":text}),None=>return Err(INVALID.into())};
     // Most values of a review are JSON as text. An object says the same.
     let value=match &obj["value"]{Value::String(s)=>s.clone(),v @ (Value::Object(_)|Value::Array(_))=>v.to_string(),_=>String::new()};
-    if value.trim().is_empty()&&!overheard(request,&obj)||value.len()>=LARGEST{return Err(INVALID.into())}
+    if value.trim().is_empty()&&!needless(request,&obj)||value.len()>=LARGEST{return Err(INVALID.into())}
     (obj["action"],obj["value"],obj["say"])=(json!("answer"),json!(value),Value::Null);
     Ok(named(obj))
 }
@@ -300,19 +300,12 @@ fn step(kind:&str,custom:&str,settings:&Value,request:&Value,closed:&AtomicBool,
     let shown=|news:Value|if request["live"]==true&&(!learn&&request["coder"].is_null()||!news["away"].is_null()){preview(news)};
     let seconds=request["seconds"].as_u64().unwrap_or(SECONDS).min(SECONDS);
     let news=live_model::News{result,words:&words,media,heard};
-    // As long as a round goes on, its connections to the PC stay.
-    let scope=request["scope"].as_str().filter(|_|request["computer"]==true||request["mcp"]==true);
-    let round=|open:bool|if let Some(own)=scope{docker::machine::round(own,open)};
-    round(true);
-    let answer=session.client.step(&news,request,closed,seconds,&shown);
-    let over=answer.as_ref().map_or(true,|a|a["action"]=="answer");
-    round(!over);
-    let mut answer=answer?;
+    let mut answer=session.client.step(&news,request,closed,seconds,&shown)?;
     // The gateway plans the summary of a long conversation with it.
     if let Some(size)=session.client.size(){answer["usage"]=size}
     if let Some(id)=id{
         session.told=told;
-        let stays=if over{IDLE}else{BUSY};
+        let stays=if answer["action"]=="answer"{IDLE}else{BUSY};
         let surplus=WAITING.lock().unwrap().put(id,session,Instant::now(),stays);
         drop(surplus);
     }
@@ -477,15 +470,18 @@ fn multiplex(input:&mut impl BufRead,upstream:impl Write+Send,width:usize,
                 if closed.load(Ordering::Acquire)||!answer(request){break}
             });
         }
+        let mut told=Vec::<String>::new();
         let result=(||{
             while let Some(request)=read_frame(input)?{
+                if request["type"]=="rounds"{
+                    let now=request["places"].as_array().into_iter().flatten().filter_map(Value::as_str).map(Into::into).collect::<Vec<String>>();
+                    docker::machine::rounds(&told,&now);
+                    told=now;
+                    continue
+                }
                 let valid=is_id(&request["request_id"]).is_some();
                 if valid&&request["type"]=="cancel"{
                     if let Some(flag)=stops.lock().unwrap().get(request["request_id"].as_str().unwrap()){flag.store(true,Ordering::Release)}
-                    continue
-                }
-                if valid&&request["type"]=="over"{
-                    if let Some(own)=request["scope"].as_str(){docker::machine::round(own,false)}
                     continue
                 }
                 if !valid||!matches!(request["type"].as_str(),Some("completion"|"compile"|"job")){
@@ -503,6 +499,7 @@ fn multiplex(input:&mut impl BufRead,upstream:impl Write+Send,width:usize,
             Ok(())
         })();
         closed.store(true,Ordering::Release);
+        docker::machine::rounds(&told,&[]);
         for flag in stops.lock().unwrap().values(){flag.store(true,Ordering::Release)}
         drop(tx);
         drop(compile_tx);
@@ -673,6 +670,8 @@ mod tests{
         let nothing=r#"{"to":0,"files":[],"value":""}"#;
         assert!(content(nothing,&json!({})).is_err()&&content(nothing,&json!({"silent":[1]})).is_err());
         assert_eq!(content(nothing,&json!({"silent":[0]})).unwrap()["value"],"");
+        // Taken back by its author. Words without the form are still for them.
+        assert!(content(nothing,&json!({"gone":[0]})).unwrap()["value"]==""&&content(words,&json!({"gone":[0]})).is_ok());
         for (to,n) in [(r#""to":" 12","#,12),(r#""to":-1,"#,0),(r#""to":null,"#,0),("",0)]{
             assert_eq!(content(&format!(r#"{{{to}"files":[],"value":"完成"}}"#),&json!({})).unwrap()["to"],n,"{to}");
         }
@@ -831,9 +830,10 @@ model="private""#;
                 Ok(json!({"action":"answer","value":n.to_string()}))
             })
         });
-        // What the robot says about the end of a round needs no answer.
-        docker::machine::round("told-over",true);
-        requests.send(format!("{}\n",json!({"type":"over","request_id":"f".repeat(32),"scope":"told-over"})).into_bytes()).unwrap();
+        // Which conversations are in a round is said without a question, and needs no answer.
+        for places in [json!(["round-1","round-2"]),json!(["round-2"])]{
+            requests.send(format!("{}\n",json!({"type":"rounds","places":places})).into_bytes()).unwrap();
+        }
         for n in 0..5{
             let kind=if n==4{"compile"}else{"completion"};
             let req=json!({"type":kind,"n":n,"request_id":format!("{n:032x}")});
@@ -842,7 +842,8 @@ model="private""#;
         let mut ids=(0..5).map(|_|in_flight.recv_timeout(deadline).unwrap()).collect::<Vec<_>>();
         ids.sort();
         assert_eq!(ids,[0,1,2,3,4]);
-        assert!(!docker::machine::at_work("told-over"));
+        let at_work=docker::machine::at_work;
+        assert!(!at_work("round-1")&&at_work("round-2"));
         for n in (0..5).rev(){
             release[n].send(()).unwrap();
             let row=results.recv_timeout(deadline).unwrap();
@@ -851,6 +852,7 @@ model="private""#;
         }
         drop(requests);
         owner.join().unwrap().unwrap();
+        assert!(!at_work("round-2"));  // The robot is gone.
     }
 }
 

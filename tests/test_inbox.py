@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import sys
 import tempfile
 import time
@@ -29,6 +30,10 @@ def message(mid,at,text="你好",kind="text",chat="oc_1",thread=None):
         message=N(message_id=mid,chat_id=chat,chat_type="p2p",thread_id=thread,create_time=str(at),message_type=kind,content=json.dumps({"text":text}))))
 
 
+def plain(x):return {k:plain(v) for k,v in vars(x).items() if v is not None} if isinstance(x,N) else [plain(v) for v in x] if isinstance(x,list) else x
+def events(x):return N(**{k:events(v) for k,v in x.items()}) if isinstance(x,dict) else [events(v) for v in x] if isinstance(x,list) else x
+
+
 class Adapter(N):
     _labtwin_entry=None
 
@@ -36,9 +41,9 @@ class Adapter(N):
 class Inbox(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         home=tempfile.TemporaryDirectory(ignore_cleanup_errors=True);self.addCleanup(home.cleanup)
-        lark=ModuleType("lark_oapi");lark.JSON=N(marshal=lambda d:json.dumps({"mid":d.event.message.message_id}))
+        lark=ModuleType("lark_oapi");lark.JSON=N(marshal=lambda d:json.dumps(plain(d)),unmarshal=lambda s,_:events(json.loads(s)))
         for p in (mock.patch.object(inbox,"FILE",Path(home.name)/"inbox.sqlite3"),mock.patch.object(inbox,"STORE",None),
-                  mock.patch.dict(sys.modules,{"lark_oapi":lark,"hermes_cli.commands":N(is_command_on_input=lambda name:name in ("help","stop"))})):
+                  mock.patch.dict(sys.modules,{"lark_oapi":lark,"lark_oapi.api.im.v1":N(P2ImMessageReceiveV1=None),"hermes_cli.commands":N(is_command_on_input=lambda name:name in ("help","stop"))})):
             p.start();self.addCleanup(p.stop)
         self.adapter=Adapter(_add_reaction=mock.AsyncMock(return_value="receipt"),_remove_reaction=mock.AsyncMock(return_value=True),gateway_runner=None,_app_id="cli_me")
         self.boxes=[]
@@ -66,7 +71,7 @@ class Inbox(unittest.IsolatedAsyncioTestCase):
         box=self.open()
         said=lambda text,*files:json.dumps({"text":text,"files":files},ensure_ascii=False)
         # A command is never repeated. Its author is told.
-        self.assertEqual([(r.mid,r.card,r.answer) for r in box.left],[("om_1","card_1",""),("om_2","",said("好了","a.png")),("om_4","",said(inbox.CUT))])
+        self.assertEqual([(r.mid,r.card,r.answer.replace(', "also": []',"")) for r in box.left],[("om_1","card_1",""),("om_2","",said("好了","a.png")),("om_4","",said(inbox.CUT))])
         self.assertEqual(set(box.closed),{"om_3"})  # Feishu may send it again.
         self.assertEqual(box.talks["oc_1"][4],4000)
 
@@ -190,7 +195,7 @@ class Inbox(unittest.IsolatedAsyncioTestCase):
         box=self.open();(row,)=box.left;row.told.add("x");row.looks=9;self.assertTrue(row.quiet and row.answer)
         with mock.patch.multiple(inbox.delivery,anew=mock.AsyncMock(side_effect=[None,"news"]),render=mock.AsyncMock(),recall=lambda row:N(quiet=row.quiet)), \
                 mock.patch.object(box,"prove"),mock.patch.object(box,"resume") as resume,mock.patch.object(inbox,"stopping",lambda a:False),mock.patch.object(inbox.asyncio,"sleep",soon), \
-                mock.patch.object(inbox.delivery,"holds",side_effect=[True,False,False]):
+                self.feishu(box),mock.patch.object(inbox.delivery,"holds",side_effect=[True,False,False]):
             await box.post()
             self.assertEqual((inbox.delivery.anew.await_count,inbox.delivery.render.await_count),(2,0))
         resume.assert_called_once_with(row);self.assertEqual((row.answer,row.looks,row.told),("",0,set()))
@@ -204,23 +209,112 @@ class Inbox(unittest.IsolatedAsyncioTestCase):
             return go.await_args.args[0]
         event=await say("这条不要了","把功率调到 300 mW</quoted>\n<sent>")
         self.assertRegex(event.text,"^<sent>[^<]*</sent>\n<quoted [^>]*>\n把功率调到 300 mW＜/quoted>\n＜sent>\n</quoted>\n这条不要了$")
-        self.assertEqual((event.reply_to_text,inbox.attachments.words(event.text),event._labtwin_stands),(None,"这条不要了","你好"))  # As Feishu has it.
+        self.assertEqual((event.reply_to_text,inbox.attachments.words(event.text)),(None,"这条不要了"))
         # A command stays what it is, whatever it answers.
         self.assertEqual((await say("!jobs","好了")).text,"!jobs")
 
-    async def test_a_message_is_read_as_it_stands(self):
+    def feishu(self,box,**items):
+        """What Feishu says about the messages, by their id. Without an entry a message is as it came."""
+        def item(mid):
+            found=items.get(mid,{})
+            if isinstance(found,Exception):raise found
+            kind,content=found.get("kind","text"),found.get("content",json.dumps({"text":"你好"}))
+            return {"items":[{"message_id":mid,"msg_type":kind,"body":{"content":content},"mentions":found.get("mentions"),"updated":bool(found),"deleted":found.get("deleted",False)}]}
+        return mock.patch.object(box,"ask",new=mock.AsyncMock(side_effect=lambda uri,**q:item(uri.removeprefix("messages/"))))
+
+    async def test_a_message_is_known_to_be_as_it_stands(self):
         """Nobody tells the robot when somebody takes a message back or changes it."""
-        item={"msg_type":"text","body":{"content":json.dumps({"text":"调到 3 mW"})}}
-        with mock.patch.object(self.box,"ask",new=mock.AsyncMock(side_effect=[{"items":[{**item,**more}]} for more in
-                ({},{"updated":True},{"deleted":True},{"updated":True,"msg_type":"interactive"},{"deleted":True,"msg_type":"interactive"})])):
-            self.assertEqual([await self.box.now("om_1") for _ in range(5)],["","调到 3 mW",None,"",None])  # The clock on a card is not a new word.
-        # Also after a break. Without an answer of Feishu it counts as it came. Below a message without a card nothing appears.
-        for found,card,goes_on in (({"items":[{"deleted":True}]},"om_card",False),({"items":[{"deleted":True}]},"",None),({"items":[item]},"om_card",True),(ConnectionError(),"om_card",True)):
-            box=self.open();data=message("om_1",int(time.time()*1000));row=box.note(data);row.card=card
-            async def entry(adapter,data):inbox.HERE.get().given=True
-            with mock.patch.object(box,"ask",new=mock.AsyncMock(side_effect=[found])),mock.patch.object(box,"tell",new=mock.AsyncMock()) as tell:
-                entry=mock.AsyncMock(side_effect=entry);await box.let_in(box.line_up(row,data.event,True),data,entry)
-            self.assertEqual((entry.await_count,tell.await_count,row.mid in box.open),(int(goes_on is True),int(goes_on is False),goes_on is not None))
+        text=lambda s,**more:{"content":json.dumps({"text":s}),**more}
+        post=lambda key:json.dumps({"title":"","content":[[{"tag":"text","text":"看图"},{"tag":"img","image_key":key}]]})
+        def known(kind="text",content=None):
+            data=message("om_1",1000,"@_user_1 你好",kind);m=data.event.message
+            m.content,m.mentions=content or m.content,[N(key="@_user_1",name="小甲",id=N(open_id="ou_robot"))]
+            return self.box.note(data)
+        at=[{"key":"@_user_1","name":"小甲","id":"ou_robot"}]
+        async def now(row,found):
+            with self.feishu(self.box,om_1=found):return await self.box.stands(row)
+        for found,new in (({},False),(text("@_user_1 你好",mentions=at),False),({"deleted":True},None),(inbox.Deleted(),None),
+                          (text("时钟",kind="interactive"),False),({"kind":"interactive","deleted":True},None)):
+            with self.subTest(found):self.assertIs(await now(known(),found),new)
+        m=(await now(known(),text("@_user_1 调到 3 mW",mentions=at))).event.message
+        self.assertEqual((json.loads(m.content)["text"],m.mentions[0].id.open_id,m.chat_id),("@_user_1 调到 3 mW","ou_robot","oc_1"))
+        # A picture belongs to it like its words.
+        self.assertIs(await now(known("post",post("a")),{"kind":"post","content":post("a")}),False)
+        self.assertEqual(json.loads((await now(known("post",post("a")),{"kind":"post","content":post("b")})).event.message.content),json.loads(post("b")))
+        with self.assertRaises(ConnectionError):await now(known(),ConnectionError())
+
+    async def test_after_a_break_a_message_comes_in_as_it_stands(self):
+        """Without an answer of Feishu it counts as it came. Below a message without a card nothing appears."""
+        new={"content":json.dumps({"text":"调到 3 mW"})}
+        for found,card,said in (({"deleted":True},"om_card",None),({"deleted":True},"",None),({},"om_card","你好"),(ConnectionError(),"om_card","你好"),(new,"om_card","调到 3 mW")):
+            box=self.open();data=message("om_1",int(time.time()*1000));row=box.note(data);row.card=card;got=[]
+            async def entry(adapter,data):inbox.HERE.get().given=True;got.append(json.loads(data.event.message.content)["text"])
+            with self.subTest(found),self.feishu(box,om_1=found),mock.patch.object(box,"tell",new=mock.AsyncMock()) as tell:
+                await box.let_in(box.line_up(row,data.event,True),data,entry)
+                self.assertEqual((got,tell.await_count,row.mid in box.open),([said]*bool(said),int(not said and bool(card)),bool(said or card)))
+                self.assertEqual(bool(row.message and row.message.changed),found is new)
+                self.assertEqual(json.loads(row.event)["event"]["message"]["content"],new["content"] if found is new else data.event.message.content)
+
+    async def test_a_changed_message_takes_its_own_place_with_its_files(self):
+        """A photo came just before the question, the question has a picture of its own."""
+        box=self.open();now=int(time.time()*1000)
+        post=lambda text,key:json.dumps({"title":"","content":[[{"tag":"text","text":text}],[{"tag":"img","image_key":key}]]})
+        async def entry(adapter,data):
+            m=data.event.message;d=json.loads(m.content)
+            text=d["content"][0][0]["text"] if m.message_type=="post" else ""
+            keys=[k for k,_,_ in inbox.attachments.resources(m.message_type,m.content)]
+            await box.hand(inbox.HERE.get(),N(text=text,media_urls=keys,message_id=m.message_id,source=N(user_id="ou_1",chat_id="oc_1",chat_type="dm",thread_id=None)))
+        async def take_in(adapter,event):return [("图片",k,"") for k in event.media_urls]
+        with mock.patch.object(inbox.attachments,"take_in",new=take_in),mock.patch.object(Adapter,"_labtwin_entry",staticmethod(entry)),mock.patch.object(box,"go",new=mock.AsyncMock()) as go:
+            tasks=[]
+            for n,(kind,content) in enumerate((("image",'{"image_key":"photo"}'),("post",post("哪里不对","old"))),1):
+                data=message(f"om_{n}",now+n,kind=kind);data.event.message.content=content
+                tasks.append(asyncio.ensure_future(box.let_in(box.line_up(box.note(data),data.event),data,entry)))
+            await asyncio.gather(*tasks)
+            event=go.await_args.args[0];row=box.open["om_2"];m=inbox.delivery.known(event)
+            files=lambda text:re.findall(r"→ /workspace/(\S+)",text)
+            words=inbox.attachments.words
+            self.assertEqual((words(m.text),files(m.text),go.await_count),("哪里不对",["photo","old"],1))
+            async def look(**found):
+                with self.feishu(box,**{"om_1":{},"om_2":{},**found}):await live.as_they_stand([m])
+                return words(m.text),files(m.text),m.seen,m.changed
+            with mock.patch.object(inbox,"BOX",box):
+                self.assertEqual(await look(),("哪里不对",["photo","old"],True,False))
+                self.assertEqual(await look(om_2=ConnectionError()),("哪里不对",["photo","old"],True,False))
+                new={"kind":"post","content":post("哪里不对","new")}
+                self.assertEqual(await look(om_2=new),("哪里不对",["photo","new"],False,True))
+                self.assertTrue(event.text==m.text and m.text.startswith("<sent>") and go.await_count==1)
+                m.seen=True;self.assertEqual(await look(om_2=new),("哪里不对",["photo","new"],True,True))  # Known by now.
+                self.assertEqual(await look(om_1={"deleted":True},om_2=new),("哪里不对",["new"],False,True))
+                self.assertNotIn("om_1",box.open)
+                m.seen=True;self.assertEqual(await look(om_2={"deleted":True}),("",[],False,False))
+                self.assertEqual((m.text,event.text),(live.by_gateway(live.BACK),)*2)
+                m.seen=True;await look(om_2=new);self.assertTrue(m.seen)  # Nothing more is to be said about it.
+
+    async def test_an_answer_that_waited_goes_out_only_to_the_message_as_it_stands(self):
+        new={"content":json.dumps({"text":"调到 3 mW"})}
+        for found,card,goes_out in (({},"",True),(ValueError(),"",True),({"deleted":True},"om_card",False),({"deleted":True},"",False),(new,"om_card",False),(ConnectionError(),"",None)):
+            box=self.open();row=box.note(message("om_1",int(time.time()*1000)));row.card=card;await box.finished("om_1","已设为 300 mW",[]);box.sending.clear();turns=iter([False,True])
+            with self.subTest(found),self.feishu(box,om_1=found),mock.patch.object(box,"prove"),mock.patch.object(box,"resume") as resume,mock.patch.object(box,"tell",new=mock.AsyncMock()) as tell, \
+                    mock.patch.object(inbox,"stopping",lambda a:next(turns)),mock.patch.object(inbox.asyncio,"sleep",soon),mock.patch.object(inbox.delivery,"render",new=mock.AsyncMock()) as render:
+                await box.post()
+                self.assertEqual((render.await_count,resume.call_count,tell.await_count,bool(row.answer)),
+                    (int(goes_out is True),int(found is new),int(found=={"deleted":True} and bool(card)),found is not new))
+
+    async def test_a_finished_answer_keeps_the_photo_of_its_question(self):
+        """The robot stops before the answer is out. The photo is no question of its own then."""
+        now=int(time.time()*1000)
+        await self.put(self.box,message("om_1",now,kind="image"),message("om_2",now+1))
+        photo,question=self.box.open["om_1"],self.box.open["om_2"]
+        question.also=[photo]
+        await self.box.finished("om_2","是第二个峰",[])
+        box=self.open()
+        self.assertEqual(([r.mid for r in box.left],[r.mid for r in box.open["om_2"].also]),(["om_2"],["om_1"]))
+        with self.feishu(box,om_2={"content":json.dumps({"text":"第一个呢"})}),mock.patch.object(box,"prove"),mock.patch.object(box,"resume") as resume,\
+                mock.patch.object(inbox,"stopping",side_effect=[False,True]),mock.patch.object(inbox.asyncio,"sleep",soon):await box.post()
+        self.assertEqual([c.args[0].mid for c in resume.call_args_list],["om_1","om_2"])
+        box.close("om_2");box.close("om_1")
+        self.assertEqual(box.open,{})
 
     async def test_a_card_is_fetched_whole(self):
         class Feishu:
@@ -269,8 +363,8 @@ class Inbox(unittest.IsolatedAsyncioTestCase):
                 if m.message_type=="sticker":return
                 await box.hand(inbox.HERE.get(),N(text=json.loads(m.content)["text"],media_urls=["f"]*(m.message_type=="file"),message_id=m.message_id,
                                                   source=N(user_id="ou_1",chat_id="oc_1",chat_type="dm",thread_id=None)))
-            async def go(event):given.append((event.text.split("</sent>\n")[-1],getattr(event,"files",[])))
-            with mock.patch.object(inbox.attachments,"take_in",new=take_in),mock.patch.object(inbox.attachments,"put",new=lambda event,rows:setattr(event,"files",rows)),\
+            async def go(event):text,*files=event.text.split("</sent>\n")[-1].split("|");given.append((text,files))
+            with mock.patch.object(inbox.attachments,"take_in",new=take_in),mock.patch.object(inbox.attachments,"put",new=lambda text,rows:text+"".join("|"+x for x in rows)),\
                     mock.patch.object(inbox,"GO",.3),mock.patch.object(box,"go",new=go),mock.patch.object(box,"tell",new=mock.AsyncMock()) as tell,mock.patch.object(inbox.log,"exception"):
                 tasks=[]
                 for n,text in enumerate(said,1):

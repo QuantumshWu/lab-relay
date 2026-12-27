@@ -28,7 +28,7 @@ impl Robot{
     pub fn order(&self,target:&str,text:&str)->Order{
         static COUNT:std::sync::atomic::AtomicUsize=std::sync::atomic::AtomicUsize::new(0);
         Order{root:self.dir.clone(),scope:"scope".into(),actor:self.actor.clone(),target:target.into(),task:format!("{:032}",COUNT.fetch_add(1,Ordering::Relaxed)),text:text.into(),
-            chat:String::new(),folder:String::new(),files:Value::Null,seconds:0,client:("claude".into(),String::new(),Value::Null)}
+            chat:String::new(),folder:String::new(),files:Value::Null,seconds:0,client:("claude".into(),String::new(),Value::Null),servers:Vec::new()}
     }
     pub fn lease(&self)->fs::File{fs::File::create(self.dir.join("lease")).unwrap()}
     fn run(&self,target:&str,text:&str)->Res<Value>{run(&self.order(target,text))}
@@ -87,9 +87,9 @@ impl Drop for Robot{fn drop(&mut self){let _=fs::remove_dir_all(&self.dir);}}
 }
 #[test] fn a_conversation_is_at_work_as_long_as_its_round_goes_on(){
     assert!(!at_work("round-a"));
-    round("round-a",true);
+    rounds(&[],&["round-a".into()]);
     assert!(at_work("round-a")&&!at_work("round-b"));
-    round("round-a",false);
+    rounds(&["round-a".into()],&[]);
     assert!(!at_work("round-a"));
     // What goes on after the answer counts, what has ended does not.
     let work=Arc::new(Work::default());

@@ -120,11 +120,11 @@ def parts(text):
 def instrument(args,job=None,**kwargs):return on_pc("lab_instrument",args.get("request"),job)
 
 
-def order(job,op,text="-",files=None,folder="",agent="",said=""):
+def order(job,op,text="-",files=None,folder="",agent="",said="",servers=()):
     """A task on the PC, or a word to one that runs. The PC itself looks up what this person may do there."""
     actor,private=caller(job.ctx)
     return {"target":{"lab_computer":"computer","lab_host":"windows","lab_mcp":"mcp","lab_instrument":"instrument"}[job.kind],"op":op,"task":job.id,
-        "actor":actor,"private":private,"scope":office.workspace_id(job.ctx),"timeout":0,"command":text,"folder":folder,"files":files or {},"agent":agent,"chat":said}
+        "actor":actor,"private":private,"scope":office.workspace_id(job.ctx),"timeout":0,"command":text,"folder":folder,"files":files or {},"agent":agent,"chat":said,"servers":list(servers)}
 
 
 def on_pc(kind,text,job,given={},names=None):
@@ -148,7 +148,8 @@ def on_pc(kind,text,job,given={},names=None):
         agent=given.get("agent") or ""
         if agent not in ("","codex","claude"):raise office.Problem("请从本轮可用的编程助手中选择 Codex 或 Claude Code。")
         said=chat(ctx,given.get("chat")) if kind=="lab_computer" else ""
-        request=order(job,"run",text,files,str(given.get("folder") or ""),agent,said)
+        needs=[s for s in given.get("servers") or [] if isinstance(s,str)] if kind=="lab_computer" else []
+        request=order(job,"run",text,files,str(given.get("folder") or ""),agent,said,needs)
         live.remember(job)
     except office.Problem as e:return encode({"error":str(e)+"任务没有开始。"})
     except Exception:return encode({"error":"任务没有开始。请核对内容后再试。"})

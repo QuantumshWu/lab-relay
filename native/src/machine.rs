@@ -33,8 +33,6 @@ const MOST:usize=200;
 const KEPT:usize=64;
 /// A conversation goes on step by step. A shorter break belongs to its work.
 const BREAK:Duration=Duration::from_secs(120);
-/// So long after its last step a round counts as under way, if nobody has said that it is over.
-const ROUND:Duration=Duration::from_secs(1200);
 /// So much of what a script has printed is shown while it runs.
 const SO_FAR:usize=4000;
 /// A robot that has not been renewed yet asks for this time limit and takes less at once.
@@ -45,6 +43,8 @@ const EARLIER:u64=180;
 pub(super) struct Order{
     pub root:PathBuf,pub scope:String,pub actor:String,pub target:String,pub task:String,pub text:String,pub chat:String,
     pub folder:String,pub files:Value,pub seconds:u64,pub client:(String,String,Value),
+    /// The MCP servers that the task of a sub-agent needs.
+    pub servers:Vec<String>,
 }
 impl Order{
     pub fn allowed(&self)->bool{
@@ -201,18 +201,17 @@ pub(super) fn handle(order:Order,op:&str,lease:fs::File,closed:&AtomicBool,previ
     parcel(budget,&mut result);
     Ok(result)
 }
-/// The conversations whose round is under way: their model thinks, or waits for what it has begun. The model's answer and the
-/// robot itself say when one is over.
-static ROUNDS:Mutex<BTreeMap<String,Instant>>=Mutex::new(BTreeMap::new());
-/// At every step of the model, and at the end however that came (model.rs).
-pub(crate) fn round(scope:&str,open:bool){
+/// The conversations that are in the middle of a round. Only the robot knows that, and it says so whenever it changes.
+static ROUNDS:Mutex<BTreeSet<String>>=Mutex::new(BTreeSet::new());
+/// `before`: what it has said last. When its connection ends, nothing more is known.
+pub(crate) fn rounds(before:&[String],now:&[String]){
     let mut all=ROUNDS.lock().unwrap();
-    all.retain(|_,at|at.elapsed()<ROUND);
-    if open{all.insert(scope.into(),Instant::now());}else{all.remove(scope);}
+    for scope in before{all.remove(scope);}
+    all.extend(now.iter().cloned());
 }
 /// Whether this conversation is in the middle of a round, or something of it still runs here.
 pub(crate) fn at_work(scope:&str)->bool{
-    ROUNDS.lock().unwrap().get(scope).is_some_and(|at|at.elapsed()<ROUND)||
+    ROUNDS.lock().unwrap().contains(scope)||
         TASKS.lock().unwrap().iter().any(|e|e.scope==scope&&!e.work.done())
 }
 /// The other conversations of this robot on this PC, for somebody who may want the same device. Those at work: since when, and all
@@ -227,11 +226,7 @@ pub(crate) fn elsewhere(scope:&str,all:bool)->Value{
         v["since"]=json!(e.since);
         if e.work.done(){v["last"]=json!(e.about)}else if let Some(runs)=v["runs"].as_array_mut(){runs.push(json!(e.about))}
     }
-    for (of,(servers,since)) in &open{
-        let v=list.entry(of).or_insert_with(||json!({}));
-        if let Some(t)=since{v["rests_since"]=json!(t)}else if v["since"].is_null(){v["at_work"]=json!(true)}
-        v["mcp_open"]=json!(servers);
-    }
+    for (of,connections) in &open{list.entry(of).or_insert_with(||json!({}))["mcp_open"]=json!(connections);}
     for v in list.values_mut(){
         let none=v["runs"].as_array().is_none_or(Vec::is_empty);
         if let Some(v)=v.as_object_mut(){v.remove(if none{"runs"}else{"last"});}

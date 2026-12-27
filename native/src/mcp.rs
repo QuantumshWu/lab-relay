@@ -3,14 +3,16 @@
 use super::*;
 use base64::{Engine,engine::general_purpose::STANDARD};
 
-/// So long the servers may take to start. What is not up by then is listed as it is.
+/// So long a server may take to start for somebody who has named it.
 pub(super) const UP:Duration=Duration::from_secs(60);
+/// So long all of them have, if none is named. A device that is switched off must not hold up everything else.
+pub(super) const SOON:Duration=Duration::from_secs(10);
 /// By then Codex has named the servers that it starts.
 const NAMED:Duration=Duration::from_secs(1);
 const LATE:&str="电脑上的 MCP 没有及时回应。请稍后重试。";
 /// So much of a list or of a result is shown at once.
 const SHOWN:usize=48_000;
-const FORM:&str="Write {\"op\":\"list\"}, {\"op\":\"call\",\"server\":\"...\",\"tool\":\"...\",\"arguments\":{}}, {\"op\":\"read\",\"server\":\"...\",\"uri\":\"...\"}, {\"op\":\"start\",\"server\":\"...\"} or {\"op\":\"close\"}.";
+const FORM:&str="Write {\"op\":\"list\"}, {\"op\":\"call\",\"server\":\"...\",\"tool\":\"...\",\"arguments\":{}}, {\"op\":\"read\",\"server\":\"...\",\"uri\":\"...\"}, {\"op\":\"start\",\"server\":\"...\"}, {\"op\":\"close\"} or {\"op\":\"close\",\"connection\":\"...\"}.";
 const NO_READ:&str="Claude Code does not hand out resources here. Use a tool of the server that returns the data or saves it to a file, the agent codex if it is ready, or lab_computer.";
 const SILENT:&str="This client does not say what its tools take. A call with arguments that do not fit returns the words of the server about it, and lab_computer knows them.";
 const EARLIER:&str="Codex lists the tools that a server had when it connected. Those that a server shows later, for example after something was chosen there, can be called by the names it gives, and they are listed in a new connection after close if the server shows them at once.";
@@ -19,7 +21,9 @@ pub(super) const LEFT:&str="已不再等它的结果。它在别的程序或仪�
 /// The other servers have ended with it.
 pub(super) const CLOSED:&str="这个对话的 MCP 连接也随之关闭，各个服务自己记着的状态没有了，下次调用会重新打开。";
 pub(super) const KEPT:&str="A connection that is at work stays open: a call runs through it, or its conversation is not finished.";
-pub(super) const NOBODY:&str="No connection that rests has it open. A sub-agent at work or another program can hold the device.";
+pub(super) const GONE:&str="There is no connection of this name any more.";
+const WHICH:&str="Nothing has been closed. close ends a connection with all its servers: name one as also_open or mcp_open does, or none for those of this conversation.";
+const LATER:&str="One that is still starting shows its tools once it is up. Name it to wait for it.";
 const ABSENT:&str="The server is not there, so nothing has been called.";
 const STARTS:&str="已不再等它。它可能还在启动，过一会儿用 list 可以看到。";
 
@@ -127,14 +131,8 @@ impl Line{
             let Some(v)=self.asks("mcp_status",json!({}),Some(UP),over)?else{return Ok(None)};
             let all=v.map_err(|e|visible(&e))?["mcpServers"].as_array().cloned().unwrap_or_default();
             // Claude Code itself ends the start of a server that takes too long. Only what is named waits for that.
-            let starts=|s:&Value|s["status"]=="pending"&&(start.elapsed()<UP||!server.is_empty());
-            if !all.iter().any(|s|starts(s)&&(server.is_empty()||s["name"]==server)){
-                let name=|s:&Value|s["name"].as_str().unwrap_or("").to_owned();
-                let mut d=hold(&self.desk);
-                d.servers=all.iter().map(|s|(name(s),s["status"].as_str().unwrap_or("").to_owned())).collect();
-                d.down=all.iter().filter(|s|s["status"]=="failed").map(|s|(name(s),reason(s).unwrap_or("").to_owned())).collect();
-                return Ok(Some(all))
-            }
+            let starts=|s:&Value|s["status"]=="pending"&&if server.is_empty(){start.elapsed()<SOON}else{s["name"]==server};
+            if !all.iter().any(starts){return Ok(Some(all))}
             thread::sleep(Duration::from_millis(200));
         }
     }
@@ -261,28 +259,26 @@ impl Drop for Line{
     }
 }
 
-/// Before a sub-agent gets its words. What had not come up is tried once more, since whoever had the device may have let go of
-/// it. What starts has its time: Claude Code waits for that by itself, Codex would begin without it and tell its model nothing.
-/// Returns what is not there, and why.
-pub(super) fn ready(desk:&Arc<Mutex<Desk>>,order:&Order,work:&Work)->Res<BTreeMap<String,String>>{
+/// Before a sub-agent gets its words. The main agent knows which servers the task needs: they have their time to start, and one that
+/// had not come up is tried once more, since whoever had the device may have let go of it. Claude Code waits by itself for
+/// the others. Codex gives its model the tools of those that are up at each step, so a new one gets a moment for them.
+pub(super) fn ready(desk:&Arc<Mutex<Desk>>,order:&Order,work:&Work)->Res<()>{
     let line=Line{desk:desk.clone(),fresh:false,id:String::new(),left:true};
     let mut over=||work.stopped();
-    let missing=||hold(desk).missing();
-    for server in missing().keys(){if line.start(&order.scope,server,false,&mut over)?.is_none(){return Ok(missing())}}
+    for server in &order.servers{if line.start(&order.scope,server,false,&mut over)?.is_none(){return Ok(())}}
     loop{
         {
             let mut d=hold(desk);
             d.hear()?;
-            let waits=|(name,state):(&String,&String)|d.starts(name,false)&&(!state.is_empty()||d.born.elapsed()<NAMED);
-            if over()||!d.servers.iter().any(waits){break}
+            let waits=|(name,state):(&String,&String)|d.starts(name,order.servers.contains(name))&&(!state.is_empty()||d.born.elapsed()<NAMED);
+            if over()||!d.servers.iter().any(waits){return Ok(())}
         }
         work.show(json!({"words":[],"doing":"等 MCP 服务启动"}));
         thread::sleep(Duration::from_millis(50));
     }
-    Ok(missing())
 }
 /// Why a server has not come up, as Codex or as Claude Code says it.
-fn reason(s:&Value)->Option<&str>{s["toolsError"].as_str().or(s["error"].as_str())}
+pub(super) fn reason(s:&Value)->Option<&str>{s["toolsError"].as_str().or(s["error"].as_str())}
 /// The answer of the client to one request. None: the person has stopped it, or the right is gone.
 type Asked=Res<Option<Res<Value>>>;
 pub(super) fn serve(order:&Order,place:&Place,work:&Work,exit:&mut Value)->Res<Value>{
@@ -292,16 +288,18 @@ pub(super) fn serve(order:&Order,place:&Place,work:&Work,exit:&mut Value)->Res<V
     *exit=json!("done");
     let what=match own("op"){
         "close"=>{
-            // With the name of a server also what somebody else has left open.
+            // The one that is named, whoever has left it open, or all of this conversation.
+            let which=own("connection");
+            if which.is_empty()&&!server.is_empty(){*exit=json!("failed");return Ok(json!({"error":WHICH}))}
             let mut kept=false;
             let gone=out(|r|{
-                let meant=if server.is_empty(){r.scope==order.scope}else{r.alive()&&hold(&r.desk).open().contains(&server)};
+                let meant=if which.is_empty(){r.scope==order.scope}else{hold(&r.desk).name==which};
                 let stays=meant&&r.needed(&order.scope);
                 kept|=stays;
                 !meant||stays
             });
             let mut v=json!({"closed":gone.iter().map(|r|r.row(&order.scope)).collect::<Vec<_>>()});
-            if kept{v["note"]=json!(KEPT)}else if gone.is_empty()&&!server.is_empty(){v["note"]=json!(NOBODY)}
+            if kept{v["note"]=json!(KEPT)}else if gone.is_empty()&&!which.is_empty(){v["note"]=json!(GONE)}
             left(&mut v,gone.iter().flat_map(|r|hold(&r.desk).leave()).collect());
             return Ok(v)
         }
@@ -354,7 +352,7 @@ pub(super) fn serve(order:&Order,place:&Place,work:&Work,exit:&mut Value)->Res<V
     hold(&line.desk).questions.retain(|(of,q)|{let own=of==server;if own{asked.push(q.clone())}!own});
     if !asked.is_empty(){v["server_asked"]=json!(asked)}
     let mut more=if v["result"].is_null()&&hold(&line.desk).brief.get(server)==Some(&true){BRIEF.to_owned()}else{String::new()};
-    if line.fresh{v["connection"]=json!("new")}else if what=="list"{
+    if line.fresh{v["new_connection"]=json!(true)}else if what=="list"{
         let since=hold(&line.desk).born.elapsed().as_secs();
         more+=&format!(" The servers are those that this connection found {since} s ago. One that was set up since then, or has other settings now, is there after start.");
     }
@@ -400,8 +398,9 @@ fn listed(all:&[Value],server:&str,find:&str,silent:bool)->Value{
     let mut found=list(0);
     while detail<2&&json!(found).to_string().len()>SHOWN{detail+=1;found=list(detail)}
     let mut v=json!({"servers":found});
-    let client=if silent{SILENT}else{EARLIER};
-    v["note"]=json!(if detail>0{format!("Shortened. Name a server, or narrow it with find, to see what the tools take. {client}")}else{client.into()});
+    let starts=|s:&Value|matches!(s["runtimeStatus"].as_str().or(s["status"].as_str()),Some("starting"|"pending"));
+    let client=format!("{}{}",if silent{SILENT}else{EARLIER},if server.is_empty()&&all.iter().any(starts){format!(" {LATER}")}else{String::new()});
+    v["note"]=json!(if detail>0{format!("Shortened. Name a server, or narrow it with find, to see what the tools take. {client}")}else{client.clone()});
     // One that has not come up says why. There is nothing else to say about it.
     if !server.is_empty()&&v["servers"].as_array().is_some_and(|s|s.iter().any(|s|s["error"].is_string()&&s["tools"]==json!([]))){v["note"]=Value::Null}
     if v["servers"].as_array().is_some_and(Vec::is_empty){v["note"]=json!(if all.is_empty(){"No MCP server is set up in this client on the computer.".into()}
