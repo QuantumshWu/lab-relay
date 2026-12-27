@@ -124,13 +124,14 @@ def install_model_headers():
                 ctx=office.identity()
                 turn=delivery.find(ctx)
                 await_models(turn,agent)
+                if turn and not office.authorized(ctx):turn.cancelled=True  # The owner has taken the right away meanwhile.
                 if turn:hand_over(turn,kwargs)
             except office.Problem:await_models(None,agent,600)
             except Exception:log.warning("Words said during a running task wait for the next step")
         built=original(agent,**kwargs)
         if turn and not turn.finishing and isinstance(built.api_kwargs,dict):
             built.api_kwargs["extra_headers"]={**(built.api_kwargs.get("extra_headers") or {}),"X-LabTwin-Turn":turn.token,
-                "X-LabTwin-Place":office.workspace_id(ctx),"X-LabTwin-Open":",".join(str(m.n) for m in turn.open() if m.seen),
+                "X-LabTwin-Place":"" if turn.cancelled else office.workspace_id(ctx),"X-LabTwin-Open":",".join(str(m.n) for m in turn.open() if m.seen),
                 "X-LabTwin-Quiet":",".join(str(m.n) for m in turn.open() if m.seen and m.quiet),"X-LabTwin-Reach":reach(turn,ctx),
                 **({"X-LabTwin-Holds":"1"} if unread(turn) else {}),**({"X-LabTwin-Stopped":"1"} if turn.cancelled else {})}
             built.api_kwargs["tools"]=manual(built.api_kwargs.get("tools") or [])
@@ -243,14 +244,11 @@ def hand_over(turn,request):
 
 
 def addressed(adapter,event):
-    """A person who may use the robot has written this to it, in words."""
+    """A person who may use the robot has written this to it."""
     src=event.source
     if getattr(src,"is_bot",False) or getattr(event,"internal",False):return False
-    if getattr(event,"media_urls",None) or getattr(event,"media_types",None):return False
     raw=getattr(getattr(getattr(event,"raw_message",None),"event",None),"message",None)
     if not raw or not getattr(event,"message_id",None) or raw.message_id!=event.message_id:return False
-    # Files have been converted to text by attachments.py.
-    if getattr(raw,"message_type","text") not in ("text","post") and not getattr(event,"_labtwin_files",0):return False
     if getattr(raw,"chat_type","")=="group" and not adapter._mentions_self(raw):return False
     return office.authorized({"user_id":getattr(src,"user_id",""),"chat_id":getattr(src,"chat_id",""),"chat_type":getattr(src,"chat_type","")})
 
@@ -264,10 +262,17 @@ def mine(adapter,event):
             t.session==session and not t.finishing),key=lambda t:t.order)
 
 
+# What can be typed for the program itself. lab_shell.py carries it out.
+TYPED=re.compile(r"!run\s.*|!(?:bg|jobs|job|get|share)(?:\s.*)?|!hermes(?:\s+(?:status|apply|reload|rollback))?|!feishu|飞书自检|"
+                 r"!(?:共享记忆|待核实|(?:采纳|遗忘)\s+[0-9a-f]{16})|(?:确认|取消)\s+[0-9a-f]{8}",re.S)
+
+
 def command(text):
-    """A line for the program, not for the model."""
-    text=str(text or "").strip()
-    return text.startswith(("/","!","！")) or bool(re.fullmatch(r"(?:确认|取消)\s+[0-9a-f]{8}",text))
+    """A line that the program or Hermes knows as it stands. Everything else is for the model, whatever it begins with."""
+    text=attachments.words(text)
+    if not text.startswith("/"):return bool(TYPED.fullmatch(text))
+    from hermes_cli.commands import is_command_on_input
+    return is_command_on_input(text[1:].lower())
 
 
 def stops(text):
@@ -316,9 +321,11 @@ async def go_in(adapter,event):
         if await follow(adapter,event):return
     except Exception:log.exception("A Feishu message goes its normal way")
     known=event._labtwin_known=asyncio.Event()
+    at_it=lambda:getattr(adapter,"_session_tasks",{}).get(adapter._event_session_key(event))
+    before=at_it()
     await adapter._handle_message_with_guards(event)
-    task=getattr(adapter,"_session_tasks",{}).get(adapter._event_session_key(event))
-    if task and getattr(event,"_gateway_accepted",False):
+    task=at_it()
+    if task and task is not before:
         begun=asyncio.ensure_future(known.wait())
         await asyncio.wait([begun,task],return_when=asyncio.FIRST_COMPLETED)
         begun.cancel()

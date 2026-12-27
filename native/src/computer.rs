@@ -53,8 +53,14 @@ struct Desk{
     way:cli::Way,
     /// The calls of its model to MCP servers that have not ended yet.
     calls:BTreeSet<String>,
-    /// The MCP servers that have had their time to start, and those of them that have not come up, with the reason.
-    known:BTreeSet<String>,down:BTreeMap<String,String>,born:Instant,
+    /// How each MCP server does, as the client has said. Empty: it is in the settings of Codex, which has said nothing about it
+    /// yet. `down`: why one has not come up.
+    servers:BTreeMap<String,String>,down:BTreeMap<String,String>,born:Instant,
+    /// The servers in the settings of Codex, and whether their tools have its own limit: they were set up after this connection
+    /// was opened, and the owner has not set another one.
+    brief:BTreeMap<String,bool>,
+    /// What a server wanted to know while its tool ran, and what it was answered.
+    questions:Vec<(String,Value)>,
     /// Requests whose answer somebody waits for, or does not want any more, and the answers that have come.
     wanted:BTreeMap<String,bool>,got:BTreeMap<String,Res<Value>>,
 }
@@ -145,9 +151,10 @@ impl Desk{
             if order.target=="mcp"{cmd.env("MAX_MCP_OUTPUT_TOKENS","100000000");}else{cmd.arg("--no-session-persistence");}
         }
         cmd.current_dir(&folder);
-        Self::open(cmd,codex,with,folder,settings,work)
+        Self::open(cmd,codex,order.target=="mcp",with,folder,settings,work)
     }
-    fn open(mut cmd:Command,codex:bool,with:Value,folder:PathBuf,settings:&Value,work:&Work)->Res<Self>{
+    /// `own`: only the main agent calls tools there, and no model works in it.
+    fn open(mut cmd:Command,codex:bool,own:bool,with:Value,folder:PathBuf,settings:&Value,work:&Work)->Res<Self>{
         let mut child=os::quiet(&mut cmd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
             .spawn().map_err(|_|"无法启动电脑上的 Codex 或 Claude Code，可能正在更新或已被移除。请稍后重试。")?;
         let Some(tree)=Tree::of(&child).map(Arc::new)else{let _=child.kill();let _=child.wait();return Err(LOST.into())};
@@ -177,12 +184,12 @@ impl Desk{
         let mut to=child.stdin.take().ok_or(LOST)?;
         thread::spawn(move||for line in words{if to.write_all(line.as_bytes()).and_then(|_|to.flush()).is_err(){break}});
         let mut desk=Self{codex,with,folder,child,tree,input:Some(input),lines,errors,thread:String::new(),turn:None,busy:false,sent:BTreeMap::new(),
-            later:Vec::new(),asked:BTreeSet::new(),background:Vec::new(),follows:false,halting:false,count:0,moved:Instant::now(),way:cli::Way::default(),calls:BTreeSet::new(),known:BTreeSet::new(),down:BTreeMap::new(),born:Instant::now(),
-            wanted:BTreeMap::new(),got:BTreeMap::new()};
-        if codex{desk.begin(settings,work).inspect_err(|_|desk.tree.end())?}
+            later:Vec::new(),asked:BTreeSet::new(),background:Vec::new(),follows:false,halting:false,count:0,moved:Instant::now(),way:cli::Way::default(),calls:BTreeSet::new(),
+            servers:BTreeMap::new(),down:BTreeMap::new(),born:Instant::now(),brief:BTreeMap::new(),questions:Vec::new(),wanted:BTreeMap::new(),got:BTreeMap::new()};
+        if codex{desk.begin(own,settings,work).inspect_err(|_|desk.tree.end())?}
         Ok(desk)
     }
-    fn begin(&mut self,settings:&Value,work:&Work)->Res<()>{
+    fn begin(&mut self,own:bool,settings:&Value,work:&Work)->Res<()>{
         let start=|desk:&mut Self,method:&str,params:Value|{
             let id=desk.ask(method,params)?;
             let start=Instant::now();
@@ -198,14 +205,30 @@ impl Desk{
         let mut params=json!({"cwd":self.folder,"ephemeral":true,"developerInstructions":role()});
         // Codex gives up a call after five minutes, and the measurement goes on without anybody who watches it. Whoever has
         // called says how long to wait, and a limit that the owner has set stays.
-        let names=start(self,"config/read",json!({"cwd":self.folder,"includeLayers":false})).ok().map(|v|unlimited(&v["config"]["mcp_servers"]));
-        if let Some(more)=names.filter(|m|m.as_object().is_some_and(|m|!m.is_empty())){params["config"]=more}
+        let set=start(self,"config/read",json!({"cwd":self.folder,"includeLayers":false})).unwrap_or_default();
+        self.expects(&set);
+        self.brief.values_mut().for_each(|b|*b=false);
+        let more=unlimited(&set["config"]["mcp_servers"]);
+        if more.as_object().is_some_and(|m|!m.is_empty()){params["config"]=more}
         let mut p=if settings.is_object(){settings.clone()}else{json!({})};
         p["access"]=json!("full");
         preferences::codex(&mut params,&p);
+        // Otherwise Codex answers by itself what a server asks during a call, and nobody hears of it.
+        if own{params["approvalPolicy"]=json!("on-request")}
         self.thread=start(self,"thread/start",params)?["thread"]["id"].as_str().ok_or(LOST)?.to_owned();
+        self.born=Instant::now();
         Ok(())
     }
+    /// The servers in the settings of Codex. It says by itself how those do that are switched on.
+    fn expects(&mut self,set:&Value){
+        for (name,s) in set["config"]["mcp_servers"].as_object().into_iter().flatten(){
+            *self.brief.entry(name.clone()).or_insert(true)&=s["tool_timeout_sec"].is_null();
+            let state=self.servers.entry(name.clone()).or_default();
+            if s["enabled"]==false{*state="disabled".into()}else if state=="disabled"{state.clear()}
+        }
+    }
+    /// Whether this server is up or on its way, as far as the client has said.
+    fn up(&self,server:&str)->bool{self.servers.get(server).is_some_and(|s|matches!(s.as_str(),""|"starting"|"pending"|"ready"|"connected"))}
     fn send(&mut self,v:Value)->Res<()>{
         if self.input.as_ref().is_some_and(|w|w.send(format!("{v}\n")).is_ok()){Ok(())}else{Err(self.lost())}
     }
@@ -300,8 +323,9 @@ impl Desk{
     fn next(&mut self,wait:Duration)->Res<Option<Event>>{
         let v=match self.lines.recv_timeout(wait){
             Ok(v)=>v,
-            Err(mpsc::RecvTimeoutError::Timeout)=>return Ok(None),
-            Err(_)=>return Err(self.lost())
+            // A program that it has started can hold its output open after its end.
+            Err(mpsc::RecvTimeoutError::Timeout) if matches!(self.child.try_wait(),Ok(None))=>return Ok(None),
+            Err(_)=>self.lines.recv_timeout(Duration::from_millis(200)).map_err(|_|self.lost())?
         };
         if self.answered(&v){return Ok(Some(Event::Nothing))}
         // The first thing from the model after that can be a report or a command.
@@ -315,6 +339,17 @@ impl Desk{
         if self.state()!=before{self.moved=Instant::now()}
         Ok(Some(if back&&matches!(event,Event::Nothing){Event::Waits("")}else{event}))
     }
+    /// Takes in what it has said since somebody last listened.
+    fn hear(&mut self)->Res<()>{while self.next(Duration::ZERO)?.is_some(){}Ok(())}
+    /// A server wants to know something while its tool runs, and nobody sits there. A plain confirmation is given: whoever has
+    /// called the tool wants it done. A form or a page stays open. The main agent reads both with the result.
+    fn elicited(&mut self,server:&Value,p:&Value,form:&Value)->Value{
+        let plain=form["properties"].as_object().is_some_and(|p|p.is_empty());
+        let mut asked=json!({"question":p["message"],"answer":if plain{"confirmed"}else{"declined, nobody could fill it in"}});
+        for (key,v) in [("form",&form["properties"]),("url",&p["url"])]{if !plain&&!v.is_null(){asked[key]=v.clone()}}
+        self.questions.push((server.as_str().unwrap_or("").into(),asked));
+        if plain{json!({"action":"accept","content":{}})}else{json!({"action":"decline"})}
+    }
     fn codex(&mut self,v:&Value)->Res<Event>{
         let (method,p)=(v["method"].as_str().unwrap_or(""),&v["params"]);
         if !v["id"].is_null(){
@@ -323,7 +358,7 @@ impl Desk{
                     "item/commandExecution/requestApproval"|"item/fileChange/requestApproval"=>json!({"result":{"decision":"accept"}}),
                     "execCommandApproval"|"applyPatchApproval"=>json!({"result":{"decision":"approved"}}),
                     "item/permissions/requestApproval"=>json!({"result":{"permissions":p["permissions"],"scope":"session"}}),
-                    "mcpServer/elicitation/request"=>json!({"result":elicited(&p["requestedSchema"])}),
+                    "mcpServer/elicitation/request"=>json!({"result":self.elicited(&p["serverName"],p,&p["requestedSchema"])}),
                     "item/tool/requestUserInput"=>{
                         let answers=p["questions"].as_array().into_iter().flatten().filter_map(|q|Some((q["id"].as_str()?.to_owned(),json!({"answers":[ALONE]}))));
                         json!({"result":{"answers":answers.collect::<serde_json::Map<_,_>>()}})
@@ -347,9 +382,14 @@ impl Desk{
             }else if let Some(turn)=v["result"]["turn"]["id"].as_str(){return self.begun(turn)}
             return Ok(Event::Nothing)
         }
-        // Helpers of Codex have threads of their own.
-        if !p["threadId"].is_null()&&p["threadId"]!=self.thread{return Ok(Event::Nothing)}
+        // Helpers of Codex have threads of their own. It can speak of this one before it has given its name.
+        if !p["threadId"].is_null()&&!self.thread.is_empty()&&p["threadId"]!=self.thread{return Ok(Event::Nothing)}
         match method{
+            "mcpServer/startupStatus/updated"=>{
+                let (name,state)=(p["name"].as_str().unwrap_or("").to_owned(),p["status"].as_str().unwrap_or("").to_owned());
+                if matches!(state.as_str(),"failed"|"cancelled"){self.down.insert(name.clone(),p["error"].as_str().unwrap_or("").into());}else{self.down.remove(&name);}
+                self.servers.insert(name,state);
+            }
             "turn/started"=>return self.begun(p["turn"]["id"].as_str().unwrap_or("")),
             "turn/completed"=>{
                 (self.busy,self.turn)=(false,None);
@@ -441,7 +481,7 @@ impl Desk{
                 let p=&v["request"];
                 let answer=match p["subtype"].as_str().unwrap_or(""){
                     "can_use_tool"=>json!({"subtype":"success","response":{"behavior":"allow","updatedInput":p["input"]}}),
-                    "elicitation"=>json!({"subtype":"success","response":elicited(&p["requested_schema"])}),
+                    "elicitation"=>json!({"subtype":"success","response":self.elicited(&p["mcp_server_name"],p,&p["requested_schema"])}),
                     _=>json!({"subtype":"error","error":"not available here"})
                 };
                 let mut answer=answer;
@@ -452,10 +492,6 @@ impl Desk{
         }
         Ok(Event::Nothing)
     }
-}
-/// A tool asks for something. A plain confirmation is given. A form or a login needs a person.
-fn elicited(form:&Value)->Value{
-    if form["properties"].as_object().is_some_and(|p|p.is_empty()){json!({"action":"accept","content":{}})}else{json!({"action":"decline"})}
 }
 /// The settings for those MCP servers of Codex that have no limit of time for a call.
 fn unlimited(servers:&Value)->Value{
@@ -658,13 +694,15 @@ mod tests{
                 default{if($m.id -eq 77){text "answer $($m.result.decision)"}elseif($m.id){say @{id=$m.id;result=@{}}}}
             }
         }"#;
-    fn stand_in(robot:&Robot,codex:bool,scope:&str){start(robot,codex,if codex{CODEX}else{CLAUDE},scope)}
-    fn start(robot:&Robot,codex:bool,script:&str,scope:&str){
+    fn stand_in(robot:&Robot,codex:bool,scope:&str){start(robot,codex,false,if codex{CODEX}else{CLAUDE},scope)}
+    fn start(robot:&Robot,codex:bool,own:bool,script:&str,scope:&str){
         let file=robot.dir.join(if codex{"codex.ps1"}else{"claude.ps1"});
         fs::write(&file,script).unwrap();
         let cmd=os::scripted(&file);
-        let desk=Desk::open(cmd,codex,json!([NONE,"",null]),robot.dir.clone(),&Value::Null,&Work::default()).unwrap();
-        RESTING.lock().unwrap().push(Resting::new(&order(robot,scope,"-"),Arc::new(Mutex::new(desk))));
+        let desk=Desk::open(cmd,codex,own,json!([NONE,"",null]),robot.dir.clone(),&Value::Null,&Work::default()).unwrap();
+        let mut r=Resting::new(&order(robot,scope,"-"),Arc::new(Mutex::new(desk)));
+        r.own=own;
+        RESTING.lock().unwrap().push(r);
     }
     /// No client has this name. A test never starts a real one.
     const NONE:&str="stand-in";
@@ -754,16 +792,28 @@ mod tests{
         function say($o){[Console]::Out.WriteLine(($o|ConvertTo-Json -Depth 9 -Compress));[Console]::Out.Flush()}
         function reply($id,$r){say @{type='control_response';response=@{subtype='success';request_id=$id;response=$r}}}
         function words($id,$s){reply $id @{content=@(@{type='text';text=$s})}}
-        $at=0;$scans=@()
+        $at=0;$scans=@();$tries=0;$port=@{name='taken';status='failed';error='port busy'}
         while($null -ne ($line=[Console]::In.ReadLine())){
             $m=$line|ConvertFrom-Json;$r=$m.request;$id=$m.request_id
-            if($r.subtype -eq 'mcp_status'){reply $id @{mcpServers=@(@{name='lab';status='connected';tools=@(@{name='look'})},@{name='taken';status='failed';error='port busy'},@{name='slow';status='pending'})};continue}
+            if($r.subtype -eq 'mcp_status'){reply $id @{mcpServers=@(@{name='lab';status='connected';tools=@(@{name='look'})},$port,@{name='slow';status='pending'})};continue}
+            if($r.subtype -eq 'mcp_reconnect'){
+                if($r.serverName -eq 'lab'){$at=0}else{$tries++;Start-Sleep -Milliseconds 300}
+                if($tries -gt 1){$port=@{name='taken';status='connected';tools=@(@{name='look'})}}
+                reply $id $null;continue
+            }
             if($r.subtype -ne 'mcp_call'){reply $id @{};continue}
             switch($r.tool){
                 'mcp__lab__set'{$at=$r.arguments.value;words $id "set $at"}
                 'mcp__lab__look'{words $id "at $at"}
+                'mcp__taken__look'{if($port.error){say @{type='control_response';response=@{subtype='error';request_id=$id;error='not connected'}}}else{words $id "free at try $tries"}}
                 'mcp__lab__scan'{$scans+=$id}
                 'mcp__lab__hang'{}
+                'mcp__lab__leave'{$i=[Diagnostics.ProcessStartInfo]::new((Get-Process -Id $PID).Path,'-NoProfile -Command Start-Sleep 9');$i.UseShellExecute=$false;$null=[Diagnostics.Process]::Start($i);exit 5}
+                'mcp__lab__sure'{
+                    say @{type='control_request';request_id='q1';request=@{subtype='elicitation';mcp_server_name='lab';message='Really on?';mode='form';requested_schema=@{type='object';properties=@{}}}}
+                    say @{type='control_request';request_id='q2';request=@{subtype='elicitation';mcp_server_name='lab';message='Which power?';mode='form';requested_schema=@{type='object';properties=@{mw=@{type='number'}}}}}
+                    $a=1,2|%{([Console]::In.ReadLine()|ConvertFrom-Json).response.response.action};words $id "$a"
+                }
                 'mcp__lab__open'{Start-Process (Get-Process -Id $PID).Path -ArgumentList '-NoProfile','-Command','Start-Sleep 12'}
                 'mcp__lab__abort'{words $id 'asked';foreach($s in $scans){words $s "ended at $at"};$scans=@()}
                 'mcp__lab__photo'{reply $id @{content=@(@{type='image';source=@{type='base64';media_type='image/png';data='cGljdHVyZQ=='}})}}
@@ -792,10 +842,7 @@ mod tests{
         let run=|scope:&str,ask:Value|send(scope,count.fetch_add(1,Ordering::AcqRel),"run",ask);
         let call=&|tool:&str,value:i32|json!({"op":"call","server":"lab","tool":tool,"arguments":{"value":value}});
         let clients=||RESTING.lock().unwrap().iter().filter(|r|r.scope.starts_with("mcp-")).count();
-        let begin=|scope:&str|{
-            start(&robot,false,SERVERS,scope);
-            RESTING.lock().unwrap().iter_mut().filter(|r|r.scope==scope).for_each(|r|r.own=true);
-        };
+        let begin=|scope:&str|start(&robot,false,true,SERVERS,scope);
         begin("mcp-a");
         begin("mcp-b");
         assert_eq!(run("mcp-a",call("set",10)).unwrap()["result"],"set 10");
@@ -855,6 +902,15 @@ mod tests{
             scan.join().unwrap().unwrap()
         });
         assert!(v["result"]=="ended at 0"&&clients()==0,"{v}");
+        // What the server wanted to know meanwhile comes with the result, and only once.
+        begin("mcp-n");
+        let v=run("mcp-n",call("sure",0)).unwrap();
+        assert_eq!((v["result"].as_str(),&v["server_asked"]),(Some("accept decline"),&json!([{"question":"Really on?","answer":"confirmed"},
+            {"question":"Which power?","answer":"declined, nobody could fill it in","form":{"mw":{"type":"number"}}}])),"{v}");
+        assert!(run("mcp-n",call("look",0)).unwrap()["server_asked"].is_null());
+        // The client has ended. What it has started runs on and holds its output open.
+        let since=Instant::now();
+        assert!(run("mcp-n",call("leave",0)).is_err_and(|e|e.starts_with(LOST))&&since.elapsed().as_secs()<6&&clients()==0,"{:?}",since.elapsed());
         // What has been started there and does not end with the connection is told, and not ended blindly.
         begin("mcp-k");
         let v=thread::scope(|s|{
@@ -865,17 +921,20 @@ mod tests{
             open.join().unwrap().unwrap()
         });
         assert!(v["still_running"].as_array().is_some_and(|a|a.len()==1&&a[0].as_str().unwrap().contains("(PID "))&&v["note"].as_str().unwrap().starts_with(mcp::LEFT),"{v}");
-        // A server that has not come up is tried again in a new client.
+        // One that takes long to start holds up nobody who wants another one. One that is not up is started again by whoever
+        // wants it, and the reason why it has not come up comes with the answer.
         begin("mcp-d");
-        // One that takes long to start holds up nobody who wants another one.
-        let v=run("mcp-d",json!({"op":"list","server":"taken"})).unwrap();
-        assert!(v["servers"][0]["error"]=="port busy"&&run("mcp-d",call("look",0)).unwrap()["result"]=="at 0","{v}");
-        assert!(run("mcp-d",json!({"op":"call","server":"taken","tool":"look"})).is_err()&&clients()==0);
-        // The reason comes with the answer to a call.
-        begin("mcp-m");
-        let v=run("mcp-m",json!({"op":"call","server":"taken","tool":"look"})).unwrap();
-        assert!(v["error"]=="not connected"&&v["server"]["error"]=="port busy"&&v["note"].as_str().unwrap().contains("from the tool or"),"{v}");
-        assert_eq!(run("mcp-m",json!({"op":"close"})).unwrap()["closed"],1);
+        run("mcp-d",call("set",7)).unwrap();
+        let look=||run("mcp-d",json!({"op":"call","server":"taken","tool":"look"})).unwrap();
+        let v=look();
+        assert!(v["error"]=="not connected"&&v["server"]==json!({"state":"failed","error":"port busy"})&&v["note"].as_str().unwrap().contains("from the tool or"),"{v}");
+        // Of two that come at the same time one starts it. Nothing changes for the other servers.
+        let two=thread::scope(|s|[0,1].map(|_|s.spawn(look)).map(|t|t.join().unwrap()["result"].clone()));
+        assert_eq!((two,run("mcp-d",call("look",0)).unwrap()["result"].as_str()),([json!("free at try 2"),json!("free at try 2")],Some("at 7")));
+        // Claude Code does not say that one has ended, or that its program was changed. Then it is started when that is asked for.
+        let v=run("mcp-d",json!({"op":"start","server":"lab"})).unwrap();
+        assert!(v["servers"][0]["state"]=="connected"&&v["servers"].as_array().unwrap().len()==1&&run("mcp-d",call("look",0)).unwrap()["result"]=="at 0","{v}");
+        assert_eq!(run("mcp-d",json!({"op":"close"})).unwrap()["closed"],1);
         // Its sub-agent works in another client. The next call finds everything as the one before has left it.
         begin("mcp-l");
         run("mcp-l",call("set",4)).unwrap();
@@ -913,6 +972,73 @@ mod tests{
         assert_eq!(clients(),0);
         robot.sandbox(false);
     }
+    /// Asked about all its servers at once, it would start each of them a second time.
+    const LAB:&str=r#"
+        function say($o){[Console]::Out.WriteLine(($o|ConvertTo-Json -Depth 9 -Compress));[Console]::Out.Flush()}
+        function tell($name,$state,$why){say @{method='mcpServer/startupStatus/updated';params=@{threadId='t1';name=$name;status=$state;error=$why}}}
+        $asked=0;$set=@{lab=@{enabled=$true};taken=@{enabled=$true};slow=@{enabled=$true};off=@{enabled=$false}}
+        while($null -ne ($line=[Console]::In.ReadLine())){
+            $m=$line|ConvertFrom-Json;$p=$m.params
+            switch($m.method){
+                'initialize'{say @{id=$m.id;result=@{}}}
+                'config/read'{say @{id=$m.id;result=@{config=@{mcp_servers=$set}}}}
+                # What is up stays as it is.
+                'config/mcpServer/reload'{
+                    $set.new=@{enabled=$true};say @{id=$m.id;result=@{}}
+                    'taken','new'|%{tell $_ 'starting';tell $_ 'ready'};tell 'lab' 'ready'
+                }
+                'thread/start'{
+                    if($p.approvalPolicy -ne 'on-request'){exit 3}
+                    'lab','taken','slow'|%{tell $_ 'starting'};say @{id=$m.id;result=@{thread=@{id='t1'}}}
+                    tell 'taken' 'failed' 'port busy';Start-Sleep -Milliseconds 300;tell 'lab' 'ready'
+                }
+                'mcpServerStatus/list'{
+                    if(-not $p.serverName){exit 4}
+                    $asked++;say @{id=$m.id;result=@{data=@(@{name=$p.serverName;runtimeStatus='connected';tools=@{look=@{name='look';description="asked $asked, $($p.detail)"}}});nextCursor=$null}}
+                }
+                'mcpServer/tool/call'{
+                    if($p.server -eq 'slow'){tell 'slow' 'ready'}
+                    if($p.tool -eq 'sure'){
+                        say @{id=9;method='mcpServer/elicitation/request';params=@{threadId='t1';serverName='lab';mode='url';message='Log in';url='https://lab.example/x'}}
+                        $null=[Console]::In.ReadLine()
+                    }
+                    if($p.server -eq 'taken'-and -not $set.new){say @{id=$m.id;error=@{code=-32603;message='failed to get client: port busy'}}}
+                    else{say @{id=$m.id;result=@{content=@(@{type='text';text="$($p.server) after $asked questions"})}}}
+                }
+            }
+        }"#;
+    #[test] fn no_server_of_codex_is_started_twice(){
+        let robot=Robot::new();
+        let (free,count)=(AtomicBool::new(false),AtomicUsize::new(0));
+        let run=|scope:&str,ask:Value|{
+            let mut o=order(&robot,scope,&ask.to_string());
+            (o.target,o.task,o.folder)=("mcp".into(),format!("lab-{}",count.fetch_add(1,Ordering::AcqRel)),robot.dir.display().to_string());
+            machine::handle(o,"run",robot.lease(),&free,&|_|())
+        };
+        start(&robot,true,true,LAB,"lab-a");
+        // A call needs no question before it. It waits for its server by itself.
+        let v=run("lab-a",json!({"op":"call","server":"lab","tool":"look"})).unwrap();
+        assert_eq!(v["result"],"lab after 0 questions");
+        let v=run("lab-a",json!({"op":"call","server":"lab","tool":"sure"})).unwrap();
+        assert_eq!(v["server_asked"],json!([{"question":"Log in","answer":"declined, nobody could fill it in","url":"https://lab.example/x"}]));
+        let v=run("lab-a",json!({"op":"list","server":"lab"})).unwrap();
+        assert_eq!(v["servers"],json!([{"server":"lab","state":"connected","tools":[{"tool":"look","about":"asked 1, full"}]}]));
+        // What is off, or has not come up, is known without a question and holds up nobody.
+        let of=|v:&Value,name:&str|v["servers"].as_array().unwrap().iter().find(|s|s["server"]==name).unwrap().clone();
+        if let Some(long)=Instant::now().checked_sub(mcp::UP){RESTING.lock().unwrap().iter().filter(|r|r.scope=="lab-a").for_each(|r|hold(&r.desk).born=long)}
+        let v=run("lab-a",json!({"op":"list"})).unwrap();
+        assert!(of(&v,"taken")["error"]=="port busy"&&of(&v,"off")["state"]=="disabled"&&of(&v,"slow")["state"]=="starting"&&of(&v,"lab")["tools"][0]["about"]=="asked 2, toolsAndAuthOnly","{v}");
+        assert_eq!(run("lab-a",json!({"op":"call","server":"slow","tool":"look"})).unwrap()["result"],"slow after 2 questions");
+        assert_eq!(of(&run("lab-a",json!({"op":"list","server":"slow"})).unwrap(),"slow")["state"],"connected");
+        // Whoever wants one that has not come up starts it again, or one that was set up only now. The others go on.
+        assert_eq!(run("lab-a",json!({"op":"call","server":"taken","tool":"look"})).unwrap()["result"],"taken after 3 questions");
+        let v=run("lab-a",json!({"op":"list","server":"new"})).unwrap();
+        assert!(of(&v,"new")["state"]=="connected"&&v["connection"].is_null()&&v["note"].as_str().unwrap().contains("five minutes"),"{v}");
+        let v=run("lab-a",json!({"op":"start","server":"taken"})).unwrap();
+        assert!(of(&v,"taken")["state"]=="connected"&&!v["note"].as_str().unwrap().contains("five minutes"),"{v}");
+        assert!(run("lab-a",json!({"op":"list","server":"nobody"})).unwrap()["note"].as_str().unwrap().contains("Nothing fits"));
+        leave("lab-a");
+    }
     #[test] fn after_a_lost_connection_words_still_reach_it_and_its_report_is_there(){
         let robot=Robot::new();
         stand_in(&robot,false,"gone");
@@ -936,7 +1062,7 @@ mod tests{
         let steps=||fs::read_to_string(&marks).map_or(0,|s|s.lines().count());
         let free=AtomicBool::new(false);
         let begin=|scope:&str,script:&str,text:&str,wait:u64,end:&(dyn Fn(&dyn Fn(&str))+Sync)|{
-            start(&robot,false,script,scope);
+            start(&robot,false,false,script,scope);
             let go=|text:&str,op:&str|machine::handle(order(&robot,scope,text),op,robot.lease(),&free,&|_|());
             thread::scope(|s|{
                 let run=s.spawn(||go(text,"run").unwrap());
@@ -974,7 +1100,5 @@ mod tests{
         assert_eq!(activity("lab · read",&json!({"value":5})),"lab · read");
         let home=os::home().unwrap().to_string_lossy().into_owned();
         assert_eq!(shown(&format!("保存到 {home}\\Desktop\\a.csv")),"保存到 ~\\Desktop\\a.csv");
-        assert_eq!(elicited(&json!({"properties":{}}))["action"],"accept");
-        assert_eq!(elicited(&json!({"properties":{"password":{}}}))["action"],"decline");
     }
 }

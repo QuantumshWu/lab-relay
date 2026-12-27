@@ -388,7 +388,6 @@ def put(event,rows):
     from gateway.platforms.base import MessageType
     said=(event.text or "").strip()
     event.text=(said or "（发言人只发了附件，没有写文字）")+"\n\n"+block(rows)
-    event._labtwin_files=True
     event.message_type=MessageType.TEXT
 
 

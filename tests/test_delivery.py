@@ -218,12 +218,16 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
         for message,text in ((said,said),(r"C:\Users\me 不可用，请重试。","编程助手当前不可用，请核对登录与额度。")):
             with self.assertRaises(p.CodingError) as e:ask({"action":"error","message":message},**coder)
             self.assertEqual(str(e.exception),text+"不要重复有副作用的任务。")
-        with patch.dict(os.environ,LABRELAY_GATEWAY="1"),patch.object(learning,"INBOX") as inbox,patch.object(learning.threading,"Thread"):
+        with patch.dict(os.environ,LABRELAY_GATEWAY="1"),patch.object(learning,"INBOX") as line,patch.object(learning.threading,"Thread"):
             question="实测 780 nm 激光的失谐为 2 MHz，记录下来。"
             for text in (said+hint,ask({"action":"error","code":"slow","message":"本机助手等待超时。"})[0]["content"]):learning.enqueue("om_1","ou_1","dm",question,text)
-            inbox.put_nowait.assert_not_called()
+            line.put_nowait.assert_not_called()
             learning.enqueue("om_1","ou_1","dm",question,"已记录。")
-            inbox.put_nowait.assert_called_once()
+            line.put_nowait.assert_called_once()
+        # A line for the program is no experience of the lab. A path is.
+        with patch.dict(sys.modules,{"hermes_cli.commands":N(is_command_on_input=lambda name:name=="help")}),patch.object(inbox,"BOX",None),patch.object(inbox.learning,"enqueue") as kept:
+            for text in ("/help","!run ls","/data/run3.csv 里有什么"):d.note(self.t,N(mid="om_1",text=text,event=None),"好")
+        self.assertEqual([c.args[3] for c in kept.call_args_list],["/data/run3.csv 里有什么"])
 
     async def asyncSetUp(self):
         d.TURNS.clear()

@@ -336,7 +336,7 @@ def register(ctx):
         handler=live.patient("lab_computer",computer),check_fn=lambda:True,default_platforms=("feishu",))
     for name,field,desc,func in [
         ("lab_host","command","A script on the computer this robot was set up on, for Windows PowerShell or, on a Mac, for zsh.",host),
-        ("lab_mcp","request",'The MCP servers that are set up on that computer. Use JSON {"op":"list"} first, then {"op":"call","server":"name","tool":"name","arguments":{}} or {"op":"read","server":"name","uri":"..."}. {"op":"close"} ends the connection.',mcp),
+        ("lab_mcp","request",'The MCP servers that are set up on that computer. Use JSON {"op":"list"} first, then {"op":"call","server":"name","tool":"name","arguments":{}} or {"op":"read","server":"name","uri":"..."}. {"op":"start","server":"name"} starts one that has ended, {"op":"close"} ends the connection.',mcp),
         ("lab_instrument","request",'A program that the owner of that computer has prepared. Use JSON {"op":"list"} first, then {"op":"run","program":"id","input":{}}.',instrument),
         ("lab_report","source",r"Typeset a complete self-contained XeLaTeX document. Default to article with \usepackage[short]{labtwin} or book with \usepackage{labtwin}. Follow a requested alternative template. Use pgfplots or TikZ for inline figures. Returns the PDF in files and the editable source as source_zip.",report)]:
         ctx.register_tool(name=name,toolset="lab_shell",schema={"name":name,"description":desc,"parameters":{

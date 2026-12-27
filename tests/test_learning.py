@@ -187,7 +187,7 @@ class Learning(unittest.TestCase):
 
     def test_what_somebody_keeps_private_is_not_read(self):
         with patch.object(L.threading,"Thread"):
-            for text in ("T2 = 3.2 ms，未发表，别记","!run ls","谢谢"):L.enqueue("om_1","ou_1","dm",text)
+            for text in ("T2 = 3.2 ms，未发表，别记","谢谢"):L.enqueue("om_1","ou_1","dm",text)
         self.assertTrue(L.INBOX.empty())
 
     def test_a_preference_stays_with_its_owner(self):

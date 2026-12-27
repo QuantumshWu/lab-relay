@@ -78,8 +78,9 @@ def on_admitted(platform="", text="", source=None, **kwargs):
     source=dict(source)
     if kwargs.get("message_id"):source["message_id"]=kwargs["message_id"]
     if __package__:
-        from . import attachments
-        text=attachments.BLOCK.sub("",text)  # A command may quote a file.
+        from . import attachments,live
+        text=attachments.words(text)  # A command may quote a file.
+        if not live.command(text):return None
     if __package__ and re.fullmatch(r"!(?:共享记忆|待核实|(?:采纳|遗忘)\s+[a-f0-9]{16})",text.strip()):
         from . import learning,audience
         from .feishu_actions import authorized
@@ -127,8 +128,7 @@ def on_admitted(platform="", text="", source=None, **kwargs):
     if re.match(r"^!(?:bg|jobs|job|get|share)(?:\s|$)",text):
         from .feishu_actions import workspace_command
         return {"action":"handled","reply":workspace_command(text,source)}
-    if not text.startswith(("!run ", "!run\n", "!run\r\n")):
-        return None
+    if not re.match(r"!run\s",text):return None
     from . import delivery,live
     from .feishu_actions import authorized
     if not authorized(source):return {"action":"handled"}

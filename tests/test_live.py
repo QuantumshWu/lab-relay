@@ -409,7 +409,8 @@ class Added(unittest.IsolatedAsyncioTestCase):
         self.state={"step":{},"to":0,"say":{}}
         for p in (patch.dict(os.environ,FEISHU_APP_ID="cli_lab"),patch.object(office,"authorized",return_value=True),patch.object(office,"identity",return_value=ASK),
                   patch.object(live,"control",side_effect=lambda turn,op="status":self.ops.append(op) or self.state),
-                  patch.dict(sys.modules,{"agent":N(),"agent.prompt_builder":N(steer_user_row=lambda text:{"role":"user","content":"[OUT-OF-BAND USER MESSAGE — of the user]\n"+text+"\n[/OUT-OF-BAND USER MESSAGE]"})})):
+                  # Hermes knows its own commands.
+                  patch.dict(sys.modules,{"hermes_cli.commands":N(is_command_on_input=lambda name:name in ("help","new","stop")),"agent":N(),"agent.prompt_builder":N(steer_user_row=lambda text:{"role":"user","content":"[OUT-OF-BAND USER MESSAGE — of the user]\n"+text+"\n[/OUT-OF-BAND USER MESSAGE]"})})):
             p.start();self.addCleanup(p.stop)
         self.ops=[]
         self.bot=N(_event_session_key=lambda e:"s",_mentions_self=lambda raw:"@" in raw.content,_handle_message_with_guards=AsyncMock())
@@ -423,9 +424,9 @@ class Added(unittest.IsolatedAsyncioTestCase):
         for k,v in {"session":"s","adapter":self.bot,"began":True,**state}.items():setattr(turn,k,v)
         return turn
 
-    async def write(self,text,mid=None,**who):
+    async def write(self,text,mid=None,kind="text",**who):
         mid=mid or "om_"+str(time.monotonic_ns())
-        raw=N(message_id=mid,message_type="text",chat_type="group",content="@")
+        raw=N(message_id=mid,message_type=kind,chat_type="group",content="@")
         event=N(text=text,message_id=mid,media_urls=[],media_types=[],raw_message=N(event=N(message=raw)),source=N(is_bot=False,**{**ASK,"message_id":mid,**who}))
         taken=await live.follow(self.bot,event)
         await asyncio.gather(*live.BACKGROUND)
@@ -439,7 +440,9 @@ class Added(unittest.IsolatedAsyncioTestCase):
 
     async def test_any_wording_reaches_the_running_answer_once_under_a_number(self):
         runs,waits=self.turn("om_1"),self.turn("om_2",began=False,waits=True)
-        said=["发图","谢谢","为什么用 RK4？","另一个任务：查文献","先别画了，改成 88 kHz","停在 88 kHz","停","停止。","stop","算了，不用算了"]
+        said=["发图","谢谢","为什么用 RK4？","另一个任务：查文献","先别画了，改成 88 kHz","停在 88 kHz","停","停止。","stop","算了，不用算了",
+              # Only what the program knows as it stands is a command.
+              "/停止","/stop。","/stop 这次扫描，别的继续","/data/run3.csv 里有什么","/继续","！先停一下","!重要：先别动激光","!run","确认 3fa9c1d2 这个编号是什么"]
         for text in said:self.assertTrue((await self.write(text))[0])
         self.assertEqual((waits.added,len({m.n for m in runs.added})),([],len(said)))
         # Every message shows at once that it has arrived, in a card of its own.
@@ -447,12 +450,14 @@ class Added(unittest.IsolatedAsyncioTestCase):
         row,=self.step(runs)
         self.assertEqual(re.findall('<added n="(\\d+)">\n(.*?)\n</added>',row["content"]),[(str(m.n),t) for m,t in zip(runs.added,said)])
         self.assertEqual(self.step(runs),[])
+        # So does what has been passed on to it from another chat.
+        self.assertTrue((await self.write("[转发的聊天记录] B 路没有输出",kind="merge_forward"))[0]);self.step(runs);runs.added.pop()
         with patch.object(sys,"path",[str(POLICY),*sys.path]):import provider
         self.assertEqual(provider.asked([{"role":"user","content":"算一下"},row]),"\n".join(["算一下",*said]))
         # The same message twice, another person, another chat, and commands.
         self.assertTrue((await self.write("发图",runs.added[0].event.message_id))[0])
         self.assertEqual(len(runs.added),len(said))
-        for text,who in (("发图",{"user_id":"ou_second"}),("发图",{"chat_id":"oc_other"}),("/new",{}),("!run ls",{}),("确认 3fa9c1d2",{}),("取消\n3fa9c1d2",{})):
+        for text,who in (("发图",{"user_id":"ou_second"}),("发图",{"chat_id":"oc_other"}),("/new",{}),("/HELP",{}),("!run ls",{}),("确认 3fa9c1d2",{}),("取消\n3fa9c1d2",{}),("飞书自检",{})):
             with self.subTest(text,**who):self.assertFalse((await self.write(text,**who))[0])
         runs.finishing=waits.finishing=True
         self.assertFalse((await self.write("发图"))[0])
@@ -507,7 +512,12 @@ class Added(unittest.IsolatedAsyncioTestCase):
             for text in ("量一下寿命","不用量了","/help"):
                 await live.go_in(self.bot,N(text=text,message_id="om_"+text,media_urls=[],raw_message=None,source=N(**ASK)))
                 self.assertEqual(known[-1],text if text!="/help" else "不用量了")
-        self.assertTrue(self.bot._session_tasks["s"].done())
+            self.assertTrue(self.bot._session_tasks["s"].done())
+            # What Hermes keeps for later begins no task. The one that works on is not waited for.
+            self.bot._session_tasks["s"]=works=asyncio.ensure_future(asyncio.sleep(9));self.addCleanup(works.cancel)
+            async def keep(event):event._gateway_accepted=True
+            self.bot._handle_message_with_guards=keep
+            await asyncio.wait_for(live.go_in(self.bot,N(text="另一件事",message_id="om_later",media_urls=[],raw_message=None,source=N(**ASK))),1)
 
     async def test_the_stop_command_ends_all_of_it(self):
         runs,waits=self.turn("om_1"),self.turn("om_2",began=False,waits=True)

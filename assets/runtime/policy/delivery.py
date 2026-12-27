@@ -535,10 +535,10 @@ def hand_in(turn,left):
 def note(turn,m,answer):
     """What was asked and answered goes to the review of the twin."""
     try:
-        from . import attachments,inbox,learning,room
+        from . import attachments,inbox,learning,live,room
         question,row=attachments.words(m.text),getattr(m.event,"_labtwin_row",None)
         channel="bot" if inbox.BOX and inbox.BOX.robot(turn.actor) else turn.channel
-        if question:learning.enqueue(m.mid,turn.actor,channel,room.names(question,row.calls) if row else question,answer,turn.checks,turn.person,row.created/1000 if row else None)
+        if question and not live.command(question):learning.enqueue(m.mid,turn.actor,channel,room.names(question,row.calls) if row else question,answer,turn.checks,turn.person,row.created/1000 if row else None)
     except Exception:log.warning("Twin review unavailable for this turn")
 
 

@@ -37,7 +37,8 @@ class Inbox(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         home=tempfile.TemporaryDirectory(ignore_cleanup_errors=True);self.addCleanup(home.cleanup)
         lark=ModuleType("lark_oapi");lark.JSON=N(marshal=lambda d:json.dumps({"mid":d.event.message.message_id}))
-        for p in (mock.patch.object(inbox,"FILE",Path(home.name)/"inbox.sqlite3"),mock.patch.object(inbox,"STORE",None),mock.patch.dict(sys.modules,{"lark_oapi":lark})):
+        for p in (mock.patch.object(inbox,"FILE",Path(home.name)/"inbox.sqlite3"),mock.patch.object(inbox,"STORE",None),
+                  mock.patch.dict(sys.modules,{"lark_oapi":lark,"hermes_cli.commands":N(is_command_on_input=lambda name:name in ("help","stop"))})):
             p.start();self.addCleanup(p.stop)
         self.adapter=Adapter(_add_reaction=mock.AsyncMock(return_value="receipt"),_remove_reaction=mock.AsyncMock(return_value=True),gateway_runner=None,_app_id="cli_me")
         self.boxes=[]
@@ -227,6 +228,35 @@ class Inbox(unittest.IsolatedAsyncioTestCase):
             await box.hand(place,N(text="/stop",media_urls=[],message_id=row.mid,source=N(user_id="ou_1",chat_id="oc_1",chat_type="dm",thread_id=None)))
         (call,)=go.await_args_list
         self.assertTrue(call.args[0].text.endswith("</sent>\nstop") and not live.command(call.args[0].text) and not tell.await_count)
+
+    async def test_files_go_with_the_next_message_that_is_whole(self):
+        """Hermes passes nothing on of a sticker, and a message can be lost on its way."""
+        async def take_in(adapter,event):return [event.message_id] if event.media_urls else []
+        async def write(*said):
+            box,given=self.open(),[]
+            async def entry(adapter,data):
+                m=data.event.message
+                if m.message_type=="lost":raise ConnectionError
+                if m.message_type=="sticker":return
+                await box.hand(inbox.HERE.get(),N(text=json.loads(m.content)["text"],media_urls=["f"]*(m.message_type=="file"),message_id=m.message_id,
+                                                  source=N(user_id="ou_1",chat_id="oc_1",chat_type="dm",thread_id=None)))
+            async def go(event):given.append((event.text.split("</sent>\n")[-1],getattr(event,"files",[])))
+            with mock.patch.object(inbox.attachments,"take_in",new=take_in),mock.patch.object(inbox.attachments,"put",new=lambda event,rows:setattr(event,"files",rows)),\
+                    mock.patch.object(inbox,"GO",.3),mock.patch.object(box,"go",new=go),mock.patch.object(box,"tell",new=mock.AsyncMock()) as tell,mock.patch.object(inbox.log,"exception"):
+                tasks=[]
+                for n,text in enumerate(said,1):
+                    kind=text if text in ("file","sticker","lost") else "text"
+                    data=message(f"om_{n}",int(time.time()*1000)+n,"" if kind!="text" else text,kind);row=box.note(data)
+                    tasks.append(asyncio.ensure_future(box.let_in(box.line_up(row,data.event),data,entry)));await real(.05)
+                await asyncio.gather(*tasks)
+            return given,[c.args[1] for c in tell.await_args_list]
+        alone,together=("",["om_1"]),[("读一下",["om_1"])]
+        with mock.patch.object(inbox.asyncio,"sleep",lambda t:real(min(t,.02))):
+            for said,given in ((("file","读一下"),together),(("file","sticker","读一下"),together),(("file","sticker"),[alone]),(("file","/help"),[alone,("/help",[])]),
+                               (("file","/data/run3.csv 里有什么"),[("/data/run3.csv 里有什么",["om_1"])])):
+                with self.subTest(said):self.assertEqual(await write(*said),(given,[]))
+            self.assertEqual(await write("file","lost"),([alone],["这条消息没有完整收到，请重发一次。"]))
+            self.assertEqual((await write("file","lost","读一下"))[0],together)
 
     async def test_who_wrote_first_comes_first(self):
         rows=[self.box.note(message(f"om_{n}",n*1000)) for n in (3,1,2)]

@@ -4,10 +4,13 @@ use super::*;
 use base64::{Engine,engine::general_purpose::STANDARD};
 
 /// So long the servers may take to start. What is not up by then is listed as it is.
-const UP:Duration=Duration::from_secs(60);
+pub(super) const UP:Duration=Duration::from_secs(60);
+/// By then Codex has named the servers that it starts.
+const NAMED:Duration=Duration::from_secs(1);
+const LATE:&str="电脑上的 MCP 没有及时回应。请稍后重试。";
 /// So much of a list or of a result is shown at once.
 const SHOWN:usize=48_000;
-const FORM:&str="Write {\"op\":\"list\"}, {\"op\":\"call\",\"server\":\"...\",\"tool\":\"...\",\"arguments\":{}}, {\"op\":\"read\",\"server\":\"...\",\"uri\":\"...\"} or {\"op\":\"close\"}.";
+const FORM:&str="Write {\"op\":\"list\"}, {\"op\":\"call\",\"server\":\"...\",\"tool\":\"...\",\"arguments\":{}}, {\"op\":\"read\",\"server\":\"...\",\"uri\":\"...\"}, {\"op\":\"start\",\"server\":\"...\"} or {\"op\":\"close\"}.";
 const NO_READ:&str="Claude Code does not hand out resources here. Use a tool of the server that returns the data or saves it to a file, the agent codex if it is ready, or lab_computer.";
 const SILENT:&str="This client does not say what its tools take. A call with arguments that do not fit returns the words of the server about it, and lab_computer knows them.";
 const EARLIER:&str="Codex lists the tools that a server had when it connected. Those that a server shows later, for example after something was chosen there, can be called by the names it gives, and they are listed in a new connection after close if the server shows them at once.";
@@ -15,29 +18,39 @@ const EARLIER:&str="Codex lists the tools that a server had when it connected. T
 pub(super) const LEFT:&str="已不再等它的结果。它在别的程序或仪器上已经开始的事可能还在继续，请核对当前状态，需要时用这个服务自己的停止功能。";
 pub(super) const KEPT:&str="Another call still runs through a connection. That one stays open.";
 
-const UNSURE:&str="What the tool had begun may go on, so look at the present state before you repeat it. If the server has ended, or was set up only now, close first: a new connection starts it.";
+const UNSURE:&str="What the tool had begun may go on, so look at the present state before you repeat it. A server that has ended is there again after start.";
+const BRIEF:&str="Codex gives up a call to this server after five minutes, because it was set up after this connection was opened. After close there is no limit.";
 /// So long a call that is stopped waits for the others that go through the same connection. Most of them take a moment.
 const OTHERS:Duration=Duration::from_secs(4);
 
-/// The conversations for which a connection is being opened right now.
+/// The conversations for which a connection is being opened right now, or a server started in it.
 static OPENING:Mutex<BTreeSet<String>>=Mutex::new(BTreeSet::new());
 struct Opening<'a>(&'a str);
+impl<'a> Opening<'a>{
+    /// Whoever comes at the same time waits, and then finds it done.
+    fn of(scope:&'a str,over:&mut dyn FnMut()->bool)->Option<Self>{
+        while !OPENING.lock().unwrap().insert(scope.into()){
+            if over(){return None}
+            thread::sleep(Duration::from_millis(50));
+        }
+        Some(Self(scope))
+    }
+}
 impl Drop for Opening<'_>{fn drop(&mut self){OPENING.lock().unwrap().remove(self.0);}}
 
 /// One call through a client that rests. So long the client stays, and other calls go through it as well. `fresh`: it was
 /// opened for this one. `id`: once it is out. `left`: it does not count any more.
 struct Line{desk:Arc<Mutex<Desk>>,fresh:bool,id:String,left:bool}
 impl Line{
-    /// The connection that this conversation has already, or a new one. A client in which the server that is wanted has not
-    /// come up is of no use: the device may have been taken then.
-    fn find(order:&Order,server:&str,work:&Work)->Res<Self>{
+    /// The connection that this conversation has already, or a new one.
+    fn find(order:&Order,work:&Work)->Res<Self>{
         let folder=if order.folder.is_empty(){os::home().unwrap_or_default()}else{PathBuf::from(&order.folder)};
         let used=|desk:Arc<Mutex<Desk>>,fresh:bool|{work.runs(hold(&desk).tree.clone());Ok(Self{desk,fresh,id:String::new(),left:false})};
         let ready=||{
             let mut all=RESTING.lock().unwrap();
             let fits=|r:&Resting|r.serves(order)&&r.alive()&&{
-                let d=hold(&r.desk);
-                d.with[0]==order.client.0&&d.with[1]==order.client.1&&!d.down.contains_key(server)&&(order.folder.is_empty()||same(&d.folder,&folder))
+                let mut d=hold(&r.desk);
+                d.hear().is_ok()&&d.with[0]==order.client.0&&d.with[1]==order.client.1&&(order.folder.is_empty()||same(&d.folder,&folder))
             };
             let i=(0..all.len()).filter(|i|fits(&all[*i])).max_by_key(|i|all[*i].since)?;
             all[i].calls+=1;
@@ -45,15 +58,10 @@ impl Line{
             Some(all[i].desk.clone())
         };
         if let Some(desk)=ready(){return used(desk,false)}
-        // Two calls of a conversation that come at the same time get the same one.
-        while !OPENING.lock().unwrap().insert(order.scope.clone()){
-            if work.stopped(){return Err(STOPPED.into())}
-            thread::sleep(Duration::from_millis(50));
-        }
-        let _opening=Opening(&order.scope);
+        let _opening=Opening::of(&order.scope,&mut||work.stopped()).ok_or(STOPPED)?;
         if let Some(desk)=ready(){return used(desk,false)}
         make_room(&order.scope);
-        close(|r|!r.serves(order)||r.calls>0||r.alive()&&!hold(&r.desk).down.contains_key(server));
+        close(|r|!r.serves(order)||r.calls>0||r.alive());
         let desk=Arc::new(Mutex::new(Desk::new(order,work)?));
         let mut r=Resting::new(order,desk.clone());
         r.calls=1;
@@ -98,44 +106,114 @@ impl Line{
             thread::sleep(Duration::from_millis(2));  // Somebody else may want to ask.
         }
     }
+    /// A question to the client itself.
+    fn asks(&self,method:&str,input:Value,over:&mut dyn FnMut()->bool)->Asked{
+        let id=hold(&self.desk).ask(method,input)?;
+        let v=self.answer(&id,Some(UP),over)?;
+        if v.is_none()&&!over(){Err(LATE.into())}else{Ok(v)}
+    }
     /// Every server with its tools, as the client says it, once the one that is wanted has had its time to start, or all of
-    /// them if none is named. `whole`: what Codex knows of their resources as well.
-    fn servers(&self,server:&str,whole:bool,over:&mut dyn FnMut()->bool)->Res<Option<Vec<Value>>>{
+    /// them if none is named.
+    fn servers(&self,server:&str,over:&mut dyn FnMut()->bool)->Res<Option<Vec<Value>>>{
+        if hold(&self.desk).codex{return self.told(server,over)}
         let start=Instant::now();
-        let codex=hold(&self.desk).codex;
         loop{
-            let mut all=Vec::new();
-            let mut next=Value::Null;
-            loop{
-                let id={
-                    let mut d=hold(&self.desk);
-                    let input=if codex{json!({"threadId":d.thread,"detail":if whole{"full"}else{"toolsAndAuthOnly"},"cursor":next})}else{json!({})};
-                    d.ask(if codex{"mcpServerStatus/list"}else{"mcp_status"},input)?
-                };
-                let Some(v)=self.answer(&id,Some(UP),over)?else{return if over(){Ok(None)}else{Err("电脑上的 MCP 没有及时回应。请稍后重试。".into())}};
-                let v=v.map_err(|e|visible(&e))?;
-                all.extend(v[if codex{"data"}else{"mcpServers"}].as_array().into_iter().flatten().cloned());
-                next=v["nextCursor"].clone();
-                if next.is_null(){break}
-            }
-            let state=|s:&Value|s[if codex{"runtimeStatus"}else{"status"}].as_str().unwrap_or("").to_owned();
-            let late=start.elapsed()>=UP;
-            let starts=|s:&Value|!late&&matches!(state(s).as_str(),"starting"|"pending");
+            let Some(v)=self.asks("mcp_status",json!({}),over)?else{return Ok(None)};
+            let all=v.map_err(|e|visible(&e))?["mcpServers"].as_array().cloned().unwrap_or_default();
+            let starts=|s:&Value|start.elapsed()<UP&&s["status"]=="pending";
             if !all.iter().any(|s|starts(s)&&(server.is_empty()||s["name"]==server)){
                 let name=|s:&Value|s["name"].as_str().unwrap_or("").to_owned();
                 let mut d=hold(&self.desk);
-                d.known=all.iter().filter(|s|!starts(s)).map(name).collect();
-                d.down=all.iter().filter(|s|state(s)=="failed").map(|s|(name(s),reason(s).unwrap_or("").to_owned())).collect();
+                d.servers=all.iter().map(|s|(name(s),s["status"].as_str().unwrap_or("").to_owned())).collect();
+                d.down=all.iter().filter(|s|s["status"]=="failed").map(|s|(name(s),reason(s).unwrap_or("").to_owned())).collect();
                 return Ok(Some(all))
             }
             thread::sleep(Duration::from_millis(200));
         }
     }
+    /// Codex says by itself how each server of its conversation does, and gives the tools of one that is up by its name. Asked
+    /// about all of them at once it starts every one a second time, and of a device there is only one.
+    fn told(&self,server:&str,over:&mut dyn FnMut()->bool)->Res<Option<Vec<Value>>>{
+        let mut rows:BTreeMap<String,Value>=BTreeMap::new();
+        let all=loop{
+            let (all,age)={let mut d=hold(&self.desk);d.hear()?;(d.servers.clone(),d.born.elapsed())};
+            let wanted=|name:&str|server.is_empty()||name==server;
+            if let Some((name,_))=all.iter().find(|(n,s)|wanted(n)&&*s=="ready"&&!rows.contains_key(*n)){
+                let (mut row,mut next)=(json!({"name":name,"runtimeStatus":"ready"}),Value::Null);
+                loop{
+                    let id={
+                        let mut d=hold(&self.desk);
+                        let input=json!({"threadId":d.thread,"serverName":name,"detail":if server.is_empty(){"toolsAndAuthOnly"}else{"full"},"cursor":next});
+                        d.ask("mcpServerStatus/list",input)?
+                    };
+                    match self.answer(&id,Some(UP),over)?{
+                        // One from before October 2026 takes no name. It answers for all of them.
+                        Some(Ok(v))=>{
+                            rows.extend(v["data"].as_array().into_iter().flatten().filter_map(|s|Some((s["name"].as_str()?.to_owned(),s.clone()))));
+                            next=v["nextCursor"].clone();
+                        }
+                        Some(Err(why))=>{row["toolsError"]=json!(why);next=Value::Null}
+                        None if over()=>return Ok(None),
+                        None=>{row["toolsError"]=json!(LATE);next=Value::Null}
+                    }
+                    if next.is_null(){break}
+                }
+                // One that Codex does not know any more has been taken out of the settings.
+                if row["toolsError"].is_null()&&!rows.contains_key(name){hold(&self.desk).servers.remove(name);}else{rows.entry(name.clone()).or_insert(row);}
+                continue
+            }
+            // Codex itself ends the start of a server that takes too long. Only what is named waits for that.
+            let waits=|name:&str,state:&str|wanted(name)&&match state{"starting"=>age<UP||!server.is_empty(),""=>age<UP,_=>false};
+            if !all.iter().any(|(n,s)|waits(n,s))&&(!all.is_empty()||age>=NAMED){break all}
+            if over(){return Ok(None)}
+            hold(&self.desk).next(Duration::from_millis(50))?;
+            thread::sleep(Duration::from_millis(2));
+        };
+        let d=hold(&self.desk);
+        let mut list:Vec<_>=all.into_iter().map(|(name,state)|rows.remove(&name).unwrap_or_else(||
+            json!({"name":name,"runtimeStatus":if state.is_empty(){"starting"}else{&state},"toolsError":d.down.get(&name)}))).collect();
+        list.extend(rows.into_values());
+        Ok(Some(list))
+    }
+    /// Starts one server that has not come up or was set up only now, and any other one only if that is asked for (`again`):
+    /// Claude Code does not say that one has ended. Everything else goes on, since another server of this connection may hold a
+    /// device, and its output would end with it.
+    fn start(&self,scope:&str,server:&str,again:bool,over:&mut dyn FnMut()->bool)->Res<Option<()>>{
+        let codex=hold(&self.desk).codex;
+        // Codex says by itself how its servers do, and lets a call wait for one that starts.
+        let known=codex||hold(&self.desk).servers.get(server).is_some_and(|s|s!="pending");
+        if !known&&self.servers(server,over)?.is_none(){return Ok(None)}
+        let fine=||self.fresh||!again&&hold(&self.desk).up(server);
+        if fine(){return Ok(Some(()))}
+        let Some(_one)=Opening::of(scope,over)else{return Ok(None)};
+        if fine(){return Ok(Some(()))}
+        if !codex{
+            // Why it has not come up is told with its state.
+            if self.asks("mcp_reconnect",json!({"serverName":server}),over)?.is_none(){return Ok(None)}
+            return Ok(self.servers(server,over)?.map(|_|()))
+        }
+        // Codex reads its settings again and starts what is not up. What is well stays as it is.
+        let folder=hold(&self.desk).folder.clone();
+        if self.asks("config/mcpServer/reload",Value::Null,over)?.is_none(){return Ok(None)}
+        let Some(set)=self.asks("config/read",json!({"cwd":folder,"includeLayers":false}),over)?else{return Ok(None)};
+        let since=Instant::now();
+        {
+            let mut d=hold(&self.desk);
+            d.expects(&set.unwrap_or_default());
+            d.born=since;
+        }
+        loop{
+            let mut d=hold(&self.desk);
+            if d.up(server)||since.elapsed()>=NAMED{return Ok(Some(()))}
+            d.next(Duration::from_millis(50))?;
+            drop(d);
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
     /// One tool with its arguments, or one resource. `go`: whether it may still begin.
     fn call(&mut self,ask:&Value,go:&dyn Fn()->bool,over:&mut dyn FnMut()->bool)->Asked{
+        if !go(){return Ok(None)}
         let own=|k:&str|ask[k].as_str().unwrap_or("").trim();
-        let known=hold(&self.desk).known.contains(own("server"));
-        if !known&&self.servers(own("server"),false,over)?.is_none()||!go(){return Ok(None)}
         let input=if ask["arguments"].is_object(){ask["arguments"].clone()}else{json!({})};
         let name=|k:&str|own(k).chars().map(|c|if c.is_ascii_alphanumeric()||"_-".contains(c){c}else{'_'}).collect::<String>();
         self.id={
@@ -195,19 +273,21 @@ pub(super) fn serve(order:&Order,place:&Place,work:&Work,exit:&mut Value)->Res<V
             left(&mut v,gone.iter().flat_map(|r|hold(&r.desk).leave()).collect());
             return Ok(v)
         }
-        op@("list"|"call"|"read") if op=="list"||!server.is_empty()&&!(if op=="call"{tool}else{uri}).is_empty()=>op,
+        op@("list"|"start"|"call"|"read") if op=="list"||!server.is_empty()&&(op=="start"||!(if op=="call"{tool}else{uri}).is_empty())=>op,
         _=>{*exit=json!("failed");return Ok(json!({"error":FORM}))}
     };
-    let mut line=match found(Line::find(order,server,work),work,exit)?{Ok(l)=>l,Err(v)=>return Ok(v)};
+    let mut line=match found(Line::find(order,work),work,exit)?{Ok(l)=>l,Err(v)=>return Ok(v)};
     // The client can take long to start.
     if let Some(v)=order.off(work,exit)?{return Ok(v)}
     let mut right=Right::of(order);
     *exit=json!("failed");
     let mut over=||right.gone()||work.stopped();
-    let answer=if what=="list"{line.servers(server,!server.is_empty(),&mut over)?.map(|all|Ok(listed(&all,server,own("find"),!hold(&line.desk).codex)))}else{
-        // What is read is called like the end of its uri.
-        let name=if what=="call"{tool}else{uri.split(['?','#']).next().unwrap_or("").trim_end_matches('/').rsplit('/').next().unwrap_or("")};
-        work.show(json!({"words":[],"doing":shown(&activity(&format!("{server} · {name}"),&ask["arguments"]))}));
+    // What is read is called like the end of its uri.
+    let name=if what=="read"{uri.split(['?','#']).next().unwrap_or("").trim_end_matches('/').rsplit('/').next().unwrap_or("")}else{tool};
+    let lists=matches!(what,"list"|"start");
+    if !lists{work.show(json!({"words":[],"doing":shown(&activity(&format!("{server} · {name}"),&ask["arguments"]))}))}
+    let ready=if server.is_empty(){Some(())}else{line.start(&order.scope,server,what=="start",&mut over)?};
+    let answer=if ready.is_none(){None}else if lists{line.servers(server,&mut over)?.map(|all|Ok(listed(&all,server,own("find"),!hold(&line.desk).codex)))}else{
         line.call(&ask,&||!work.stopped()&&order.still(),&mut over)?.map(|r|r.map(|r|outcome(&r,name,place)))
     };
     let mut v=match answer{
@@ -226,16 +306,21 @@ pub(super) fn serve(order:&Order,place:&Place,work:&Work,exit:&mut Value)->Res<V
         Some(Err(why)) if what=="read"=>json!({"error":visible(&why)}),
         Some(Err(why))=>{
             let d=hold(&line.desk);
-            let from=if d.codex{"This comes from the client, not from the tool."}else{"This comes from the tool or from the client that calls it."};
+            let from=if d.codex{"This comes from the server or from the client, not from the tool."}else{"This comes from the tool or from the client that calls it."};
             let mut v=json!({"error":visible(&why),"note":format!("{from} {UNSURE}")});
-            if let Some(why)=d.down.get(server){v["server"]=json!({"state":"failed","error":visible(why)})}
+            if let Some(state)=d.servers.get(server).filter(|_|!d.up(server)){v["server"]=json!({"state":state,"error":d.down.get(server).map(|why|visible(why))})}
             v
         }
     };
+    let mut asked=Vec::new();
+    hold(&line.desk).questions.retain(|(of,q)|{let own=of==server;if own{asked.push(q.clone())}!own});
+    if !asked.is_empty(){v["server_asked"]=json!(asked)}
+    let mut more=if v["result"].is_null()&&hold(&line.desk).brief.get(server)==Some(&true){BRIEF.to_owned()}else{String::new()};
     if line.fresh{v["connection"]=json!("new")}else if what=="list"{
         let since=hold(&line.desk).born.elapsed().as_secs();
-        v["note"]=json!(format!("The servers are those that this connection found when it was opened, {since} s ago. One that was set up, switched on or changed since then is there after close. {}",v["note"].as_str().unwrap_or("")));
+        more+=&format!(" The servers are those that this connection found {since} s ago. One that was set up since then, or has other settings now, is there after start.");
     }
+    if !more.is_empty(){v["note"]=json!(format!("{more} {}",v["note"].as_str().unwrap_or("")).trim())}
     Ok(v)
 }
 /// The servers and tools that fit, with everything about them if that is not too much, or else in short.
@@ -288,6 +373,15 @@ fn ending(kind:&str)->&str{
         _=>kind.rsplit('/').next().map(|s|s.strip_prefix("x-").unwrap_or(s)).filter(|s|(2..=5).contains(&s.len())&&s.bytes().all(|b|b.is_ascii_alphanumeric())).unwrap_or("bin")
     }
 }
+/// The same value, with the name of the file in the place of data that lies in one.
+fn placed(v:&Value,kept:&[(String,String)])->Value{
+    match v{
+        Value::String(s)=>json!(kept.iter().find(|(data,_)|data==s).map_or(s,|(_,name)|name)),
+        Value::Array(a)=>a.iter().map(|v|placed(v,kept)).collect(),
+        Value::Object(o)=>o.iter().map(|(k,v)|(k.clone(),placed(v,kept))).collect::<serde_json::Map<_,_>>().into(),
+        _=>v.clone()
+    }
+}
 /// What the tool has returned: its words, and everything else as a file.
 fn outcome(r:&Value,tool:&str,place:&Place)->Value{
     let mut said=Vec::new();
@@ -300,18 +394,23 @@ fn outcome(r:&Value,tool:&str,place:&Place)->Value{
     // Of a tool, or of a resource. Claude Code gives it as its own model would get it: a picture has a source, and what is only
     // one text has no parts.
     if let Some(text)=r["content"].as_str(){said.push(text.to_owned())}
+    let mut kept=Vec::new();
     for part in ["content","contents"].iter().flat_map(|k|r[*k].as_array().into_iter().flatten()){
         let (inside,source)=(&part["resource"],&part["source"]);
         let first=|all:[&Value;4]|all.into_iter().find_map(|v|v.as_str().map(str::to_owned));
         said.push(match (part["text"].as_str().or(inside["text"].as_str()),first([&part["data"],&part["blob"],&inside["blob"],&source["data"]])){
             (Some(text),_)=>text.to_owned(),
-            (None,Some(data))=>file(&STANDARD.decode(data).unwrap_or_default(),&first([&part["mimeType"],&inside["mimeType"],&source["media_type"],&Value::Null]).unwrap_or_default()),
+            (None,Some(data))=>{
+                let name=file(&STANDARD.decode(&data).unwrap_or_default(),&first([&part["mimeType"],&inside["mimeType"],&source["media_type"],&Value::Null]).unwrap_or_default());
+                kept.push((data,name.clone()));
+                name
+            }
             _=>part.to_string()
         });
     }
     // Most servers put it into the words as well.
-    let extra=&r["structuredContent"];
-    let same=|text:&String|serde_json::from_str::<Value>(text).is_ok_and(|v|v==*extra||v==extra["result"])||extra["result"].as_str()==Some(text);
+    let extra=placed(&r["structuredContent"],&kept);
+    let same=|text:&String|serde_json::from_str::<Value>(text).is_ok_and(|v|v==extra||v==extra["result"])||extra["result"].as_str()==Some(text);
     if !extra.is_null()&&!said.iter().any(same){said.push(extra.to_string())}
     let text=visible(&said.join("\n"));
     let mut v=json!({});
@@ -362,6 +461,10 @@ mod tests{
         let v=outcome(&json!({"content":[{"type":"image","source":{"type":"base64","media_type":"image/jpeg","data":STANDARD.encode("frame")}},{"type":"text","text":"original 4000x300"}]}),"photo",&place);
         assert_eq!((v,fs::read(place.goes.join("photo-1.jpg")).unwrap()),(json!({"result":"[file photo-1.jpg]\noriginal 4000x300"}),b"frame".to_vec()));
         assert_eq!(outcome(&json!({"content":"{\"hz\":[5,6]}","structuredContent":{"hz":[5,6]}}),"t",&place),json!({"result":"{\"hz\":[5,6]}"}));
+        // The picture is not written out a second time.
+        let data=STANDARD.encode("frame");
+        let v=outcome(&json!({"content":[{"type":"image","mimeType":"image/png","data":data}],"structuredContent":{"result":{"data":data,"mimeType":"image/png"},"hz":5}}),"both",&place);
+        assert_eq!(v["result"],"[file both-1.png]\n{\"hz\":5,\"result\":{\"data\":\"[file both-1.png]\",\"mimeType\":\"image/png\"}}");
         // A resource comes with its kind.
         let v=outcome(&json!({"contents":[{"uri":"lab://trace","mimeType":"application/x-npz","blob":STANDARD.encode("PK")},{"uri":"lab://notes","mimeType":"text/plain","text":"at 7 MHz"}]}),"trace",&place);
         assert_eq!((v,fs::read(place.goes.join("trace-1.npz")).unwrap()),(json!({"result":"[file trace-1.npz]\nat 7 MHz"}),b"PK".to_vec()));

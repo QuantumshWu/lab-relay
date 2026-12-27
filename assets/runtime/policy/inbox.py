@@ -118,6 +118,7 @@ class Place:
     rows:list=field(default_factory=list)  # Its files, as attachments.block() wants them.
     arrived:float=field(default_factory=time.monotonic)
     given:bool=False  # It is for the robot.
+    whole:asyncio.Event=field(default_factory=asyncio.Event)  # Hermes has read it, and there is something in it.
     news:object=None  # What was said in the group before it.
     inside:bool=False  # Its turn has come. Nothing gets in before it any more.
     halt:asyncio.Event=field(default_factory=asyncio.Event)  # Its author has stopped it.
@@ -414,6 +415,20 @@ class Box:
         while place.line[0] is not place and not place.halt.is_set():await either(None,place.line[0].gone,place.halt)
         place.inside=True
 
+    async def follower(self,place):
+        """The message that takes the files of this one with it. What comes next can turn out to be empty, such as a sticker,
+        or not arrive at all. Only one that is whole can take them."""
+        while not place.halt.is_set():
+            after=place.line[1] if len(place.line)>1 else None
+            if after:
+                await either(None,place.halt,after.whole,after.gone)
+                if after.whole.is_set():return None if place.halt.is_set() or live.command(after.words) else after
+                continue
+            left=GO-(time.monotonic()-place.arrived)
+            if left<=0:return None
+            place.more.clear()
+            await either(left,place.halt,place.more)
+
     async def hand(self,place,event):
         """It is complete. Its files go to the workspace at once, the message itself follows the ones before it."""
         row,line,adapter,told=place.row,place.line,self.adapter,None
@@ -423,6 +438,7 @@ class Box:
             if getattr(event,k,None):setattr(event,k,attachments.plain(getattr(event,k)))
         # Another robot asks like any member, but it does not steer the program and approves nothing.
         if live.command(event.text) and self.robot(getattr(event.source,"user_id",None) or ""):return self.close(row.mid)
+        place.whole.set()
         stop=not event.media_urls and live.stops(event.text)
         if stop:
             before=line[:line.index(place)]
@@ -438,9 +454,8 @@ class Box:
             await self.front(place)
             # In a group the next one may be meant for others. What has a card already gets its answer there.
             if place.kind in LOOSE and getattr(event.source,"chat_type","")=="dm" and not row.asked:
-                await either(max(.01,GO-(time.monotonic()-place.arrived)),place.halt,place.more)
-                after=line[1] if len(line)>1 else None
-                if after and not place.halt.is_set() and not live.command(after.words):
+                after=await self.follower(place)
+                if after:
                     after.rows[:0]=place.rows
                     after.row.also+=[*row.also,row]
                     return

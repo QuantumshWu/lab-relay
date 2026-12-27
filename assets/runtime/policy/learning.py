@@ -287,7 +287,7 @@ def overheard(room,lines,done):
 def enqueue(mid,uid,channel,text,answer="",checks="",person="",at=None):
     """Never put credentials, identities or raw event objects in the inbox. `at`: when it was asked."""
     if os.getenv("LABRELAY_GATEWAY")!="1" or not mid or not uid or not isinstance(text,str):return
-    if text.strip().startswith(("!","/")) or FAILED in answer or PRIVATE.search(answer):return
+    if FAILED in answer or PRIVATE.search(answer):return
     text=short(kept(text).strip(),4200)
     if not text or not checks and len(text)<6:return
     part="bot" if channel=="bot" else "human"
