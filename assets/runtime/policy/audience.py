@@ -11,7 +11,7 @@ import time
 from collections import OrderedDict
 
 FILE=Path("/opt/labtwin-access/members.json")
-VERIFIED=OrderedDict()
+VERIFIED=OrderedDict()  # The organisation that Feishu has named for somebody in a chat.
 LOCK=threading.Lock()
 
 def valid(value,prefix):
@@ -26,29 +26,36 @@ def policy():
         return data
     except (ValueError,OSError):return {}
 
+def chief(uid):
+    """At Owner level: the owner, and whom the owner has put there."""
+    from . import caller
+    try:key=caller({"user_id":uid})[0]
+    except ValueError:return False
+    return key==os.getenv("LABTWIN_OWNER_KEY") or uid in policy().get("admins",[])
+
 def permitted(uid,chat_id="",chat_type="",tenant_key=None):
     if not valid(uid,"ou_"):return False
+    if tenant_key is not None:vouch(uid,chat_id,tenant_key)
     rules=policy()
     if uid in rules.get("blocked",[]):return False
     if uid in {x.strip() for x in os.getenv("FEISHU_ALLOWED_USERS","").split(",")}:return True
     if any(uid in rules.get(k,[]) for k in ("users","operators","admins")):return True
     if not valid(chat_id,"oc_"):return False
-    if chat_type in ("group","thread","channel") and chat_id in rules.get("groups",[]):return True
+    if chat_id in rules.get("groups",[]):return True
     tenant=rules.get("tenant")
-    if not valid(tenant,""):return False
-    # The SDK supplies sender.tenant_key on the original signed Feishu event.
-    # Scope the cached proof to the sender and chat, for the subsequent tool hooks.
-    key=(uid,chat_id)
+    return valid(tenant,"") and proof(uid,chat_id)==tenant
+
+def vouch(uid,chat_id,tenant):
+    """The SDK supplies sender.tenant_key on the original signed Feishu event. It is kept for this sender in this chat, for the
+    tools that follow. The rules of that moment do not matter: the owner can change them while an answer is under way."""
     with LOCK:
-        if tenant_key is not None:
-            if tenant_key!=tenant:
-                VERIFIED.pop(key,None)
-                return False
-            VERIFIED[key]=(tenant,time.monotonic()+7200)
-            VERIFIED.move_to_end(key)
-            while len(VERIFIED)>4096:VERIFIED.popitem(last=False)
-        t,expires=VERIFIED.get(key,("",0))
-        return t==tenant and expires>time.monotonic()
+        VERIFIED[uid,chat_id]=tenant
+        VERIFIED.move_to_end((uid,chat_id))
+        while len(VERIFIED)>4096:VERIFIED.popitem(last=False)
+
+def proof(uid,chat_id):
+    """For a task that outlives this run of the robot. permitted() compares it with the rules of that time."""
+    with LOCK:return VERIFIED.get((uid,chat_id),"")
 
 def heard(who,chat,tenant,robot=False):
     """Whether what somebody says in a group is taken in. The history names a robot by the id of its application."""

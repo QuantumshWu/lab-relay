@@ -39,7 +39,7 @@ jobs:
           node tests/desktop_reader.mjs
       - name: What a Mac does in its own way
         run: |
-          cargo test --manifest-path native/Cargo.toml --locked -- os:: docker::machine:: docker::computer:: cli::tests model::tests:: update::tests \
+          cargo test --manifest-path native/Cargo.toml --locked -- os:: docker::machine:: docker::computer:: cli::tests model::tests:: model::tools::tests:: update::tests \
             compose_is_bound project_names_are authenticated_short_calls shell_values_are discover_and_review deeply_nested cleanup_snapshot \
             robots_that_fail a_robot_consists_of invalid_ids_and_credentials committed_batch large_history_exports upgrade_repairs_static
   use:

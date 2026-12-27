@@ -16,16 +16,22 @@ fn volume(project:&str,role:&str,sub:&str,dest:&str,read_only:bool)->String{
     format!("type=volume,source={project}_{role},destination={dest},volume-subpath={sub},volume-nocopy{flag}")
 }
 
-/// A job that does not go into a container. `client` is the Codex or Claude Code of this robot.
+/// A job that does not go into a container. `client` is the Codex or Claude Code of this robot. A request can ask for the other one.
 pub(crate) fn on_this_pc(root:PathBuf,client:(String,String,Value),lease:std::fs::File,req:&Value,given_up:&AtomicBool,preview:&dyn Fn(Value))->Res<Value>{
     let own=|k:&str|req[k].as_str().unwrap_or("").to_owned();
     let text=|k:&str|key(&req[k]).map(str::to_owned).ok_or("工作请求无效。");
     let target=own("target");
-    if !matches!(target.as_str(),"computer"|"windows"|"instrument"){return Err(FOREIGN.into())}
+    if !matches!(target.as_str(),"computer"|"windows"|"mcp"|"instrument"){return Err(FOREIGN.into())}
+    let client=match req["agent"].as_str().filter(|a|!a.is_empty()&&*a!=client.0){
+        None=>client,
+        Some(other @ ("codex"|"claude"))=>(other.into(),String::new(),Value::Null),
+        _=>return Err("工作请求无效。".into())
+    };
     // A robot that has not been renewed yet has no names for its tasks.
     let task=if req["task"].is_null(){own("request_id")}else{own("task")};
-    let order=super::machine::Order{root,scope:text("scope")?,actor:text("actor")?,target,task,text:own("command"),folder:own("folder").trim().into(),
-        files:req["files"].clone(),seconds:req["timeout"].as_u64().unwrap_or(180),client};
+    let order=super::machine::Order{root,scope:text("scope")?,actor:text("actor")?,target,task,text:own("command"),chat:own("chat"),folder:own("folder").trim().into(),
+        files:req["files"].clone(),seconds:req["timeout"].as_u64().unwrap_or(180),client,
+        servers:req["servers"].as_array().into_iter().flatten().filter_map(|s|s.as_str().map(str::to_owned)).collect()};
     super::machine::handle(order,req["op"].as_str().unwrap_or("run"),lease,given_up,preview)
 }
 /// `given_up`: nobody waits for the result any more. The container is removed. What runs on this PC itself goes on (machine.rs).

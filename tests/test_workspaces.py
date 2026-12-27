@@ -24,7 +24,7 @@ sys.modules[spec.name]=plugin
 spec.loader.exec_module(plugin)
 sys.modules[spec.name+".audience"]=types.SimpleNamespace(
     permitted=lambda uid,chat,kind: uid in {"ou_alice","ou_bob"} and (kind=="dm" or chat=="oc_lab"))
-from test_work_plugin import delivery,feishu_actions as actions,research
+from test_work_plugin import delivery,feishu_actions as actions,live,research
 
 ALICE={"user_id":"ou_alice","chat_id":"oc_lab","chat_type":"group","thread_id":"topic","message_id":"om_one"}
 BOB={**ALICE,"user_id":"ou_bob","message_id":"om_two"}
@@ -35,22 +35,17 @@ class WorkspaceAPI(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(research.report_stem(r"\title{CON}"),"LabTwin")
         self.assertEqual(research.report_stem(r"\title{../A:B*?}"),"A B")
         self.assertLessEqual(len(research.report_stem(r"\title{"+"长"*130+"}")),50)
-    def test_scope_and_confirmation(self):
+    def test_scope_of_a_workspace(self):
         key=actions.workspace_id(ALICE)
         self.assertEqual(key,actions.workspace_id(dict(ALICE,message_id="om_follow_up")))
         for source in (BOB,dict(ALICE,thread_id="other"),dict(ALICE,chat_id="oc_dm",chat_type="dm")):
             self.assertNotEqual(key,actions.workspace_id(source))
         for bad in (dict(ALICE,user_id="ou_unknown"),dict(ALICE,is_bot=True),dict(ALICE,chat_id="oc_other")):
             with self.assertRaises(actions.Problem):actions.workspace_id(bad)
-        result=actions.request({"op":"workspace_share","file":"data.csv"},ALICE)
-        code=re.search(r"确认 ([a-f0-9]{8})",result["instruction"])[1]
         with patch.object(actions,"work_file",return_value={"token":"opaque"}) as bridge:
-            actions.confirm("确认 "+code,BOB)
-            actions.confirm("确认 "+code,dict(ALICE,thread_id="elsewhere"))
-            bridge.assert_not_called()
-            actions.confirm("确认 "+code,ALICE)
-            actions.confirm("确认 "+code,ALICE)
-            self.assertEqual(bridge.call_count,1)
+            for bad in (dict(ALICE,user_id="ou_unknown"),dict(ALICE,is_bot=True)):
+                with self.assertRaises(actions.Problem):actions.request({"op":"workspace_share","file":"data.csv"},bad)
+            bridge.assert_not_called();self.assertEqual(actions.request({"op":"workspace_share","file":"data.csv"},ALICE),{"token":"opaque"})
 
     def test_a_report_and_windows_files_land_in_the_folder_of_the_conversation(self):
         delivery.begin(types.SimpleNamespace(message_id="om_one",source=types.SimpleNamespace(**ALICE),text="report"))
@@ -66,9 +61,10 @@ class WorkspaceAPI(unittest.IsolatedAsyncioTestCase):
         source=r"\documentclass{article}\title{T1 拟合}\begin{document}\includegraphics{plot.png}\end{document}"
         try:
             with patch.object(research,"current",return_value=ALICE),patch.object(actions,"work_file",work),patch.object(research,"run",run), \
-                 patch.object(research,"caller",return_value=("a"*64,False)),patch.object(research,"post",return_value={"status":0,"files":{"out 1.csv":"MSwy"}}):
+                 patch.object(research,"caller",return_value=("a"*64,False)),patch.object(research,"post",return_value={"status":0,"files":{"out 1.csv":"MSwy"}}), \
+                 patch.object(sys.modules[research.__package__+".live"],"remember"):
                 made=json.loads(research.report({"source":source}))
-                pc=json.loads(research.instrument({"request":"{}"},job=types.SimpleNamespace(kind="lab_instrument",id="a"*12,ctx=ALICE,m=None)))
+                pc=json.loads(research.instrument({"request":"{}"},job=types.SimpleNamespace(kind="lab_instrument",id="a"*12,ctx=ALICE,m=None,target=None)))
         finally:delivery.TURNS.clear()
         self.assertRegex(made["files"][0],r"^report-[0-9a-f]{8}/T1 拟合\.pdf$")
         with research.zipfile.ZipFile(research.io.BytesIO(files[made["source_zip"]])) as z:
@@ -94,6 +90,7 @@ class WorkspaceAPI(unittest.IsolatedAsyncioTestCase):
         turn=delivery.begin(types.SimpleNamespace(message_id="om_one",source=types.SimpleNamespace(**ALICE),text=text))
         asked=[];steps=iter(["labtwin-open inbox/a.png --pages 2-3","python fit.py",None])
         def post(path,data,*rest):
+            if path=="live":return {"chat":"person: 拟合这个"}
             asked.append(json.loads(json.dumps(data)));cmd=next(steps)
             call=[{"id":"c","function":{"name":"lab_shell","arguments":json.dumps({"command":cmd})}}] if cmd else []
             return {"choices":[{"message":{"role":"assistant","content":None if cmd else "T1 = 8 s","tool_calls":call}}]}
@@ -105,14 +102,15 @@ class WorkspaceAPI(unittest.IsolatedAsyncioTestCase):
         finally:delivery.TURNS.clear()
         self.assertEqual((done["result"],done["exit_codes"]),("T1 = 8 s",[0]))
         self.assertIn("/workspace/inbox/T1.xlsx",asked[0]["messages"][1]["content"])
+        self.assertTrue(asked[0]["messages"][1]["content"].startswith("<chat>\nperson: 拟合这个\n</chat>\n\n拟合 T1"))
         self.assertEqual(opened.call_args.args[0],{"files":["inbox/a.png"],"pages":"2-3"})
         self.assertIn("labtwin-media",asked[1]["messages"][-1]["content"])
         self.assertEqual(set(run.call_args.args[0]),{"command","timeout"})
 
     async def test_background_uses_owner_and_replies_to_original(self):
-        with patch.object(plugin,"run",return_value='{"status":0,"output":"ready"}') as run, \
+        with patch.object(plugin,"run",return_value='{"status":0,"output":"ready"}') as run,patch.object(live,"remember"), \
              patch.object(actions,"execute",wraps=actions.execute),patch.object(actions,"api",return_value={}) as api:
-            job=actions.request({"op":"background","command":"echo ready"},ALICE)["started"]
+            job=actions._background({"command":"echo ready"},ALICE)["started"]
             for _ in range(100):
                 if actions.job_of(ALICE,job).delivered:break
                 await asyncio.sleep(.01)

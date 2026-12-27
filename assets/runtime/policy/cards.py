@@ -298,7 +298,7 @@ def said(node):
     if isinstance(node,list):
         rows=[said(x) for x in node]
         # Feishu gives a card as lines of small pieces.
-        return ("" if node and all(isinstance(x,dict) and x.get("tag") in ("text","a","at","img","emotion") for x in node) else "\n").join(r for r in rows if r)
+        return ("" if node and all(isinstance(x,dict) and x.get("tag") in ("text","a","at","img","media","emotion") for x in node) else "\n").join(r for r in rows if r)
     if not isinstance(node,dict):return ""
     kind=node.get("tag")
     if kind=="table" and isinstance(node.get("columns"),list):
@@ -308,6 +308,13 @@ def said(node):
     if kind=="img":
         alt=str((node["alt"].get("content") if isinstance(node.get("alt"),dict) else "") or "")
         return "$$"+alt[3:]+"$$" if alt.startswith("公式 ") else "[图片"+(" "+alt if alt else "")+"]"
-    own=node.get("content") if isinstance(node.get("content"),str) else node.get("text") if isinstance(node.get("text"),str) else node.get("user_name") or ""
-    if own:return re.sub(r"&#\d+;",lambda m:html.unescape(m[0]),str(own))
+    # As Feishu writes them in a plain text. The name for "@_user_1" comes with the message.
+    if kind=="at":return "@"+str(node["user_name"]) if node.get("user_name") else str(node.get("user_id") or "")
+    if kind=="media":return "[视频]"
+    if kind=="emotion":return f"[{node.get('emoji_type') or '表情'}]"
+    link=node["href"] if kind=="a" and isinstance(node.get("href"),str) else ""
+    own=node.get("content") if isinstance(node.get("content"),str) else node.get("text") if isinstance(node.get("text"),str) else ""
+    if own or link:
+        own=re.sub(r"&#\d+;",lambda m:html.unescape(m[0]),str(own))
+        return f"[{own}]({link})" if own and link not in ("",own) else own or link
     return "\n".join(x for k,v in node.items() if k not in ("config","behaviors","value","header_style","style","card_link") and isinstance(v,(dict,list)) for x in (said(v),) if x)

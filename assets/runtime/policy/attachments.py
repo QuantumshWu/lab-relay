@@ -28,7 +28,7 @@ import time
 log=logging.getLogger(__name__)
 STORE=Path("/opt/data/cache/labtwin-media")
 MARK=re.compile(r"\[\[labtwin-media ([0-9a-f]{32})\]\]")
-BLOCK=re.compile(r"\s*<(attachments|earlier|room|sent)\b[^>]*>.*?</\1>",re.S)
+BLOCK=re.compile(r"\s*<(attachments|earlier|room|sent|quoted|gateway)\b[^>]*>.*?</\1>",re.S)
 NOTE=("发言人随本条消息发来的附件，原件都在工作区。图片和录音已直接给你。其他文件由你自己用 shell 打开处理，什么格式都可以："
       "/opt/hermes/.venv/bin/python 带有 pypdf、docx、pptx、openpyxl，先写 sys.path.append('/opt/labtwin/science') 就能同时用 numpy、scipy、matplotlib。"
       "视频用 ffmpeg。缺别的库就 pip install，装好后用 python 运行。看 PDF 版面、放大图片、看自己导出的图，用飞书工具的 open。"
@@ -51,11 +51,11 @@ DOWNLOADS=asyncio.Semaphore(AT_ONCE)
 
 def plain(text):
     """What comes from outside. Nobody can write a block that looks like one of those the robot adds."""
-    return re.sub(r"<(?=/?(?:attachments|earlier|room|sent)\b)","＜",text,flags=re.I)
+    return re.sub(r"<(?=/?(?:attachments|earlier|room|sent|quoted|gateway|chat)\b)","＜",text,flags=re.I)
 
 
 def words(text):
-    """What the person wrote, without the attachments that came with it."""
+    """What the person wrote, without what the robot has put to it: the attachments, the time, the message that was quoted."""
     return BLOCK.sub("",str(text or "")).strip()
 
 
@@ -184,9 +184,10 @@ def save(ctx,name,data):
             if attempt==2:raise
 
 
-def held(file,data):
-    """What is still needed of a file that is stored now: its size, and the bytes of a picture."""
-    return len(data),data if Path(file).suffix.lower() in PICTURES else None
+def held(name,file,data):
+    """What is still needed of a file that is stored now: the name it came with, its size, and the bytes of a picture. Another
+    file of this name can be in the workspace already. Then it is stored under a new one."""
+    return simple(name),len(data),data if Path(file).suffix.lower() in PICTURES else None
 
 
 def size(n):
@@ -199,7 +200,7 @@ def sandbox(ctx,order):
     from .feishu_actions import work_file
     program=Path(__file__).read_text("utf8")
     result=json.loads(run({"command":"mkdir -p .labtwin-read && cat > .labtwin-read/read.py <<'LABTWIN_END'\n"+program+
-        "\nLABTWIN_END\n/opt/hermes/.venv/bin/python -IB .labtwin-read/read.py "+shlex.quote(json.dumps(order,ensure_ascii=False)),"timeout":120},ctx=ctx,background=True))
+        "\nLABTWIN_END\n/opt/hermes/.venv/bin/python -IB .labtwin-read/read.py "+shlex.quote(json.dumps(order,ensure_ascii=False)),"timeout":120},ctx=ctx))
     found=re.search(r"LABTWIN_READ (\{.*\})",str(result.get("output") or ""))
     return json.loads(work_file(json.loads(found[1])["result"],ctx=ctx)) if found else {}
 
@@ -234,6 +235,12 @@ def handed(text):
     return f"\n\n<attachments>\n{rows}\n</attachments>" if rows else ""
 
 
+def tagged(text,tag):
+    """What the robot has put to a message under this name."""
+    found=re.search(rf"<{tag}\b[^>]*>\n(.*?)\n</{tag.split()[0]}>",text,re.S)
+    return found[1] if found else ""
+
+
 def view(ctx,files,pages="",region=None,known=None):
     """Entries for block(): pictures, PDF pages and recordings for the agent's eyes and ears. `known` holds files that just arrived."""
     from .feishu_actions import work_file
@@ -243,14 +250,14 @@ def view(ctx,files,pages="",region=None,known=None):
         try:rows=inspect(ctx,others,pages)
         except Exception:log.warning("A file could not be opened for a Feishu turn")
     for f in files:
-        name=Path(f).name
+        name,_,kept=known.get(f) or (Path(f).name,0,None)
         try:
             if f in others:
                 row=rows.get(f) or {"note":"没有打开。请用 shell 处理这个文件，或如实说明"}
                 label="文件 "+name+(f"（{row['facts']}）" if row.get("facts") else "")
                 text="\n".join(x for x in (*[m["title"]+" "+m["mark"] for m in row.get("media",[])],row.get("note")) if x)
                 entries.append((label,f,text));continue
-            data=known.get(f,(0,None))[1] or work_file(f,ctx=ctx)
+            data=kept or work_file(f,ctx=ctx)
             if region:
                 from PIL import Image,ImageOps
                 with DRAWING,ImageOps.exif_transpose(picture(data)) as im:
@@ -290,8 +297,8 @@ def resources(kind,content):
         def walk(v):
             if isinstance(v,dict):
                 key=v.get("image_key") or v.get("img_key")
-                if isinstance(key,str) and key:yield key,"image",""
-                elif isinstance(v.get("file_key"),str):yield v["file_key"],"file",v.get("file_name") or "视频.mp4"
+                if isinstance(v.get("file_key"),str) and v["file_key"]:yield v["file_key"],"file",v.get("file_name") or "视频.mp4"  # Its picture is only the cover.
+                elif isinstance(key,str) and key:yield key,"image",""
                 for x in v.values():yield from walk(x)
             elif isinstance(v,list):
                 for x in v:yield from walk(x)
@@ -306,11 +313,12 @@ def named(name,data):
     return (name or time.strftime("%m%d-%H%M%S-")+secrets.token_hex(2))+ext
 
 
-def from_message(ctx,mid):
-    """All files of one message, or of the messages in a merged forward. Checked by the caller."""
+def from_message(ctx,mid,skip=0):
+    """The files of one message, or of the messages in a merged forward, without the first ones. Checked by the caller."""
     from .feishu_actions import api,cli,ident,Problem
     items=api("GET","im/v1/messages/"+ident(mid,"om_")).get("items") or []
-    wanted=[r for item in items for r in resources(item.get("msg_type"),(item.get("body") or {}).get("content"))]
+    skip=skip if isinstance(skip,int) and skip>0 else 0
+    wanted=[r for item in items for r in resources(item.get("msg_type"),(item.get("body") or {}).get("content"))][skip:]
     def fetch(resource):
         key,kind,name=resource
         try:
@@ -318,14 +326,15 @@ def from_message(ctx,mid):
                 # A child of a merged forward is only served under the id of the forward itself.
                 cli(["im","+messages-resources-download","--message-id",mid,"--file-key",ident(key),"--type",kind,"--output","./item","--as","bot"],cwd=temp)
                 data=next(p for p in Path(temp).iterdir() if p.is_file() and not p.is_symlink()).read_bytes()
-            file=save(ctx,named(name,data),data)
-            return file,held(file,data)
+            name=named(name,data)
+            file=save(ctx,name,data)
+            return file,held(name,file,data)
         except Exception as e:return None,(simple(name,"图片"),"",("没有取到："+str(e)) if isinstance(e,Problem) else "没有取到")
     # Every download starts a program and waits for Feishu. One after the other, six pictures took half a minute.
     with ThreadPoolExecutor(AT_ONCE) as pool:got=list(pool.map(fetch,wanted[:MANY]))
     files=[file for file,_ in got if file]
     entries=[row for file,row in got if not file]
-    if len(wanted)>MANY:entries.append((f"另有 {len(wanted)-MANY} 个附件","",f"一次最多取 {MANY} 个"))
+    if len(wanted)>MANY:entries.append((f"另有 {len(wanted)-MANY} 个附件","",f"一次最多取 {MANY} 个，attachment 带上 skip={skip+MANY} 接着取"))
     return files,{file:row for file,row in got if file},entries
 
 
@@ -333,7 +342,7 @@ def gathered(ctx,files,known,entries):
     """Pictures and recordings go straight to the agent. It opens every other file itself."""
     direct=[f for f in files if Path(f).suffix.lower() in PICTURES|SOUNDS][:MANY]
     shown=dict(zip(direct,view(ctx,direct,known=known))) if direct else {}
-    return [shown.get(f) or (f"文件 {Path(f).name}（{size(known[f][0])}）",f,"") for f in files]+entries
+    return [shown.get(f) or (f"文件 {known[f][0]}（{size(known[f][1])}）",f,"") for f in files]+entries
 
 
 def joined(ctx,files,known,entries):
@@ -357,7 +366,7 @@ def receive(ctx,event):
         try:
             data=Path(path).read_bytes()
             file=save(ctx,Path(path).name,data)
-            files.append(file);known[file]=held(file,data)
+            files.append(file);known[file]=held(Path(path).name,file,data)
         except Exception as e:entries.append((simple(Path(path).name),"","没有存入工作区："+(str(e) if isinstance(e,Problem) else "请稍后重发")))
         finally:
             if Path(path).parent.name.startswith("labtwin-in-"):shutil.rmtree(Path(path).parent,ignore_errors=True)
@@ -373,6 +382,8 @@ async def take_in(adapter,event):
     """The files of one message, as rows for block(). The message itself keeps nothing that Hermes would act on."""
     src=event.source;rows=[]
     if event.media_urls or getattr(raw_of(event),"message_type","")=="merge_forward":
+        from gateway.platforms.base import MessageType
+        event.message_type=MessageType.TEXT
         ctx={"user_id":src.user_id,"chat_id":src.chat_id,"chat_type":getattr(src,"chat_type",""),"thread_id":getattr(src,"thread_id",None) or "",
              "message_id":event.message_id,"platform":"feishu"}
         try:rows=await asyncio.wait_for(asyncio.to_thread(receive,ctx,event),240)
@@ -383,13 +394,9 @@ async def take_in(adapter,event):
     return rows
 
 
-def put(event,rows):
+def put(text,rows):
     """Files become words: where they are, and what the agent is shown of them."""
-    from gateway.platforms.base import MessageType
-    said=(event.text or "").strip()
-    event.text=(said or "（发言人只发了附件，没有写文字）")+"\n\n"+block(rows)
-    event._labtwin_files=True
-    event.message_type=MessageType.TEXT
+    return (text or "（发言人只发了附件，没有写文字）")+"\n\n"+block(rows) if rows else text
 
 
 def card_text(payload):

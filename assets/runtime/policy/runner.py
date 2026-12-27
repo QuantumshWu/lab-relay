@@ -76,6 +76,16 @@ def initialize(owner):
     return venv
 
 
+def both_ends(output):
+    """What a command has printed. The end says how it went, so of more than fits the middle is left out."""
+    size=output.seek(0,2)
+    output.seek(0)
+    if size<=LIMIT:return output.read().decode("utf8","replace")
+    first=output.read(LIMIT//4)
+    output.seek(size-LIMIT*3//4)
+    return first.decode("utf8","replace")+f"\n〔这里省略了约 {(size-LIMIT)//1024+1} KB。需要全部时让命令写进工作文件〕\n"+output.read().decode("utf8","replace")
+
+
 def execute(task,venv,ticket):
     command=task["command"]
     if not isinstance(command,str) or not command.strip() or len(command.encode())>256*1024 or "\0" in command:
@@ -111,10 +121,8 @@ def execute(task,venv,ticket):
             try:os.killpg(proc.pid,signal.SIGKILL)
             except ProcessLookupError:pass
             proc.wait()
-        output.seek(0)
-        data=output.read(LIMIT+1)
-    result={"status":proc.returncode,"output":data[:LIMIT].decode("utf8","replace"),
-            "timed_out":expired,"truncated":len(data)>LIMIT,"uid":os.geteuid()}
+        said=both_ends(output)
+    result={"status":proc.returncode,"output":said,"timed_out":expired,"uid":os.geteuid()}
     if not expired and proc.returncode==0 and results.is_dir() and not results.is_symlink():
         files=[]
         for p in results.iterdir():

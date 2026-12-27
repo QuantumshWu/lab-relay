@@ -511,6 +511,7 @@ fn task_config(a:&Value)->Res<Value>{
             return Err("知识版本已变，请重新核对勾选。".into())
         }
         cfg["materials"]=crate::materials::validate(&a["materials"])?;
+        workspace::guard(&cfg["materials"],&if new{Value::Null}else{workspace::handle("materials",&json!({"id":id}))?})?;
         cfg["attachmentIds"]=a["attachmentIds"].clone();
         cfg["applySelection"]=json!(true);
     }
@@ -523,8 +524,8 @@ fn task_config(a:&Value)->Res<Value>{
         if t.encode_utf16().count()>max{
             return Err("请核对机器人名称和材料长度。".into())
         }
-        if workspace::looks_private(&t){return Err("字段可能含凭据。请先移除密钥或令牌。".into())}
-        cfg[k]=json!(t)
+        cfg[k]=json!(t);
+        workspace::guard(&cfg[k],existing.as_ref().unwrap_or(&Value::Null))?
     }
     if let Some(p)=existing{
         cfg["version"]=p["version"].clone();

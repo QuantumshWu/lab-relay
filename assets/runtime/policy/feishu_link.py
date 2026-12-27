@@ -189,6 +189,15 @@ async def settle(adapter, event, done, outcome):
 
 
 async def processing(adapter, hook, event, outcome=None):
+    try:
+        await take_on(adapter, hook, event, outcome)
+    finally:
+        known = getattr(event, "_labtwin_known", None)
+        if known and hook == "on_processing_start":
+            known.set()
+
+
+async def take_on(adapter, hook, event, outcome):
     mid = getattr(event, "message_id", None)
     if not mid:
         return
@@ -258,6 +267,9 @@ def install():
     install_gateway()
     from .inbox import install_recovery
     install_recovery()
+    from agent import repetition_guard
+    # Hermes takes a long answer that repeats itself for the loop of a weak model, and throws it away. It can be a table that somebody wants.
+    repetition_guard.is_repetition_dominated=lambda text:False
     from lark_oapi.core.http import transport
     from lark_oapi.ws import client
     install_feedback()

@@ -163,12 +163,13 @@ class GuardTest(unittest.TestCase):
             self.assertEqual(mounted.get(f"/opt/hermes/plugins/lab_shell/{name}.py"), f"./policy/{name}.py")
 
     def test_command_hook_is_post_admission_and_uses_only_literal_text(self):
-        spec = importlib.util.spec_from_file_location("worktool", POLICY / "lab_shell.py")
+        spec = importlib.util.spec_from_file_location("worktool", POLICY / "lab_shell.py", submodule_search_locations=[str(POLICY)])
         tool = importlib.util.module_from_spec(spec)
+        self.enterContext(mock.patch.dict(sys.modules, worktool=tool))
         spec.loader.exec_module(tool)
         def incoming(text,user="ou_tester",platform="feishu",bot=False):
-            return tool.on_admitted(platform=platform,text=text,source={"user_id":user,"is_bot":bot})
-        with mock.patch.dict(os.environ,FEISHU_ALLOWED_USERS="ou_tester"), \
+            return tool.on_admitted(platform=platform,text=text,source={"user_id":user,"is_bot":bot,"chat_id":"oc_1","chat_type":"dm","message_id":"om_1"})
+        with mock.patch.dict(os.environ,FEISHU_ALLOWED_USERS="ou_tester",FEISHU_APP_ID="cli_test"), \
              mock.patch.object(tool, "run", return_value='{"status":0,"output":"OK"}') as run:
             self.assertIsNone(incoming("quote !run echo X"))
             self.assertIsNone(incoming("!run echo X",platform="telegram"))

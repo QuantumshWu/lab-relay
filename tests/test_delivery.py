@@ -61,7 +61,7 @@ def words(payload):
 class Rows(dict):
     """The inbox with a line for every message."""
     def get(self,mid,default=None):
-        return self.setdefault(mid,N(message=None,asked=0,card="",tries=0,rounds=0,answer="",quiet=False))
+        return self.setdefault(mid,inbox.Row(mid,said="算一个二能级系统拉比给我看？"))
 
 
 class Delivery(unittest.IsolatedAsyncioTestCase):
@@ -115,15 +115,17 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((message["content"],end,p.flow("b"*32)["say"]),("我先看一下文件。","tool_calls",{"0":"我先看一下文件。"}))
 
     def test_a_conversation_stays_in_one_session_and_only_brings_what_is_new(self):
-        body={"tools":[{"function":{"name":n}} for n in ("lab_shell","lab_reference","lab_answer")],"messages":[{"role":"system","content":"规则"},{"role":"user","content":"算 A"}]}
+        body={"tools":[{"function":{"name":n}} for n in ("lab_shell","lab_reference","lab_answer","lab_delegate")],"messages":[{"role":"system","content":"规则"},{"role":"user","content":"算 A"}]}
         sent=[];replies=[];told=[""]
         def exchange(frame):
             sent.append(frame)
             return replies.pop(0)
         def ask(*rows,reply,token="c"*32,open=None,place="甲"):
-            """Hermes repeats the whole conversation at every step."""
+            """Hermes repeats the whole conversation at every step, and it sorts the fields of a call."""
             body["messages"]+=rows;replies[:]=reply if isinstance(reply,list) else [reply]
             message,_=p.routed_completion(body,token,open,place)
+            for call in message.get("tool_calls") or []:
+                call["function"]["arguments"]=json.dumps(json.loads(call["function"]["arguments"]),separators=(",",":"),sort_keys=True)
             body["messages"].append(message)
             return message
         def new():return [r["content"] for r in sent[-1]["messages"]]
@@ -132,7 +134,7 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
             told[0]="资料一"
             ask(reply={"action":"shell","value":"python a.py","say":"先算 A。"})
             self.assertEqual((new(),sent[-1].get("continues")),(["规则","资料一","算 A"],None))
-            ask({"role":"tool","content":"E = 1"},reply={"action":"shell","value":"python b.py"})
+            ask({"role":"tool","content":"E = 1"},reply={"action":"codex","value":"拟合","seconds":5})
             self.assertEqual((new(),sent[-1]["continues"],sent[-1]["session"]),(["E = 1"],True,sent[0]["session"]))
             # Several messages wait: the answer to one of them ends nothing. The model gets to see its own words as they were.
             told[0]="资料二"
@@ -206,20 +208,28 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
             with self.subTest(odd):self.assertEqual(ask({"action":"error","message":odd})[0]["content"],"本机助手暂时无法回答。"+hint)
         self.assertEqual(p.reason("请求未完成。\n  请稍后重试。"),"请求未完成。 请稍后重试。")
         # A broken reply, and a failed call whose result Hermes would keep, stay errors.
-        for reply,more in (({},{}),({"action":"answer","value":" "},{}),({"action":"error","message":said},{"tools":[]}),({"action":"error","message":said},{"tools":[],"labtwin_learn":True})):
+        for reply,more in (({},{}),({"action":"answer","value":" "},{}),({"action":"error","code":"policy","message":said},{"tools":[]})):
             with self.subTest(reply=reply,more=more),self.assertRaises(ValueError):ask(reply,**more)
+        for reply in ({"message":said},{"code":"slow","message":said},{"code":"busy","message":said}):
+            for more in ({},{"labtwin_learn":True}):
+                with self.subTest(reply=reply,more=more),self.assertRaises(p.Unwritten):ask({"action":"error",**reply},tools=[],**more)
+        with patch.object(p,"exchange",side_effect=TimeoutError),self.assertRaises(p.Unwritten):p.completion({**body,"tools":[]})
         with patch.object(p,"exchange",return_value={"action":"error","message":said}):  # a question asked while the task runs
             self.assertEqual(p.routed_completion({**body,"tools":[]},"a"*32)[0]["content"],said+hint)
         coder=dict(tools=body["tools"][:1],labtwin_coder="codex",labtwin_research=True)
-        for message,text in ((said,said),(r"C:\Users\me 不可用，请重试。","编程助手当前不可用，请核对登录与额度。")):
+        for message,text in ((said,said),(r"C:\Users\me 不可用，请重试。","子 agent 当前不可用，请核对登录与额度。")):
             with self.assertRaises(p.CodingError) as e:ask({"action":"error","message":message},**coder)
             self.assertEqual(str(e.exception),text+"不要重复有副作用的任务。")
-        with patch.dict(os.environ,LABRELAY_GATEWAY="1"),patch.object(learning,"INBOX") as inbox,patch.object(learning.threading,"Thread"):
+        with patch.dict(os.environ,LABRELAY_GATEWAY="1"),patch.object(learning,"INBOX") as line,patch.object(learning,"chief"),patch.object(learning.threading,"Thread"):
             question="实测 780 nm 激光的失谐为 2 MHz，记录下来。"
             for text in (said+hint,ask({"action":"error","code":"slow","message":"本机助手等待超时。"})[0]["content"]):learning.enqueue("om_1","ou_1","dm",question,text)
-            inbox.put_nowait.assert_not_called()
+            line.put_nowait.assert_not_called()
             learning.enqueue("om_1","ou_1","dm",question,"已记录。")
-            inbox.put_nowait.assert_called_once()
+            line.put_nowait.assert_called_once()
+        # A line for the program is no experience of the lab. A path is.
+        with patch.dict(sys.modules,{"hermes_cli.commands":N(is_command_on_input=lambda name:name=="help")}),patch.object(inbox,"BOX",None),patch.object(inbox.learning,"enqueue") as kept:
+            for text in ("/help","!run ls","/data/run3.csv 里有什么"):d.note(self.t,N(mid="om_1",chat="oc_1",ctx={},text=text,event=None),"好")
+        self.assertEqual([c.args[3] for c in kept.call_args_list],["/data/run3.csv 里有什么"])
 
     async def asyncSetUp(self):
         d.TURNS.clear()
@@ -233,12 +243,13 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
         async def asked(row):
             before,row.asked=row.asked,1
             return bool(before)
-        self.box=N(open=Rows(),go=AsyncMock(),finished=AsyncMock(),close=Mock(),carded=Mock(),waits=Mock(),rest=Mock(),ask_card=asked)
+        self.box=N(open=Rows(),go=AsyncMock(),finished=AsyncMock(),close=Mock(),carded=Mock(),waits=Mock(),rest=Mock(),ask_card=asked,renew=AsyncMock(),look_at=AsyncMock())
         base=type(sys)("gateway.platforms.base")
         class SendResult(N):
             def __init__(self,success,message_id=None,error=None):super().__init__(success=success,message_id=message_id,error=error)
         base.SendResult=SendResult
-        for x in (patch.object(d.tick,"__defaults__",(.001,)),patch.object(live,"control",return_value={}),patch.object(inbox,"BOX",self.box),
+        # A machine that is busy does not change what is sent.
+        for x in (patch.object(d.tick,"__defaults__",(.001,)),patch.object(d,"AT_ONCE",9),patch.object(live,"control",return_value={}),patch.object(inbox,"BOX",self.box),
                   patch.object(d,"plainly",self.normal),patch.dict(sys.modules,{"gateway":type(sys)("gateway"),"gateway.platforms":type(sys)("p"),"gateway.platforms.base":base})):
             x.start();self.addCleanup(x.stop)
 
@@ -316,7 +327,7 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(payload[0]["content"].startswith("未能附上 lost.csv（一次最多 8 份）、big.h5（文件超过 16 MB）、huge.h5（文件超过 16 MB）。\n\n已完成"),payload[0])
         self.assertEqual([c.args[2].key for c in sent.await_args_list],["file_fit.py","file_run.bin","file_chip.gds","file_long.png"])
         self.assertEqual((await d.carry(self.bot,read,"lost.csv"))[1],"没有读到")
-        self.assertIn("这些文件没有发出：fit.py、run.bin、chip.gds、long.png",str(self.normal.await_args))  # send_key says so.
+        self.assertIn("这些没有发出：fit.py、run.bin、chip.gds、long.png",str(self.normal.await_args))  # send_key says so.
 
     async def test_files_are_on_their_way_before_the_last_word(self):
         self.t.began=True;self.m.card_id="progress"
@@ -394,7 +405,7 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
             await begin(True,False)
             self.t.cancelled=True
             await d.deliver(self.bot,self.t,answer("好"));await d.finish(self.bot,self.e,"SUCCESS")
-            self.assertEqual((await again(),{v[-1] for v in shown.values()}),([],{"已停止。已经完成的操作不会自动撤销。"}))
+            self.assertEqual((await again(),{v[-1] for v in shown.values()}),([],{"已停止。已经完成的操作不会撤销。"}))
 
     async def test_what_nobody_waits_for_is_only_seen_when_it_is_finished_and_needed(self):
         async def turn(news,text,outcome="SUCCESS"):
@@ -410,11 +421,17 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
             return [words(c.args[2]) for c in send.await_args_list],self.box.close.called,self.box.waits.called,[c.args[0].text for c in self.box.go.await_args_list]
         self.assertEqual(await turn([""],answer("是 6.07")),(["是 6.07"],True,False,[]))
         self.assertEqual(await turn([],answer("")),([],True,False,[]))  # It has nothing to say.
+        # Somebody has taken the question back. What was done for it is said, and otherwise only what became of it, where its card is.
+        for card,text,said in (("",'',None),("card","",d.GONE),("card","已设为 3 mW","已设为 3 mW"),("","已设为 3 mW","已设为 3 mW")):
+            m=d.message(event());m.gone,m.card_id=True,card
+            with self.subTest(card=card,text=text),patch.object(d,"render",new=AsyncMock()) as render:
+                await d.say(self.bot,m,text,[])
+                self.assertEqual([c.args[2] for c in render.await_args_list],[said] if said else [])
         self.assertEqual(await turn(["李四：是 6.07"],answer("是 6.07")),([],False,False,[event().text+"\n\n李四：是 6.07"]))  # Somebody was faster.
         self.assertEqual(await turn([ConnectionError()],answer("是 6.07")),([],False,True,[]))
         # Its files are not ready. Nothing is seen of it before they are.
         async def slow(*a):await asyncio.sleep(.4);return "img_a"
-        with patch.object(d,"upload",side_effect=slow):self.assertEqual(await turn([""],answer("见图","a.png")),(["见图\n"],True,False,[]))
+        with patch.object(d,"upload",side_effect=slow),patch.object(d,"AT_ONCE",.05):self.assertEqual(await turn([""],answer("见图","a.png")),(["见图\n"],True,False,[]))
         self.assertEqual(await turn([],None,"FAILURE"),([],True,False,[]))
         self.box.close.assert_called_once_with("incoming",failed=False);self.normal.assert_not_called()
 
@@ -467,6 +484,26 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
         with patch.object(d,"create_card",side_effect=[busy]*4+[N(success=False)]*3) as send:
             for n in range(9):other.retry_at=0;await d.status(self.bot,other,str(n))
             self.assertEqual((send.await_count,other.disabled),(7,True))
+
+    async def test_progress_stands_below_its_message_or_nowhere(self):
+        """Feishu refuses a reply to a message that was taken back. Hermes then puts it loosely into the chat."""
+        sent=[]
+        class Feishu:
+            send_final_ledgered=send=None;_app_id="cli_1"
+            async def _send_raw_message(self,*,chat_id,reply_to,uuid_value=None,**kw):
+                sent.append(reply_to)
+                return N(success=not reply_to,message_id="card",code=0 if not reply_to else 230011)
+            async def _feishu_send_with_retry(self,*,chat_id,msg_type,payload,reply_to,metadata):
+                r=await self._send_raw_message(chat_id=chat_id,reply_to=reply_to)
+                return r if r.success else await self._send_raw_message(chat_id=chat_id,reply_to=None)
+            def _finalize_send_result(self,r,_):return r
+        d.install(Feishu);bot=self.box.adapter=Feishu()
+        async def look(row):self.m.gone=True
+        self.box.look_at=look
+        for n in range(3):self.m.retry_at=0;await d.status(bot,self.m,str(n))
+        self.assertEqual((sent,self.m.card_id),(["incoming"],""))
+        self.assertIs(await d.say(bot,self.m,"",[]),True);self.assertEqual(sent,["incoming"])
+        await d.say(bot,self.m,"已设为 3 mW",[]);self.assertEqual(sent,["incoming"]*2+[None])  # The model has done something, and says so.
 
     async def test_image_only_no_progress_one_card(self):
         with patch.object(d,"upload",side_effect=key),patch.object(d,"create_card",return_value=success()) as send:
@@ -544,12 +581,59 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
             self.assertIn("无耗散",text);self.assertNotIn("secret",text)
             self.box.close.assert_called_once_with(self.m.mid);self.normal.assert_not_called()
 
+    async def test_a_file_is_only_given_up_while_there_is_a_connection(self):
+        self.m.card_id="progress";row=self.box.open.get(self.m.mid);row.rounds=9
+        with patch.object(asyncio,"sleep",new=AsyncMock()),patch.object(d,"upload",side_effect=[OSError(),OSError(),"img_1"]) as up,\
+                patch.object(d,"patch_card",side_effect=[OSError()]*4+[success()]*2) as edit:
+            await d.render(self.bot,self.m,"图在这里",["plot.png"])
+            self.assertEqual((up.await_count,row.rounds,self.box.close.call_count),(1,10,0))
+            await d.render(self.bot,self.m,"图在这里",["plot.png"])  # The connection comes back in the middle.
+        self.assertEqual((up.await_count,body(edit.await_args.args[-1])[-1]["img_key"]),(3,"img_1"))
+        self.box.close.assert_called_once_with(self.m.mid)
+
+    async def test_what_feishu_was_too_busy_for_is_sent_again(self):
+        self.m.card_id="progress";self.m.read=lambda path:b"1,2";busy=N(success=False,error="busy",raw_response=N(code=230020));no=N(success=False,error="no",raw_response=N(code=230099))
+        text="正文 123\n\n"*5000;files=[]
+        async def send(bot,m,item,n=0):
+            files.append(item.name);item.sent=len(files)>1
+            return success() if item.sent else busy
+        with patch.object(asyncio,"sleep",new=AsyncMock()),patch.object(d,"upload",side_effect=key),patch.object(d,"patch_card",return_value=success()),\
+                patch.object(d,"send_key",side_effect=send),patch.object(d,"create_card",side_effect=lambda *a:more.pop(0) if more else success()):
+            more=[busy,success()]
+            await d.render(self.bot,self.m,text,["a.csv"])
+            self.assertEqual(files,["a.csv","a.csv"]);self.normal.assert_not_called()
+            # What Feishu does not take in any form is named.
+            self.m.result=None;more=[no];self.normal.side_effect=[busy,no,success()]
+            await d.render(self.bot,self.m,text,[])
+            self.assertIn("这些没有发出：回答的第 2 部分",str(self.normal.await_args))
+
+    async def test_a_result_that_arrives_by_itself_waits_for_the_connection_and_comes_once(self):
+        """Its task began on a connection that Hermes has replaced since. The first receipt of the new one is lost."""
+        names=[]
+        class Bot(N):
+            async def _feishu_send_with_retry(self,**k):
+                names.append((self.name,k["reply_to"],d.ONCE.get("")))
+                if self.name=="old" or len(names)==2:raise TimeoutError()
+                return "raw"
+            def _finalize_send_result(self,raw,text):return success("card")
+        self.t.loop=asyncio.get_running_loop();self.t.adapter=self.box.adapter=Bot(name="old");self.t.first.ctx=self.ctx
+        lab=N(**{"done":False})
+        with patch.object(office,"authorized",return_value=True),patch.object(office,"identity",return_value=self.ctx),patch.object(live,"remember"),patch.object(live,"forget"),\
+             patch.object(live.time,"sleep",side_effect=lambda t:setattr(self.box,"adapter",Bot(name="new"))):
+            office.JOBS.clear();job=live.Job(self.ctx,"lab_shell",lambda job:'{"status":0,"output":"5.2 MHz"}',self.t,m=self.m)
+            job.start();await asyncio.to_thread(job.done.wait,3)
+            with patch.object(asyncio,"sleep",new=AsyncMock()):await asyncio.to_thread(job.report)
+        self.assertTrue(job.delivered)
+        self.assertEqual((names[0][0],names[-1][0]),("old","new"))
+        self.assertEqual({n[1:] for n in names},{(self.m.mid,f"{self.m.mid}#{job.id}#card")})  # Feishu takes it once.
+
     async def test_card_rejected_keeps_picture_in_original_reply_context(self):
         self.m.card_id="progress"
         async def sent(bot,turn,item,n=0):
             self.assertEqual(turn.mid,self.e.message_id)
             self.assertEqual(turn.metadata["thread_id"],"topic")
             item.sent=True
+            return success()
         with patch.object(d,"upload",side_effect=key),patch.object(d,"patch_card",return_value=N(success=False,error="")),patch.object(d,"send_key",side_effect=sent) as media:
             await d.deliver(self.bot,self.t,answer("文字","plot.png"))
             self.assertEqual(self.normal.await_args.args,(self.bot,self.m,"文字"))
@@ -565,7 +649,9 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(d.TURNS)
 
     async def test_a_long_answer_goes_on_in_more_cards_and_a_very_long_one_as_a_file(self):
-        async def sent(bot,turn,item,n=0):item.sent=True
+        async def sent(bot,turn,item,n=0):
+            item.sent=True
+            return success()
         for lines,more,docs in ((5000,1,0),(40000,5,1)):
             text="正文 123\n\n"*lines;up=[]
             self.m.card_id,self.m.result="progress",None

@@ -2,6 +2,7 @@
 import base64
 import importlib
 import io
+import json
 from pathlib import Path
 import sys
 import tempfile
@@ -61,7 +62,7 @@ class Attachments(unittest.TestCase):
                 source=N(user_id="u",chat_id="c",chat_type="dm",thread_id=None),raw_message=N(event=N(message=N(message_type=kind,message_id="om_1"))))
             with mock.patch.dict(sys.modules,{"gateway":ModuleType("gateway"),"gateway.platforms":ModuleType("gateway.platforms"),"gateway.platforms.base":base}), \
                     mock.patch.object(files,"receive",**(failure or {"return_value":[("图片","/workspace/a.png","<shown>")]})):
-                files.put(event,asyncio.run(files.take_in(None,event)))
+                event.text=files.put(event.text,asyncio.run(files.take_in(None,event)))
             return event
         got=send("这个报错的问题出在哪","post")
         self.assertTrue(got.text.startswith("这个报错的问题出在哪\n\n<attachments"));self.assertIn("/workspace/a.png",got.text)
@@ -69,9 +70,30 @@ class Attachments(unittest.TestCase):
         for kind in ("image","merge_forward"):self.assertTrue(send("",kind).text.startswith("（发言人只发了附件，没有写文字）\n\n<attachments"))
         self.assertIn("重发一次",send("看图","post",side_effect=OSError).text)
 
+    def test_a_file_keeps_its_name_when_there_is_one_like_it_already(self):
+        office=importlib.import_module(package.__name__+".feishu_actions");there=set()
+        def work_file(file,data,**kw):
+            if not kw.get("more") and file in there:raise office.Problem("已经存在")
+            there.add(file)
+        with tempfile.TemporaryDirectory() as home,mock.patch.object(office,"work_file",work_file):
+            for n in "12":
+                path=Path(home)/n/"data.csv";path.parent.mkdir();path.write_bytes(b"1,2")
+                event=N(media_urls=[path],raw_message=None);rows=files.receive({},event)
+                self.assertTrue(rows[0][0].startswith("文件 data.csv（"))
+            self.assertRegex(rows[0][1],r"^inbox/data-\w{4}\.csv$")
+
     def test_other_files_are_left_to_the_agent(self):
-        text=files.joined({},["inbox/论文.pdf","inbox/scan.h5"],{"inbox/论文.pdf":(2048,None),"inbox/scan.h5":(1,None)},[("图片","","没有取到")])
+        text=files.joined({},["inbox/论文.pdf","inbox/scan.h5"],{"inbox/论文.pdf":("论文.pdf",2048,None),"inbox/scan.h5":("scan.h5",1,None)},[("图片","","没有取到")])
         self.assertIn("[1] 文件 论文.pdf（2 KB） → /workspace/inbox/论文.pdf\n[2] 文件 scan.h5（1 KB） → /workspace/inbox/scan.h5\n[3] 图片",text)
+
+    def test_a_message_with_many_files_is_taken_in_parts(self):
+        office=importlib.import_module(package.__name__+".feishu_actions")
+        items=[{"msg_type":"image","body":{"content":json.dumps({"image_key":f"i{n}"})}} for n in range(11)];got=[]
+        def cli(args,cwd):got.append(args[args.index("--file-key")+1]);Path(cwd,"item").write_bytes(b"\x89PNG")
+        with mock.patch.multiple(office,api=lambda *a:{"items":items},cli=cli),mock.patch.multiple(files,save=lambda ctx,name,data:name,held=lambda *a:a):
+            for skip,keys,more in ((None,range(8),["另有 3 个附件"]),(8,range(8,11),[]),(99,(),[]),("x",range(8),["另有 3 个附件"])):
+                got.clear();names,_,rest=files.from_message({},"om_1",skip)
+                self.assertEqual((sorted(got),len(names),[r[0] for r in rest]),(sorted(f"i{n}" for n in keys),len(keys),more));self.assertTrue(all("skip=8" in r[2] for r in rest))
 
     def test_every_kind_of_message_names_its_files(self):
         found=lambda kind,text:list(files.resources(kind,text))

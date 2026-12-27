@@ -151,12 +151,15 @@ pub fn runnable(file:&fs::File)->io::Result<()>{file.set_permissions(fs::Permiss
 pub fn quiet(cmd:&mut Command)->&mut Command{cmd.process_group(0)}
 /// For the model process of a robot, which outlives the window.
 pub fn apart(cmd:&mut Command)->&mut Command{quiet(cmd)}
-/// Ends a process ($1), everything below it, and the groups that these have made. A second look finds what was just starting.
-const END:&str=r#"[ "$1" -gt 1 ] && for n in 1 2 3; do
-pids=$(/bin/ps -axo pid=,ppid=,pgid=,stat= | /usr/bin/awk -v root="$1" '$4!~/^Z/{p[NR]=$1;q[NR]=$2;g[NR]=$3} END{f[root]=1;do{n=0;for(i in p)if(!(p[i] in f)&&((q[i] in f)||(g[i] in f))){f[p[i]]=1;n=1}}while(n);for(i in p)if(p[i] in f)print p[i]}')
+/// Defines `tree`: a process ($1), everything below it, and the groups that these have made.
+macro_rules! tree{()=>{r#"tree() { /bin/ps -axo pid=,ppid=,pgid=,stat= | /usr/bin/awk -v root="$1" '$4!~/^Z/{p[NR]=$1;q[NR]=$2;g[NR]=$3} END{f[root]=1;do{n=0;for(i in p)if(!(p[i] in f)&&((q[i] in f)||(g[i] in f))){f[p[i]]=1;n=1}}while(n);for(i in p)if(p[i] in f)print p[i]}'; }
+"#}}
+/// Ends all of it. A second look finds what was just starting.
+const END:&str=concat!(tree!(),r#"[ "$1" -gt 1 ] && for n in 1 2 3; do
+pids=$(tree "$1")
 [ -n "$pids" ] || break
 kill -9 $pids 2>/dev/null
-done"#;
+done"#);
 /// A process with everything it has started. What it leaves behind lives on: closing this ends nothing.
 pub struct Tree(u32);
 impl Tree{
@@ -165,6 +168,27 @@ impl Tree{
     pub fn end(&self){
         let _=system("/bin/sh").args(["-c",END,"sh",&self.0.to_string()]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
     }
+    /// What of it runs right now: the number and the name of each process.
+    pub fn runs(&self)->Vec<(u32,String)>{
+        listed(concat!(tree!(),r#"pids=$(tree "$1"); [ -n "$pids" ] && /bin/ps -o pid=,stat=,comm= -p "$(echo $pids | tr ' ' ',')""#),&self.0.to_string())
+    }
+    /// Those that are still there, once what had started them has ended. What had a group of its own is not found from there any more.
+    pub fn still(&self,before:&[(u32,String)])->Vec<(u32,String)>{
+        if before.is_empty(){return Vec::new()}
+        let ids=before.iter().map(|(id,_)|id.to_string()).collect::<Vec<_>>().join(",");
+        listed(r#"/bin/ps -o pid=,stat=,comm= -p "$1""#,&ids).into_iter().filter(|p|before.contains(p)).collect()
+    }
+}
+/// Processes as ps tells them.
+fn listed(script:&str,which:&str)->Vec<(u32,String)>{
+    let Ok(out)=system("/bin/sh").args(["-c",script,"sh",which]).stdin(Stdio::null()).stderr(Stdio::null()).output()else{return Vec::new()};
+    String::from_utf8_lossy(&out.stdout).lines().filter_map(|line|{
+        let mut parts=line.trim().splitn(2,char::is_whitespace);
+        let id=parts.next()?.parse().ok()?;
+        let (stat,name)=parts.next()?.trim_start().split_once(char::is_whitespace)?;
+        // One that has ended and that nobody has asked about yet.
+        (!stat.starts_with('Z')).then(||(id,name.trim().rsplit('/').next().unwrap_or("").to_owned()))
+    }).collect()
 }
 /// The same, but it ends with this value, and with this process whatever happens to it: a shell waits for a word, and
 /// if the pipe closes without one, it ends the tree.
@@ -236,6 +260,8 @@ pub fn shell()->Command{
     cmd.args(["-c",r#"eval "$(cat)""#]);
     cmd
 }
+/// What a program wrote.
+pub fn words(bytes:&[u8])->String{String::from_utf8_lossy(bytes).into_owned()}
 fn executable(path:&Path)->bool{fs::metadata(path).is_ok_and(|m|m.is_file()&&m.permissions().mode()&0o111!=0)}
 /// It runs by itself: a program of macOS, or a script that names what runs it. The mode alone says little, a disk that was
 /// written on Windows gives it to every file.
@@ -270,6 +296,14 @@ fn python()->Res<Command>{
 pub fn zone()->Option<String>{
     let place=fs::read_link("/etc/localtime").ok()?;
     Some(place.to_str()?.split_once("zoneinfo/")?.1.to_owned())
+}
+/// When this Mac was started. Nothing that runs is older.
+pub fn started()->SystemTime{
+    let mut at=libc::timeval{tv_sec:0,tv_usec:0};
+    let mut size=std::mem::size_of_val(&at);
+    // SAFETY: the value is as large as the size says. Without an answer it stays zero.
+    unsafe{libc::sysctlbyname(c"kern.boottime".as_ptr(),(&raw mut at).cast(),&mut size,std::ptr::null_mut(),0);}
+    UNIX_EPOCH+Duration::from_secs(at.tv_sec.max(0) as u64)
 }
 pub fn local_time()->String{
     // SAFETY: both values live through the call.

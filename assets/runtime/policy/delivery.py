@@ -7,6 +7,7 @@ to have arrived. The progress and the final render of a message share a lock and
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import contextvars
 from dataclasses import dataclass, field
 import hashlib
@@ -24,6 +25,7 @@ from typing import Any
 log = logging.getLogger(__name__)
 FINAL = contextvars.ContextVar("labtwin_final_delivery", default=None)
 ONCE = contextvars.ContextVar("labtwin_once", default="")  # Names what is being sent. Feishu takes it only once an hour.
+BELOW = contextvars.ContextVar("labtwin_below", default=None)  # Set by below(): what Feishu has said last.
 GUARD = threading.RLock()
 # Same process as the adapter; the provider and work container have no handle.
 TURNS: dict[tuple[str, str], "Turn"] = {}
@@ -55,10 +57,14 @@ class Message:
     ctx: dict = field(default_factory=dict)  # Whose folder its files are in.
     read: Any = None  # Reads a file of this conversation.
     own: bool = True  # A person waits for it. False: a result that arrives by itself.
+    patient: bool = False  # Whoever sends such a result comes back with it as long as it is not out.
+    task: str = ""  # Whose result that is.
     quiet: bool = False  # Nobody waits for an answer. Nothing is seen of it before there is one, and there need not be one.
-    again: bool = False  # It was under way when the robot broke down.
+    gone: bool = False  # Its author has taken it back. There need not be an answer any more.
+    again: bool = False  # It was under way when the robot broke down, or its answer never went out.
     asked: int = 0
     seen: bool = True  # The model has it in front of it.
+    changed: bool = False  # Its author has changed it after the model had read it.
     started: float = field(default_factory=time.monotonic)
     stage: str = ""
     finishing: bool = False  # Its answer is written.
@@ -77,6 +83,11 @@ class Message:
     refused: int = 0  # Feishu does not take it as a card.
     retry_at: float = 0.0
 
+    def name(self,part):
+        """Of a part of its answer. Feishu takes what has the same name only once an hour. So it is safe to send it again when
+        nobody knows whether it has arrived."""
+        return f"{self.mid}#{part}" if self.own else f"{self.mid}#{self.task}#{part}" if self.task else ""
+
 
 @dataclass(eq=False)
 class Turn:
@@ -90,6 +101,7 @@ class Turn:
     order: int = field(default_factory=lambda:next(ORDER))
     alive: float = field(default_factory=time.monotonic)  # The agent, or its work, was last heard of.
     session: str = ""
+    place: str = ""  # Its conversation, from the first step of the model until the answer is out.
     token: str = field(default_factory=lambda:secrets.token_hex(16))
     loop: Any = None
     adapter: Any = None
@@ -100,7 +112,9 @@ class Turn:
     checks: str = ""
     added: list[Message] = field(default_factory=list)  # Written while it was under way.
     to: int = 0  # The message that the last step was for.
+    looks: Any = None  # How its messages stand in Feishu is being looked up (live.py).
     sending: list = field(default_factory=list)  # Answers on their way out while the agent goes on.
+    ends: list = field(default_factory=list)  # What a stop has ended, also of earlier rounds.
 
     @property
     def chat(self):return self.first.chat
@@ -175,7 +189,7 @@ def known(event,n=0):
     """The message of this event under its number. One that is asked again keeps its card."""
     row=row_of(event.message_id)
     m=row and row.message or message(event)
-    if row:row.message,m.card_id,m.again,m.quiet=m,m.card_id or row.card,row.tries>0,row.quiet
+    if row:row.message,m.card_id,m.again,m.quiet=m,m.card_id or row.card,m.again or row.tries>0,row.quiet
     m.n,m.seen,m.event,m.stage,m.asked=n,not n,event,"",m.asked+1
     m.text=str(getattr(event,"text","") or "") or m.text
     m.finishing,m.result=False,None
@@ -314,15 +328,25 @@ def background_target(ctx):
     return turn.loop,turn.adapter,m.chat,m.mid,dict(m.metadata),m.ctx
 
 
-def send_background(target,text,paths,read,still_authorized):
-    """Deliver once on the original event loop, even after the caller's turn closed."""
+def send_background(target,text,paths,read,still_authorized,task="",patient=False):
+    """Deliver on the original event loop, even after the caller's turn closed. None: nobody knows whether it has arrived. It
+    can be sent again under the name of its task."""
     loop,adapter,chat,mid,meta,ctx=target
-    if not loop.is_running():return False
+    if not loop.is_running():return None
     async def post():
         if not still_authorized():return False
-        result=await render(adapter,Message(chat,mid,meta,ctx=dict(ctx),read=read,own=False),clean(text),list(dict.fromkeys(paths)))
-        return bool(getattr(result,"success",False))
+        result=await render(adapter,Message(chat,mid,meta,ctx=dict(ctx),read=read,own=False,task=task,patient=patient),clean(text),list(dict.fromkeys(paths)))
+        return None if getattr(result,"error","")==NO_LINK else bool(getattr(result,"success",False))
     return asyncio.run_coroutine_threadsafe(post(),loop).result(timeout=300)
+
+
+NO_LINK="no connection"
+
+
+def link(adapter):
+    """The connection there is now. After a long break Hermes builds its adapter anew, and what began before that has the old one."""
+    from . import inbox
+    return getattr(inbox.BOX,"adapter",None) or adapter
 
 
 # --- The card ------------------------------------------------------------------------------------------------------------
@@ -340,9 +364,18 @@ async def drawn(adapter,m,text):
     return m.formulas
 
 
+@contextlib.contextmanager
+def below():
+    """A card that shows progress stands below its message or not at all. When that is gone, Hermes would put it loosely into the
+    chat. Only what the model still has to say then may stand alone."""
+    cookie=BELOW.set([None])
+    try:yield
+    finally:BELOW.reset(cookie)
+
+
 async def create_card(adapter,m,payload,name="card"):
-    """Under a name that Feishu knows for an hour. So it is safe to send it again when nobody knows whether it arrived."""
-    cookie=ONCE.set(f"{m.mid}#{name}" if m.own else "")
+    adapter=link(adapter)
+    cookie=ONCE.set(m.name(name))
     try:
         raw=await adapter._feishu_send_with_retry(chat_id=m.chat,msg_type="interactive",
             payload=json.dumps(payload,ensure_ascii=False),reply_to=m.mid,metadata=dict(m.metadata) or None)
@@ -352,6 +385,7 @@ async def create_card(adapter,m,payload,name="card"):
 
 async def patch_card(adapter,m,payload):
     from lark_oapi.api.im.v1 import PatchMessageRequest,PatchMessageRequestBody
+    adapter=link(adapter)
     body=PatchMessageRequestBody.builder().content(json.dumps(payload,ensure_ascii=False)).build()
     req=PatchMessageRequest.builder().message_id(m.card_id).request_body(body).build()
     try:raw=await adapter._run_blocking(adapter._client.im.v1.message.patch,req)
@@ -378,7 +412,9 @@ async def show(adapter,m,payload):
     row=inbox.BOX.open.get(m.mid) if m.own and inbox.BOX else None
     found=row is not None and await inbox.BOX.ask_card(row)
     result=await create_card(adapter,m,payload)
-    if not result.success or not result.message_id:return result
+    if not result.success or not result.message_id:
+        if row is not None and not passing(result):await inbox.BOX.look_at(row)  # Often this is the first news that it was taken back.
+        return result
     m.card_id=result.message_id
     if row is not None:inbox.BOX.carded(m.mid,m.card_id)
     # Under its name Feishu gives back a card that was made before, with what it said then.
@@ -392,21 +428,35 @@ def passing(result):
     return http>=500 or http==429 or getattr(raw,"code",0) in (99991400,230020)
 
 
+async def settled(send):
+    """Feishu's own answer to what was sent. While it is busy it gets the same again, under the same name. Raises when nobody
+    knows whether it has arrived."""
+    for pause in (.5,2,6,None):
+        try:
+            result=await send()
+            if result.success or not passing(result):return result
+        except Exception:
+            if pause is None:raise
+        if pause is None:raise ConnectionError("Feishu is busy")
+        await asyncio.sleep(pause)
+
+
 async def status(adapter,m,text,line=""):
     """What the card says until the answer is there. line stands in for a text that Feishu does not take."""
     from . import cards,feishu_link
     async with m.lock:
-        if m.quiet or m.finishing or m.disabled or m.shown==text or time.monotonic()<m.retry_at:return
+        if m.quiet or m.finishing or m.disabled or m.gone and not m.card_id or m.shown==text or time.monotonic()<m.retry_at:return
         known=True
         for words in dict.fromkeys((text,line or text)):
             try:
                 body=(cards.sheets(words,m.formulas)[0] if words==text else cards.bare(words))
-                with feishu_link.brief():result=await show(adapter,m,cards.card(body,cards.brief(words),open=True))
+                with feishu_link.brief(),below():result=await show(adapter,m,cards.card(body,cards.brief(words),open=True))
             except Exception:known=False;break
             if result.success:
                 m.shown,m.failures,m.refused=text,0,0
                 return
             if passing(result):known=False;break
+            if m.gone:return
         # Later again. Only a card that Feishu refuses is given up.
         m.failures+=1
         m.retry_at=time.monotonic()+min(30,2**m.failures)
@@ -443,7 +493,7 @@ async def tick(adapter,turn,done,pause=.9):
 
 async def upload(adapter,name,data,inline):
     """Gives the key. A ValueError is Feishu's own refusal. What only fails for want of a connection is tried again."""
-    async def once():
+    async def once(adapter):
         stream=io.BytesIO(data)
         stream.name=name
         if inline:
@@ -454,7 +504,7 @@ async def upload(adapter,name,data,inline):
         return await adapter._run_blocking(adapter._client.im.v1.file.create,adapter._build_file_upload_request(body))
     for pause in (1,4,None):
         try:
-            raw=await once()
+            raw=await once(link(adapter))
             found=adapter._extract_response_field(raw,"image_key" if inline else "file_key") if adapter._response_succeeded(raw) else ""
             if found:return found
             if not passing(raw):raise ValueError("飞书没有接收，请核对应用的资源权限")
@@ -466,7 +516,8 @@ async def upload(adapter,name,data,inline):
 
 
 async def send_key(adapter,m,item,n=0):
-    cookie=ONCE.set(f"{m.mid}#file{n}#{item.name}" if m.own else "")
+    adapter=link(adapter)
+    cookie=ONCE.set(m.name(f"file{n}#{item.name}"))
     try:
         raw=await adapter._send_uploaded_key(chat_id=m.chat,reply_to=m.mid,
             metadata=m.metadata or None,caption=None,
@@ -481,9 +532,11 @@ async def send_key(adapter,m,item,n=0):
 
 async def plainly(adapter,m,text):
     """An ordinary message below the one it answers."""
-    cookie=FINAL.set(None)
-    try:return await adapter.send(m.chat,text,reply_to=m.mid,metadata=m.metadata or None)
-    finally:FINAL.reset(cookie)
+    cookie,name=FINAL.set(None),ONCE.set(m.name("text"))
+    try:result=await link(adapter).send(m.chat,text,reply_to=m.mid,metadata=m.metadata or None)
+    finally:FINAL.reset(cookie);ONCE.reset(name)
+    if not result.success and getattr(result,"raw_response",None) is None:raise ConnectionError("Feishu has not answered")
+    return result
 
 
 def hand_in(turn,left):
@@ -499,10 +552,11 @@ def hand_in(turn,left):
 def note(turn,m,answer):
     """What was asked and answered goes to the review of the twin."""
     try:
-        from . import attachments,inbox,learning,room
+        from . import attachments,inbox,learning,live,room
         question,row=attachments.words(m.text),getattr(m.event,"_labtwin_row",None)
         channel="bot" if inbox.BOX and inbox.BOX.robot(turn.actor) else turn.channel
-        if question:learning.enqueue(m.mid,turn.actor,channel,room.names(question,row.calls) if row else question,answer,turn.checks,turn.person,row.created/1000 if row else None)
+        if question and not live.command(question):learning.enqueue(m.mid,turn.actor,channel,room.names(question,row.calls) if row else question,answer,turn.checks,turn.person,row.created/1000 if row else None,m.ctx.get("thread_id") or m.chat,
+            attachments.tagged(m.text,"quoted"),getattr(m.event,"reply_to_message_id",None) or "",attachments.tagged(m.text,"room note"))
     except Exception:log.warning("Twin review unavailable for this turn")
 
 
@@ -518,9 +572,13 @@ def answer(turn,m,text,paths):
     turn.sending.append(asyncio.run_coroutine_threadsafe(post(),turn.loop))
 
 
+GONE="这条消息已撤回，没有继续。已经完成的操作不会撤销。"
+
+
 async def say(adapter,m,text,paths,answer=True):
     """What nobody waits for only goes out if the model has something to say. True: there is nothing to send."""
-    if not m.quiet or answer and (text or paths):return await render(adapter,m,text,paths)
+    if m.gone and m.card_id and not (text or paths):text=GONE
+    if (text or paths) and answer or not (m.quiet or m.gone and not text):return await render(adapter,m,text,paths)
     from . import inbox
     inbox.BOX.close(m.mid)
     return True
@@ -551,23 +609,27 @@ async def deliver(adapter,turn,content):
         goes=[m for m in turn.open() if m.seen]
         if turn.cancelled:
             goes,paths=turn.open(),[]
-            text="" if turn.began else "已取消，没有执行。"
+            text="" if turn.began or turn.ends else "已取消，没有执行。"
         elif to is not None:
             turn.answered=True
             goes=[turn.at(to)] if goes else []
         for m in goes:m.finishing=True
     answer=to is not None and not turn.cancelled
     if not text and turn.cancelled:
-        ends=[j for j in live.own(turn) if j.kind in live.OUTSIDE]
+        ends=list(dict.fromkeys([*(j for j in live.own(turn) if j.kind in live.OUTSIDE and j.state!="待运行"),*turn.ends]))
         for j in ends:j.end()
         text=await live.stopped(ends)
     async def out(m):
-        said=await anew(m,text,list(dict.fromkeys(paths))) if answer else ""
+        # It is asked again when this turn is over, if there is something new. finish() does that with everything the model has not seen.
+        if answer:await live.as_they_stand([m])
+        said=await anew(m,text,list(dict.fromkeys(paths))) if answer and m.seen else ""
         if said is None:return True
         if said:
-            # It is asked again when this turn is over. finish() does that with everything the model has not seen.
-            m.event.text=getattr(m.event,"_labtwin_words",m.text)+"\n\n"+said
-            m.finishing=m.seen=False
+            row=row_of(m.mid)
+            row.around="",row.around[1],said
+            m.event.text,m.seen=inbox.reads(row),False
+        if answer and not m.seen:
+            m.finishing=False
             return True
         return await say(adapter,m,text,list(dict.fromkeys(paths)),answer)
     results=await asyncio.gather(*map(out,goes))
@@ -575,6 +637,9 @@ async def deliver(adapter,turn,content):
         turn.result=result
         if getattr(result,"success",False) and not turn.cancelled:note(turn,m,text)
     return turn.result
+
+
+AT_ONCE=.3  # So long the words wait for pictures and files. After that they are shown before them.
 
 
 async def render(adapter,m,text,paths):
@@ -587,10 +652,10 @@ async def render(adapter,m,text,paths):
         m.finishing=True
         if box:await box.finished(m.mid,text,paths)
         row=row_of(m.mid) if box else None
-        try:result=await out(adapter,m,text,paths,strict=bool(row) and row.rounds<4)
+        try:result=await out(adapter,m,text,paths,strict=row.rounds<4 if row else m.patient)
         except Exception as exc:
             log.warning("An answer waits for the connection to Feishu: %s",type(exc).__name__)
-            if not row:return SendResult(success=False,error="no connection")
+            if not row:return SendResult(success=False,error=NO_LINK)
             row.rounds+=1
             box.waits(m.mid)
             return SendResult(success=True,message_id=m.card_id)  # For Hermes it is done. The inbox goes on with it.
@@ -602,39 +667,39 @@ async def render(adapter,m,text,paths):
 
 
 async def out(adapter,m,text,paths,strict=True):
-    """Everything an answer consists of. Raises when it is not known whether it has arrived."""
+    """Everything an answer consists of. Raises when it is not known whether it has arrived. strict: also when a file could
+    not be brought up."""
     from . import cards
-    async def settle(payload):
-        """Feishu's own answer to it."""
-        for pause in (.5,2,6,None):
-            try:
-                result=await show(adapter,m,payload)
-                if result.success or not passing(result):return result
-            except Exception:
-                if pause is None:raise
-            if pause is None:raise ConnectionError("Feishu is busy")
-            await asyncio.sleep(pause)
+    def words():
+        """Nobody should wait for a picture to read them."""
+        sheet=cards.sheets(text,m.formulas)[0]
+        return show(adapter,m,cards.card([*sheet,{"tag":"markdown","content":"正在准备图片和附件…"}],cards.brief(text),open=True))
     load(adapter,m,paths)
     going=[m.files[p] for p in paths[:MAX_COUNT]]
     pictures=asyncio.create_task(drawn(adapter,m,text))
     waiting=[f for f in (*going,pictures) if not f.done()]
     if waiting and not m.disabled and not m.quiet:
-        # Nobody should wait for a picture to read the words.
         try:
-            await asyncio.wait(waiting,timeout=.3)
-            if any(not f.done() for f in waiting):
-                sheet=cards.sheets(text,m.formulas)[0]
-                await show(adapter,m,cards.card([*sheet,{"tag":"markdown","content":"正在准备图片和附件…"}],cards.brief(text),open=True))
+            await asyncio.wait(waiting,timeout=AT_ONCE)
+            if any(not f.done() for f in waiting):await words()
         except Exception:pass
     await asyncio.wait([pictures],timeout=40)  # They are worth a wait, but not for ever.
     keys=m.formulas
     images=[];files=[];lost=[PurePosixPath(p).name[:80]+f"（一次最多 {MAX_COUNT} 份）" for p in paths[MAX_COUNT:]]
-    for path,got in zip(paths,await asyncio.gather(*going,return_exceptions=True)):
-        if isinstance(got,BaseException):
-            m.files.pop(path,None)  # It is uploaded anew the next time.
-            if strict:raise got
-            got=Item(PurePosixPath(path).name[:80],False,""),"上传没有完成"
-        item,reason=got
+    ready=dict(zip(paths,await asyncio.gather(*going,return_exceptions=True)))
+    missing=[p for p,got in ready.items() if isinstance(got,BaseException)]
+    for path in missing:m.files.pop(path,None)  # It is uploaded anew the next time.
+    if missing:
+        if strict:raise ready[missing[0]]
+        # A file is only given up while there is a connection. The words show whether there is one.
+        if not m.disabled:await settled(words)
+        load(adapter,m,missing)
+        for path,got in zip(missing,await asyncio.gather(*(m.files[p] for p in missing),return_exceptions=True)):
+            if isinstance(got,BaseException):
+                m.files.pop(path,None)
+                got=Item(PurePosixPath(path).name[:80],False,""),"上传没有完成"
+            ready[path]=got
+    for item,reason in ready.values():
         if reason:lost.append(item.name+"（"+reason+"）")
         else:(images if item.inline else files).append(item)
     text=text or ("结果见附件。" if images or files else "本次没有可以显示的结果。")
@@ -650,29 +715,30 @@ async def out(adapter,m,text,paths,strict=True):
     if images:
         if len(sheets[-1])+len(images)>100:sheets.append([])
         sheets[-1]+=[cards.picture(i.key,i.name) for i in images]
-    result=None
+    result=None;failed=[]
     if not m.disabled:
-        result=await settle(cards.card(sheets[0],cards.brief(text)))
+        result=await settled(lambda:show(adapter,m,cards.card(sheets[0],cards.brief(text))))
         if not result.success:
             log.warning("Feishu does not take this answer as it is formatted: %s",result.error)
             sheets=[[*cards.bare(text),*(cards.picture(i.key,i.name) for i in images)]]
-            result=await settle(cards.card(sheets[0],cards.brief(text)))
+            result=await settled(lambda:show(adapter,m,cards.card(sheets[0],cards.brief(text))))
         if result.success:
             for n,sheet in enumerate(sheets[1:],2):
-                more=await create_card(adapter,m,cards.card(sheet),f"card{n}")
-                if not more.success:await plainly(adapter,m,"\n\n".join(e["content"] for e in sheet if e["tag"]=="markdown") or "这一部分没有发出。")
+                more=await settled(lambda:create_card(adapter,m,cards.card(sheet),f"card{n}"))
+                said="\n\n".join(e["content"] for e in sheet if e["tag"]=="markdown")
+                if not more.success and said:more=await settled(lambda:plainly(adapter,m,said))
+                if not more.success:failed.append(f"回答的第 {n} 部分")
     if result is None or not result.success:
         # Without a card. The progress card must not go on saying that the robot is at it.
         files=[*images,*files]
-        result=await plainly(adapter,m,text)
+        result=await settled(lambda:plainly(adapter,m,text))
         if m.card_id:
             try:await patch_card(adapter,m,cards.card(cards.bare("回答见下方。" if result.success else "回答没有发出，请重发一次。")))
             except Exception:pass
-    failed=[]
     for n,item in enumerate(files):
-        await send_key(adapter,m,item,n)
+        await settled(lambda:send_key(adapter,m,item,n))
         if not item.sent:failed.append(item.name)
-    if failed:await plainly(adapter,m,"这些文件没有发出："+"、".join(failed))
+    if failed:await settled(lambda:plainly(adapter,m,"这些没有发出："+"、".join(failed)))
     return result
 
 
@@ -710,8 +776,7 @@ async def finish(adapter,event,outcome,expected=None):
 async def leave(adapter):
     """The robot goes down, and the open cards say so if there is time. Nothing depends on it:
     the inbox goes on with every message after the next start, also when the power was cut."""
-    from . import cards,feishu_link
-    text="机器人停机了，恢复后会接着做这条。"
+    from . import cards,feishu_link,inbox,live
     with GUARD:
         for turn in TURNS.values():
             PAUSED.extend(m for m in turn.open() if not m.finishing)
@@ -720,6 +785,7 @@ async def leave(adapter):
         PAUSED.clear()
     async def tell(m):
         m.finishing=True  # No progress after this.
+        text=inbox.CUT if live.command(m.text) else "机器人停机了，恢复后会接着做这条。"
         try:
             async with m.lock:
                 if m.result is None:
@@ -758,9 +824,15 @@ def install(cls):
 
     async def once(self,*,chat_id,reply_to,uuid_value=None,**kw):
         """The same thing under the same name, also after a restart. Hermes makes up a new name for every attempt.
-        Several robots can answer the same message, each in a card of its own."""
-        if name:=ONCE.get():uuid_value=hashlib.sha256(f"{self._app_id}|{name}|{reply_to}".encode()).hexdigest()[:40]
-        return await raw(self,chat_id=chat_id,reply_to=reply_to,uuid_value=uuid_value,**kw)
+        Several robots can answer the same message, each in a card of its own. A plain text can go out in several parts."""
+        if name:=ONCE.get():
+            part=kw.get("payload") if name.endswith("#text") else ""
+            uuid_value=hashlib.sha256(f"{self._app_id}|{name}|{reply_to}{part}".encode()).hexdigest()[:40]
+        said=BELOW.get()
+        if said and said[0] and not reply_to:return said[0]
+        response=await raw(self,chat_id=chat_id,reply_to=reply_to,uuid_value=uuid_value,**kw)
+        if said:said[0]=response
+        return response
 
     async def down(self):
         if inbox.stopping(self):

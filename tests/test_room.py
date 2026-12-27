@@ -3,6 +3,7 @@ import asyncio
 import importlib.util
 import json
 from pathlib import Path
+import re
 import sys
 import tempfile
 import time
@@ -51,11 +52,14 @@ class Room(unittest.IsolatedAsyncioTestCase):
             return found[:n]
         self.box.history=history
         async def ask(uri,**more):
-            if uri.startswith("messages/"):return {"items":[next(x for x in self.talk if x["message_id"]==uri[9:])]}
+            if uri.startswith("messages/"):
+                found=[x for x in self.talk if x["message_id"]==uri[9:]]
+                if not found:raise inbox.Deleted("230110")
+                return {"items":found}
             return {"user_count":"3","bot_count":"2"}
-        self.box.ask=ask;self.quiet=[]
-        async def let_in(place,data,entry):
-            self.entered.append(data.event.message.message_id)
+        self.box.ask=ask;self.quiet=[];self.meant={}
+        async def let_in(place,entry):
+            self.entered.append(place.row.mid);self.meant[place.row.mid]=place.row.meant
             if place.row.quiet:self.quiet.append(place.row.mid)
             self.box.close(place.row.mid)
         self.box.let_in=let_in
@@ -65,16 +69,16 @@ class Room(unittest.IsolatedAsyncioTestCase):
         await asyncio.gather(*live.BACKGROUND,return_exceptions=True)
         self.box.store.do("select 1").result();self.box.store.db.close()
 
-    def say(self,mid,who,text,names=(),kind="text",to=None,bot=False,at=None,tenant="t",there=True):
+    def say(self,mid,who,text,names=(),kind="text",to=None,bot=False,at=None,tenant="t",there=True,thread=None):
         """Somebody writes. Feishu tells the robot, and has it in its history."""
         at=at or NOW+len(self.talk)*1000
         content=json.dumps({"text":text} if kind=="text" else {"schema":"2.0","body":{"elements":[{"tag":"markdown","content":text}]}},ensure_ascii=False)
         ids=[(f"@_user_{n}",{v.split("（")[0]:k for k,v in NAMES.items()}.get(x,ME),x) for n,x in enumerate(names,1)]
-        if there:self.talk.append({"message_id":mid,"create_time":str(at),"msg_type":kind,"parent_id":to,"body":{"content":content},
+        if there:self.talk.append({"message_id":mid,"chat_id":"oc_1","thread_id":thread,"create_time":str(at),"msg_type":kind,"parent_id":to,"body":{"content":content},
             "sender":{"id":{"ou_r":"cli_r",ME:"cli_me"}.get(who,who),"sender_type":"app" if bot or who==ME else "user","tenant_key":tenant},
             "mentions":[{"key":k,"id":i,"name":n} for k,i,n in ids]})
         return N(event=N(sender=N(sender_id=N(open_id=who,union_id=None),sender_type="bot" if bot else "user",tenant_key=tenant),
-            message=N(message_id=mid,chat_id="oc_1",chat_type="group",thread_id=None,parent_id=to,create_time=str(at),message_type=kind,content=content,
+            message=N(message_id=mid,chat_id="oc_1",chat_type="group",thread_id=thread,parent_id=to,create_time=str(at),message_type=kind,content=content,
                       mentions=[N(key=k,name=n,id=N(open_id=i)) for k,i,n in ids])))
 
     async def come(self,*events):
@@ -89,6 +93,19 @@ class Room(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((self.entered,len(self.asked)),(["om_1"],1))
         self.assertEqual([x["text"] for x in self.asked[0][1]["talk"]],["@小助 在吗","@小助2 在吗","@所有人 三点开会"])
 
+    async def test_a_stop_needs_no_model_from_whom_the_robot_works_for(self):
+        """No name, and no model that could be asked. Where nothing goes on for its author, it is a word like any other."""
+        turn=room.delivery.Turn(room.delivery.addressed("ou_a","oc_1","group","omt_1","om_0"),"ou_a")
+        says=lambda:[self.say("om_1","ou_a","/stop"),self.say("om_2","ou_a","/stop",thread="omt_1"),self.say("om_3","ou_b","/stop",thread="omt_1"),
+                     self.say("om_4","ou_a","@_user_1 /stop",["小助2"],thread="omt_1"),self.say("om_5","ou_a","停一下",thread="omt_1")]
+        for turns,jobs,meant in (({"t":turn},[],["om_2"]),({},["scan"],["om_1","om_2","om_3"]),({},[],[])):
+            with self.subTest(meant),mock.patch.dict(room.delivery.TURNS,turns,clear=True),mock.patch.object(room.live,"at_work",return_value=jobs), \
+                 mock.patch.object(room.live.office,"authorized",return_value=True),mock.patch.object(room.Room,"hear",new=mock.AsyncMock(return_value="")) as hear:
+                self.entered.clear();self.meant.clear();self.box.closed.clear();self.box.lines.clear();self.talk.clear()
+                await self.come(*says())
+                self.assertEqual((sorted(self.entered),sorted(c.args[0].event.message.message_id for c in hear.await_args_list)),(meant,[f"om_{n}" for n in range(1,6) if f"om_{n}" not in meant]))
+                self.assertEqual(self.meant,dict.fromkeys(meant,True))  # Hermes takes it as said to the robot.
+
     async def test_the_model_decides_about_all_that_came_together(self):
         self.answer=lambda new:[x["n"] for x in new if "你" in x["text"]]
         self.say("om_0","ou_b","昨天的图呢");self.say("om_9",ME,"图在上面。",to="om_0")
@@ -98,8 +115,7 @@ class Room(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((sorted(self.entered),quick,self.box.open),(["om_1","om_3"],True,{}))
         self.assertIn("「小助」",rule);self.assertEqual(data["group"],{"people":3,"robots":2});self.assertEqual([x.get("reply_to") for x in data["talk"]],[None,1,None,None,None])
         self.assertEqual([x["from"] for x in data["talk"]],["李四","小助（你）","张三","李四","张三"])
-        self.assertTrue(all(self.box.adapter._mentions_self(e.event.message) if hasattr(self.box.adapter,"_mentions_self") else e.event.message._labtwin_meant for e in (events[0],events[2])))
-        self.assertFalse(getattr(events[1].event.message,"_labtwin_meant",False))
+        self.assertEqual(self.meant,{"om_1":True,"om_3":True})  # Whatever becomes of its words.
 
     async def test_nobody_is_disturbed_when_the_model_says_nothing_usable(self):
         for wrong in (lambda new:json.loads("好的"),lambda new:None,lambda new:[0,99,"1",True],lambda new:[1]):  # The last one is no new message.
@@ -265,6 +281,10 @@ class Room(unittest.IsolatedAsyncioTestCase):
         (one,told),(two,_)=await asyncio.gather(here.news("ou_a",first),here.news("ou_a",second))
         self.assertIn("B 路又没有输出了",one());told();self.assertEqual(two(),"")
 
+    async def test_everybody_in_a_message_has_the_right_name(self):
+        people=[{"key":f"@_user_{n}","name":f"同事 {n}"} for n in range(1,13)];text=" ".join(x["key"] for x in people)
+        self.assertEqual(room.words("text",json.dumps({"text":text}),people,"om_1")," ".join("@"+x["name"] for x in people))
+
     async def test_what_is_still_being_decided_comes_along(self):
         gate=asyncio.Event()
         async def judge():await gate.wait();return {"om_1"},{}
@@ -290,12 +310,28 @@ class Room(unittest.IsolatedAsyncioTestCase):
         for _ in range(60):
             await asyncio.sleep(.02)
             if read.called:break
-        ident,lines,done=read.call_args[0]
-        self.assertEqual((ident,[(l[0],l[2]) for l in lines]),("oc_1",[("om_1","human"),("om_2",""),("om_3","")]))
-        # As long as the learner has not read it, it comes again, also after a restart.
-        here=room.at(self.box,"oc_1");read.reset_mock();here.later();await here.reading;self.assertEqual(len(read.call_args[0][1]),3)
+        ident,lines,done,before=read.call_args[0]
+        self.assertEqual((ident,[(l.mid,l.side,l.new,l.name) for l in lines],before),("oc_1",[("om_1","human",True,"张三"),("om_2","human",False,"张三"),("om_3","",False,"小助（你）")],[]))
+        # It is in the hands of the learner now. As long as that has not read it, it comes again after a restart.
+        here=room.at(self.box,"oc_1");read.reset_mock();here.later();await here.reading;self.assertFalse(read.called)
+        here.handed=0;here.later();await here.reading;self.assertEqual(len(read.call_args[0][1]),3)
         read.call_args[0][2]();read.reset_mock();here.later();await here.reading;self.assertFalse(read.called)
-        await self.come(self.say("om_4","ou_b","修好了"));await here.reading;self.assertEqual([l[0] for l in read.call_args[0][1]],["om_4"])
+        await self.come(self.say("om_4","ou_b","修好了"));await here.reading
+        # What was said before goes along, but only to be understood.
+        self.assertEqual(self.written(read),["1. 已读 张三：激光器 2 明天修","2. 已读 张三：@ 小助 记得","3. 小助（你）（回复第 2 条）：好。","4. 李四：修好了"])
+
+    def written(self,read):
+        """What the learner has got, without the times."""
+        _,lines,_,before=read.call_args[0];return re.sub(r"\[20.*?\] ","",learning.written([*before,*lines])).splitlines()
+
+    async def test_what_somebody_answers_is_known_however_long_ago_it_was_said(self):
+        """"Do not keep this one", as an answer to a message of last week. For the learner, and when it is decided for whom it is."""
+        read=learning.overheard;here=room.at(self.box,"oc_1");self.box.fact("learned oc_1",(NOW-50_000)/1000)
+        self.say("om_1","ou_a","480 光路到原子处 35 mW",at=NOW-6*86400_000);self.say("om_2","ou_b","MOT 寿命 12 s",at=NOW-5*86400_000)
+        await self.come(self.say("om_3","ou_a","这条先别记",to="om_1"),self.say("om_4","ou_b","那条是谁说的",to="om_gone"));await here.reading
+        self.assertEqual(self.written(read),["1. 已读 张三：480 光路到原子处 35 mW","2. 张三（回复第 1 条）：这条先别记","3. 李四：那条是谁说的"])
+        self.assertEqual([(x["text"],x.get("reply_to"),x.get("new",False)) for x in self.asked[0][1]["talk"]],
+                         [("480 光路到原子处 35 mW",None,False),("这条先别记",1,True),("那条是谁说的",None,True)])
 
     async def test_the_learner_misses_nothing_of_a_long_time(self):
         """A robot reports every minute. What people said before that is read as well, piece by piece, and who was meant is known."""
@@ -304,7 +340,8 @@ class Room(unittest.IsolatedAsyncioTestCase):
         for n in range(700):self.say(f"om_r{n}","ou_r","温度 21.3 度，一切正常。",bot=True,at=NOW-400_000+n*500)
         self.box.talks["oc_1"]=["chat","oc_1","group",NOW-600_000,NOW];here.later();await here.reading
         pieces=[c[0] for c in read.call_args_list];lines=[l for p in pieces for l in p[1]]
-        self.assertEqual((len(pieces)>1,len(lines),[l[4] for l in lines[:2]]),(True,702,["李四 你负责下周的液氮","李四你负责下周的液氮"]))
+        self.assertEqual((len(pieces)>1,len(lines),[l.text for l in lines[:2]]),(True,702,["@ 李四 你负责下周的液氮","@ 李四你负责下周的液氮"]))
+        self.assertEqual([len(p[3]) for p in pieces],[0]+[room.LINES]*(len(pieces)-1))
         # The second piece is read, the first one is not: both come again.
         pieces[1][2]();self.assertNotIn("learned oc_1",self.box.facts);pieces[0][2]();pieces[1][2]()
         self.assertEqual(self.box.facts["learned oc_1"][0],lines[len(pieces[0][1])+len(pieces[1][1])-1] and (NOW-400_000+(len(pieces[0][1])+len(pieces[1][1])-3)*500)/1000)
@@ -321,10 +358,11 @@ class Room(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([l.mid for l in lines],["om_1","om_2"])
 
     async def test_an_answer_is_learned_with_the_day_and_the_people_of_its_question(self):
-        row=self.box.note(self.say("om_1","ou_a","@_user_1 明天负责液氮",["李四"]));row.calls=("李四",)
+        self.say("om_0","ou_b","今天说的先别外传",at=NOW-60_000);row=self.box.note(self.say("om_1","ou_a","@_user_1 明天负责液氮",["李四"]));row.calls=("李四",)
+        before,_=await room.at(self.box,"oc_1").news("ou_a",row)
         with mock.patch.object(learning,"enqueue") as put:
-            delivery.note(N(actor="ou_a",channel="group",checks="",person="张三"),N(mid="om_1",text="@李四 明天负责液氮",event=N(_labtwin_row=row)),"好。")
-        self.assertEqual((put.call_args[0][3],put.call_args[0][-1]),("李四 明天负责液氮",row.created/1000))
+            delivery.note(N(actor="ou_a",channel="group",checks="",person="张三"),N(mid="om_1",chat="oc_1",ctx={"thread_id":"omt_1"},text=inbox.quoted(N(reply_to_text="上周谁负责？"))+"@李四 明天负责液氮\n\n"+before(),event=N(_labtwin_row=row,reply_to_message_id="om_9")),"好。")
+        self.assertEqual((put.call_args[0][3],*put.call_args[0][-5:-1]),("@ 李四 明天负责液氮",row.created/1000,"omt_1","上周谁负责？","om_9"));self.assertTrue(put.call_args[0][-1].endswith("] 李四：今天说的先别外传"))
 
     async def test_a_lost_request_does_not_end_the_learning(self):
         history,n=self.box.history,[]
@@ -340,6 +378,36 @@ class Room(unittest.IsolatedAsyncioTestCase):
                 ("post",{"title":"结果","content":[[{"tag":"text","text":"看图"},{"tag":"img","image_key":"i"}]]},"结果\n看图[图片 om_1]"),("text",{"text":"@_all 好"},"@所有人 好"),("vote",{},"[vote om_1]")):
             self.assertEqual(room.words(kind,json.dumps(content),[],"om_1"),said)
         self.assertEqual(room.words("text","{",[],"om_1"),"")
+        # A formatted message says what a plain one would say. Feishu leaves the name in it empty and gives it beside the message.
+        rich=[[{"tag":"at","user_id":"@_user_1","user_name":""},{"tag":"text","text":" 看 "},{"tag":"a","href":"https://lab/docx/A","text":"冷却记录"},{"tag":"a","href":"https://lab/b","text":"https://lab/b"},{"tag":"a","href":"https://lab/c"}],
+            [{"tag":"at","user_id":"@_all"},{"tag":"emotion","emoji_type":"SMILE"}],[{"tag":"media","file_key":"f"}],[{"tag":"hr"}],[{"tag":"at","user_id":"ou_9","user_name":"王五"}]]
+        self.assertEqual(room.words("post",json.dumps({"content":rich}),[{"key":"@_user_1","name":"李四"}],"om_1"),"@李四 看 [冷却记录](https://lab/docx/A)https://lab/bhttps://lab/c\n@所有人[SMILE]\n[视频 om_1]\n@王五")
+
+    async def test_a_forwarded_record_reads_the_same_everywhere(self):
+        """Feishu gives its words with the messages it consists of. Its files are only served under its own id."""
+        def part(mid,who,kind,content,up="om_1"):return {"message_id":mid,"upper_message_id":up,"msg_type":kind,"create_time":str(NOW),"sender":{"id":who,"sender_type":"user"},"body":{"content":json.dumps(content)}}
+        self.say("om_1","ou_a","",kind="merge_forward");self.talk[-1]["body"]["content"]="Merged and Forwarded Message"
+        items=[self.talk[0],part("om_x","ou_b","text",{"text":"共振在\n92 kHz"}),part("om_y","ou_q","image",{"image_key":"i"}),part("om_z","ou_p","merge_forward",{}),part("om_w","ou_q","text",{"text":"里层"},"om_z")]
+        ask=self.box.ask=mock.AsyncMock(return_value={"items":items});at=room.stamp(NOW/1000)
+        said=f"[转发的聊天记录 om_1]\n    [{at}] 李四：共振在\n        92 kHz\n    [{at}] 某人 2：[图片 om_1]\n    [{at}] 某人 3：[转发的聊天记录 om_1]\n            [{at}] 某人 2：里层"
+        for _ in "12":
+            line,=await room.at(self.box,"oc_1").lines(0)
+            self.assertEqual((line.name,line.text),("张三",said))
+        self.assertEqual((ask.await_count,await self.box.says("om_1"),await self.box.record("om_1")),(1,said,said))
+        # Feishu takes its time to say that it does not know a name. All of them are asked for at once, also for the talk of a group.
+        self.box.records.clear();there=[]
+        async def lookup(who,is_bot=False):
+            there.append(who)
+            for _ in range(200):
+                if {"ou_b","ou_q","ou_p"}<={*there}:break
+                await asyncio.sleep(.01)
+            else:raise AssertionError(there)
+        with mock.patch.object(self.box.adapter,"_lookup_sender_name",lookup):
+            self.assertIn("某人 1：共振",await self.box.says("om_1"))
+            there.clear();rows=[dict(items[1],message_id="om_"+w,sender={"id":w,"sender_type":"user","tenant_key":"t"}) for w in ("ou_b","ou_q","ou_p")]
+            self.assertEqual([l.name for l in await room.at(self.box,"oc_1").read([*rows,{"body":None}])],[room.SOMEBODY]*3)
+        self.box.records.clear();ask.side_effect=ConnectionError
+        self.assertEqual((await room.at(self.box,"oc_1").lines(0))[0].text,"[转发的聊天记录 om_1]")  # Nobody may think that nothing was there.
 
 
 if __name__=="__main__":unittest.main()

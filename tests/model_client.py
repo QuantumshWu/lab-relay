@@ -47,6 +47,16 @@ def decide(server,prompt):
         server.other+=1
     return response
 
+CALLS={"shell":lambda v:{"command":v},"reference":lambda v:{"id":v},"feishu":lambda v:{"request":json.loads(v)}}
+def offered(body):
+    """The tools of a request: its name for the client, the name, and the namespace that Codex puts some of them in."""
+    rows=list(body.get("tools") or [])
+    for part in body.get("input") or []:
+        if isinstance(part,dict) and part.get("type")=="additional_tools":rows+=part["tools"]
+    for t in rows:
+        for one in t.get("tools",[]) if t.get("type")=="namespace" else [t]:
+            name=str(one.get("name",one.get("type")));yield name.rsplit("__",1)[-1],name,t["name"] if one is not t else None
+
 class Endpoint(http.server.BaseHTTPRequestHandler):
     def log_message(self,*args):pass
     def do_GET(self):self.send_error(404)
@@ -65,31 +75,36 @@ class Endpoint(http.server.BaseHTTPRequestHandler):
         if not codex and not self.path.startswith("/v1/messages"):
             return self.send_error(404)
         body=json.loads(raw)
-        names=[str(t.get("name",t.get("type"))) for t in body.get("tools",[])]
+        tools=list(offered(body));names=[name for _,name,_ in tools]
         bad={"Read","Bash","Glob","Edit","Write","PowerShell","shell_command","exec_command","apply_patch","view_image","image_generation","web_search"}
         if bad.intersection(names):
             self.server.bad_tools=names
             return self.send_error(400)
         prompt=dump(body.get('input') or body.get('messages'))
         response=decide(self.server,prompt)
-        reply=dump(response)
+        # It calls the tools of the robot. An answer is the final message.
+        call=next((t for t in tools if t[0]=="lab_"+response["action"]!="lab_answer"),None)
+        given=CALLS[response["action"]](response["value"]) if call else None
+        if not call and response["action"]!="answer":self.server.bad_tools=names;return self.send_error(400)
+        reply=dump({"to":0,"files":response.get("files",[]),"value":response["value"]})
         id=uuid.uuid4().hex
         if codex:
-            item={"type":"message","role":"assistant","id":"msg_"+id,"status":"completed",
-                  "content":[{"type":"output_text","text":reply,"annotations":[]}]}
+            item={"type":"function_call","id":"fc_"+id,"call_id":"call_"+id,"name":call[1],"arguments":dump(given),**({"namespace":call[2]} if call[2] else {})} if call else {
+                  "type":"message","role":"assistant","id":"msg_"+id,"status":"completed","content":[{"type":"output_text","text":reply,"annotations":[]}]}
             events=[{"type":"response.created","response":{"id":"resp_"+id,"status":"in_progress"}},
                 {"type":"response.output_item.done","output_index":0,"item":item},
                 {"type":"response.completed","response":{"id":"resp_"+id,"status":"completed","output":[item]}}]
         else:
-            block={"type":"text","text":reply}
+            block={"type":"tool_use","id":"toolu_"+id,"name":call[1],"input":given} if call else {"type":"text","text":reply}
+            stop="tool_use" if call else "end_turn"
             result={"id":"msg_"+id,"type":"message","model":body["model"],"role":"assistant","content":[block],
-                    "stop_reason":"end_turn","stop_sequence":None,"usage":{"input_tokens":100,"output_tokens":27}}
+                    "stop_reason":stop,"stop_sequence":None,"usage":{"input_tokens":100,"output_tokens":27}}
             if not body.get("stream"):return self.send_payload(dump(result).encode(),"application/json")
             events=[{"type":"message_start","message":{**result,"stop_reason":None,"content":[]}},
-                    {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}},
-                    {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":reply}},
+                    {"type":"content_block_start","index":0,"content_block":{**block,"input":{}} if call else {"type":"text","text":""}},
+                    {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":dump(given)} if call else {"type":"text_delta","text":reply}},
                     {"type":"content_block_stop","index":0},
-                    {"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":None},"usage":{"output_tokens":27}},
+                    {"type":"message_delta","delta":{"stop_reason":stop,"stop_sequence":None},"usage":{"output_tokens":27}},
                     {"type":"message_stop"}]
         data="".join(f"event: {e['type']}\ndata: {dump(e)}\n\n" for e in events).encode()
         self.send_payload(data,"text/event-stream")

@@ -49,8 +49,6 @@ def run(args, **kwargs):
                 uid=json.loads(stream.readline(4096))["uid"]
         result=research.post("job",{"command":args["command"],"scope":scope,"actor":actor,
             "private":private,"uid":uid,"timeout":seconds},seconds+1200)
-        if result.get("truncated"):  # The runner keeps the first 64 KB, so this end is not the real one.
-            result["output"]=str(result.get("output") or "")+"\n（输出超过 64 KB，后面的部分没有保留。可将完整结果写入工作文件。）"
         result["files"]=[path.removeprefix("/workspace/") for path in result.pop("artifacts",None) or []]
         warning=result.pop("artifact_warning",None)
         if warning:result["warning"]=warning
@@ -80,14 +78,15 @@ def on_admitted(platform="", text="", source=None, **kwargs):
     source=dict(source)
     if kwargs.get("message_id"):source["message_id"]=kwargs["message_id"]
     if __package__:
-        from . import attachments
-        text=attachments.BLOCK.sub("",text)  # A command may quote a file.
+        from . import attachments,live
+        text=attachments.words(text)  # A command may quote a file.
+        if not live.command(text):return None
     if __package__ and re.fullmatch(r"!(?:共享记忆|待核实|(?:采纳|遗忘)\s+[a-f0-9]{16})",text.strip()):
         from . import learning,audience
         from .feishu_actions import authorized
         if not authorized(source):return {"action":"handled"}
         try:
-            if text.strip()!="!共享记忆" and caller(source)[0]!=os.getenv("LABTWIN_OWNER_KEY") and source["user_id"] not in audience.policy().get("admins",[]):
+            if text.strip()!="!共享记忆" and not audience.chief(source["user_id"]):
                 return {"action":"handled","reply":"只有 Owner 级成员可核实和管理共享知识。"}
             return {"action":"handled","reply":learning.manage(text.strip())}
         except Exception:
@@ -97,13 +96,12 @@ def on_admitted(platform="", text="", source=None, **kwargs):
         from .feishu_actions import authorized
         if not authorized(source):return {"action":"handled"}
         try:
-            from .audience import policy
-            who,_=caller(source)
-            if who!=os.getenv("LABTWIN_OWNER_KEY") and source.get("user_id") not in policy().get("admins",[]):
+            from .audience import chief
+            if not chief(source["user_id"]):
                 return {"action":"handled","reply":"只有所有者或与 Owner 同级的成员可维护 Hermes。"}
             action=maintenance[1] or "status"
             command="labtwin "+action
-            result=json.loads(run({"command":command},direct=True,ctx=source))
+            result=json.loads(run({"command":command},ctx=source))
             detail=result.get("error") or result.get("output") or "操作未完成。"
             if action=="status":
                 status=Path("/run/labtwin/gateway-status.json")
@@ -113,7 +111,7 @@ def on_admitted(platform="", text="", source=None, **kwargs):
             return {"action":"handled","reply":detail.strip()[:5000]}
         except Exception:
             return {"action":"handled","reply":"未能核实所有者身份或网关状态。"}
-    if text.strip() in ("飞书自检","!feishu"):
+    if text.strip()=="!feishu":
         from .feishu_actions import scopes,authorized,Problem
         if not authorized(source):return {"action":"handled"}
         try:
@@ -123,30 +121,26 @@ def on_admitted(platform="", text="", source=None, **kwargs):
         except Problem as problem:msg=str(problem)
         except Exception:msg="飞书权限查询暂不可用。"
         return {"action":"handled","reply":msg}
-    if re.fullmatch(r"(确认|取消)\s+[a-f0-9]{8}",text.strip()):
-        from .feishu_actions import confirm
-        return {"action":"handled","reply":confirm(text,source)}
     if re.match(r"^!(?:bg|jobs|job|get|share)(?:\s|$)",text):
         from .feishu_actions import workspace_command
         return {"action":"handled","reply":workspace_command(text,source)}
-    if not text.startswith(("!run ", "!run\n", "!run\r\n")):
-        return None
-    if __package__:
-        from .feishu_actions import authorized
-        permitted=authorized(source)
-    else:
-        permitted=not source.get("is_bot") and source.get("user_id") in os.getenv("FEISHU_ALLOWED_USERS","").split(",")
-    if not permitted:
-        return {"action":"handled"}
+    if not re.match(r"!run\s",text):return None
+    from . import delivery,live
+    from .feishu_actions import authorized
+    if not authorized(source):return {"action":"handled"}
     command = text[5:].strip()
     if not command:
         return {"action":"handled","reply":"在 !run 后面输入要执行的 Bash 命令。"}
-    if __package__:
-        from . import delivery,live
-        delivery.stage(source,live.RUNNING["lab_shell"])
+    delivery.stage(source,live.RUNNING["lab_shell"])
     files=[]
     try:
-        result = json.loads(run({"command":command,"timeout":180},direct=True,ctx=source))
+        # A stop finds it like all other work. Its result goes out from here.
+        turn=delivery.find(source)
+        job=live.Job(source,"lab_shell",lambda job:run({"command":command,"timeout":180},ctx=source),turn,m=turn and turn.first,about=command)
+        job.taken=True
+        job.start()
+        job.done.wait()
+        result=job.result
         files = result.get("files") or []
         output = result.get("error") or result.get("output") or "（无输出）"
         if result.get("timed_out"):
@@ -205,7 +199,7 @@ def register(ctx):
               "description":"Run Linux Bash with the authenticated sender's rights. Owner-level callers can maintain Hermes and persist system changes. All roles apply in DMs and group mentions. Use relative paths or $LABTWIN_WORKSPACE. Save deliverables directly under $LABTWIN_OUTPUT_DIR, they come back as files. No Windows shell or gateway credentials.",
               "parameters":{"type":"object","properties":{
                   "command":{"type":"string","description":"Complete Bash program."},
-                  "timeout":{"type":"integer","minimum":1,"maximum":3600,"description":"Seconds. Default 180."}
+                  "timeout":{"type":"integer","minimum":1,"maximum":3600,"description":"Seconds. Default 180."},**work.SECONDS
               },"required":["command"]}}
     ctx.register_tool(name="lab_shell",toolset="lab_shell",schema=schema,handler=work.patient("lab_shell",run),
                       check_fn=lambda: True,default_platforms=("feishu",))

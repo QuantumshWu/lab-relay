@@ -6,8 +6,8 @@ pub mod install;
 pub mod prereqs;
 use crate::evidence::Choice;
 use std::{env,fs,os::windows::{fs::MetadataExt,io::{AsRawHandle,FromRawHandle,OwnedHandle},process::CommandExt},
-    path::{Path,PathBuf},process::{Child,Command,Stdio}};
-use windows_sys::{core::w,Win32::{Security::Cryptography::*,System::{JobObjects::*,
+    path::{Path,PathBuf},process::{Child,Command,Stdio},time::{Duration,SystemTime,UNIX_EPOCH}};
+use windows_sys::{core::w,Win32::{Globalization::{GetOEMCP,MultiByteToWideChar},Security::Cryptography::*,System::{JobObjects::*,
     Registry::{RegGetValueW,HKEY_CURRENT_USER,RRF_RT_REG_DWORD,RRF_RT_REG_SZ}}}};
 
 type Res<T>=Result<T,String>;
@@ -102,6 +102,31 @@ impl Tree{
         }
     }
     pub fn end(&self){unsafe{TerminateJobObject(self.0.as_raw_handle(),1);}}
+    /// What of it runs right now: the number and the name of each process.
+    pub fn runs(&self)->Vec<(u32,String)>{
+        // The counters, and after them the numbers.
+        let mut list=[0usize;512];
+        unsafe{QueryInformationJobObject(self.0.as_raw_handle(),JobObjectBasicProcessIdList,list.as_mut_ptr().cast(),std::mem::size_of_val(&list) as u32,std::ptr::null_mut());}
+        let from=std::mem::offset_of!(JOBOBJECT_BASIC_PROCESS_ID_LIST,ProcessIdList)/std::mem::size_of::<usize>();
+        let count=unsafe{(*list.as_ptr().cast::<JOBOBJECT_BASIC_PROCESS_ID_LIST>()).NumberOfProcessIdsInList} as usize;
+        // Every program without a window has a helper of Windows, which ends with it.
+        list[from..].iter().take(count).map(|id|*id as u32).filter_map(|id|named(id).map(|name|(id,name))).filter(|(_,name)|name!="conhost.exe").collect()
+    }
+    /// Those that are still there, once what had started them has ended.
+    pub fn still(&self,_:&[(u32,String)])->Vec<(u32,String)>{self.runs()}
+}
+/// The file name of a program that runs.
+fn named(id:u32)->Option<String>{
+    use windows_sys::Win32::System::Threading::{OpenProcess,QueryFullProcessImageNameW,PROCESS_QUERY_LIMITED_INFORMATION};
+    let mut path=[0u16;1024];
+    let mut size=path.len() as u32;
+    let read=unsafe{
+        let h=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,0,id);
+        if h.is_null(){return None}
+        let h=OwnedHandle::from_raw_handle(h);
+        QueryFullProcessImageNameW(h.as_raw_handle(),0,path.as_mut_ptr(),&mut size)
+    };
+    (read!=0).then(||String::from_utf16_lossy(&path[..size as usize]).rsplit('\\').next().unwrap_or("").to_owned())
 }
 /// The same, but it ends with this value, and with this process whatever happens to it.
 pub struct Group(#[allow(dead_code)] Tree);
@@ -140,11 +165,25 @@ fn powershell()->Command{
     let mut c=system(r"System32\WindowsPowerShell\v1.0\powershell.exe");
     c.args(["-NoLogo","-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass"]);c
 }
-/// It reads the whole script from its input before it begins, and ends with the exit code of the script.
+/// It reads the whole script from its input before it begins, and ends with the exit code of the script. An error ends it only
+/// if it would in a window: with "Stop", PowerShell 5 ends every program that writes a warning while its channels are joined.
 pub fn shell()->Command{
     let mut cmd=powershell();
-    cmd.args(["-Command",r#"[Console]::InputEncoding=[Text.UTF8Encoding]::new($false);[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);$ErrorActionPreference='Stop';$body=[Console]::In.ReadToEnd();& ([scriptblock]::Create($body));if ($null -ne $LASTEXITCODE) { exit $LASTEXITCODE }"#]);
+    cmd.args(["-Command",r#"[Console]::InputEncoding=[Console]::OutputEncoding=$OutputEncoding=[Text.UTF8Encoding]::new($false);$body=[Console]::In.ReadToEnd();& ([scriptblock]::Create($body));if ($null -ne $LASTEXITCODE) { exit $LASTEXITCODE }"#]);
     cmd
+}
+/// What a program wrote. One that does not write UTF-8 uses the code page of this PC, such as 936 in China.
+pub fn words(bytes:&[u8])->String{words_in(bytes,unsafe{GetOEMCP()})}
+fn words_in(bytes:&[u8],page:u32)->String{
+    match std::str::from_utf8(bytes){
+        Ok(text)=>return text.to_owned(),
+        // It breaks off within a letter.
+        Err(e) if e.error_len().is_none()=>return String::from_utf8_lossy(&bytes[..e.valid_up_to()]).into_owned(),
+        Err(_)=>{}
+    }
+    let mut wide=vec![0;bytes.len()];
+    let n=unsafe{MultiByteToWideChar(page,0,bytes.as_ptr(),bytes.len() as i32,wide.as_mut_ptr(),wide.len() as i32)};
+    if n>0{String::from_utf16_lossy(&wide[..n as usize])}else{String::from_utf8_lossy(bytes).into_owned()}
 }
 /// What counts as a program in the robot's folder of prepared programs.
 pub fn is_program(path:&Path)->bool{matches!(path.extension().and_then(|s|s.to_str()),Some("ps1"|"py"|"exe"))}
@@ -179,6 +218,11 @@ pub fn zone()->Option<String>{
     if status>0{return None}
     let name=String::from_utf16_lossy(&name[..(n.max(0) as usize).min(name.len())]);
     Some(RENAMED.iter().find(|(old,_)|*old==name).map_or(name,|(_,present)|(*present).to_owned()))
+}
+/// When this PC was started. Nothing that runs is older.
+pub fn started()->SystemTime{
+    let runs=Duration::from_millis(unsafe{windows_sys::Win32::System::SystemInformation::GetTickCount64()});
+    SystemTime::now().checked_sub(runs).unwrap_or(UNIX_EPOCH)
 }
 pub fn local_time()->String{
     let t=unsafe{let mut t=std::mem::zeroed();windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut t);t};
@@ -322,6 +366,10 @@ pub fn curl()->Option<Command>{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test] fn words_of_a_program_are_read_in_utf_8_or_in_the_code_page_of_the_pc(){
+        assert_eq!(words_in(b"\xce\xc2\xb6\xc8 5 MHz",936),"温度 5 MHz");
+        assert_eq!((words_in("温度".as_bytes(),936),words_in(&"温度".as_bytes()[..4],936)),("温度".into(),"温".into()));
+    }
     #[test] fn a_terminal_that_failed_waits_for_a_key(){
         // A client that cannot sign in: its own message, then the window waits.
         let dir=temp().join(format!("labtwin login & {}",std::process::id()));fs::create_dir_all(&dir).unwrap();
