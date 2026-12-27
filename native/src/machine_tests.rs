@@ -121,6 +121,17 @@ impl Drop for Robot{fn drop(&mut self){let _=fs::remove_dir_all(&self.dir);}}
             assert_eq!(all.text(),shown,"{size}");
         }
     }
+    // A bar takes no more than a quarter and pushes nothing out. Its last state is there, and what a device has said.
+    let mut said=Said::default();
+    let mut put=|text:&str|{for part in text.as_bytes().chunks(7){said.add(part,2000)}said.text()};
+    put("start\r\nIDN 7\rVOLT 1.25\r");
+    for i in 0..300{put(&format!("\r {i}/300 |####|"));if i==120{put("the lock is lost\n");}}
+    let text=put("\nsaved\n");
+    assert!(text.starts_with("start\n〔这里省略了约")&&text.contains("只以回车结尾")&&text.contains("120/300 |####|the lock is lost\n")&&text.ends_with("298/300 |####|\n 299/300 |####|\nsaved")&&text.len()<900,"{text}");
+    for i in 0..400{put(&format!("point {i}\n"));}
+    let text=put("\r 1%\r 2%");
+    let [before,after]=text.split("〔这里省略了约").collect::<Vec<_>>()[..] else{panic!("{text}")};
+    assert!(before.starts_with("start\n 120/300 |####|the lock is lost\n 299/300 |####|\nsaved\npoint 0\n")&&after.ends_with("point 399\n\n 1%\n 2%")&&!after.contains("回车")&&text.len()<2200,"{text}");
     // One endless line has only a beginning.
     let mut said=Said::default();
     for _ in 0..500{said.add("[1.5, 2.5], 温".as_bytes(),2000)}
@@ -188,20 +199,19 @@ impl Drop for Robot{fn drop(&mut self){let _=fs::remove_dir_all(&self.dir);}}
 #[test] fn what_a_script_leaves_running_can_still_save_its_results(){
     let robot=Robot::new();
     let all=robot.dir.join("machine-work/scope");
-    let list=||fs::read_dir(&all).unwrap().map(|e|e.unwrap().path()).collect::<Vec<_>>();
+    // An empty folder from before the last start of this PC goes: nothing that runs is older. No other one does.
+    let started=os::started().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let [old,full,since]=[1000,2000,started+1_000_000_000].map(|at|all.join(format!("task-{at}")));
+    for own in [&old,&full,&since]{for dir in ["in","out"]{fs::create_dir_all(own.join(dir)).unwrap();}}
+    fs::write(full.join("out/data.csv"),"7").unwrap();
     let v=robot.run("windows",&either("$p=\"Start-Sleep 3; Set-Content '$env:LABTWIN_OUTPUT_DIR\\late.txt' 7\"; Start-Process powershell -ArgumentList '-NoProfile','-Command',$p -NoNewWindow",
         "(sleep 3; echo 7 > \"$LABTWIN_OUTPUT_DIR/late.txt\") & echo")).unwrap();
     assert!(v["folder"].is_null()&&v["status"]==0,"{v}");
-    let late=list()[0].join("out").join("late.txt");
+    assert!(!old.exists()&&full.join("out/data.csv").exists()&&since.join("out").exists());
+    let late=fs::read_dir(&all).unwrap().map(|e|e.unwrap().path()).find(|p|![&full,&since].contains(&p)).unwrap().join("out/late.txt");
     let start=Instant::now();
     while !late.exists()&&start.elapsed().as_secs()<30{thread::sleep(Duration::from_millis(100));}
     assert!(late.exists());
-    // An empty one goes on the next day, and nothing else.
-    let old=all.join("task-1000");
-    for dir in ["in","out"]{fs::create_dir_all(old.join(dir)).unwrap();}
-    fs::rename(late.ancestors().nth(2).unwrap(),all.join("task-2000")).unwrap();
-    robot.run("windows","echo 1").unwrap();
-    assert!(!old.exists()&&all.join("task-2000/out/late.txt").exists()&&list().len()==2,"{:?}",list());
 }
 #[test] fn a_password_stays_here_wherever_it_stands_in_a_line(){
     for (said,shown) in [

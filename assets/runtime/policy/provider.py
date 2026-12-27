@@ -146,7 +146,7 @@ def so_far(rows):
         if text:said.append(who+": "+text)
     for r in rows:
         if r["role"]=="user":
-            for text in (_ADDED.sub("",r["content"]),*_ADDED.findall(r["content"])):
+            for text in (_STILL.sub("",_ADDED.sub("",r["content"])),*_ADDED.findall(r["content"])):
                 add("not said to the robot" if "<room>" in text else "person",text)  # room.py adds that one below such words.
         elif r["role"]=="assistant":add("robot",re.split(r"(?m)^lab_\w+ ",r["content"])[0])
     return re.sub(r"<(?=/?chat\b)","＜","\n\n".join(said)[-24_000:],flags=re.I)
@@ -384,8 +384,9 @@ def flatten(content):
     return ""
 
 
-# Words that arrived during the task (live.py), with what Hermes puts around them.
+# Words that arrived during the task, and those that still wait after a summary (live.py), with what Hermes puts around them.
 _ADDED=re.compile(r"\s*(?:\[OUT-OF-BAND USER MESSAGE[^\n]*\n)?<added\b[^>]*>\n(.*?)\n</added>(?:\n\[/OUT-OF-BAND USER MESSAGE\])?",re.S)
+_STILL=re.compile(r"\[STILL IN PROGRESS[^\n]*")
 
 
 def asked(messages):
@@ -396,7 +397,7 @@ def asked(messages):
         said+=_ADDED.findall(m["content"])[::-1]
         first=_ADDED.sub("",m["content"]).strip()
         if first or "<added" not in m["content"]:
-            said.append(first);break
+            said.append(_STILL.sub("",first).strip());break
     return "\n".join(reversed(said))
 
 
@@ -478,6 +479,10 @@ def reason(message):
     return "" if len(text)>200 or not re.search("[\u4e00-\u9fff]{4}",text) or re.search(odd,text,re.I) else text
 
 
+class Unwritten(Exception):
+    """A summary of a long conversation could not be written. A sentence about it would be stored as the summary."""
+
+
 def failed(text):
     # A transport-level 502 causes an immediate non-streaming replay of the
     # entire draft, followed by multiple automatic retries.
@@ -555,19 +560,20 @@ def completion(body):
     if rows[-1]["role"]=="user" and rows[-1]["content"].startswith(("!run ","!run\n","!run\r\n")):
         # A timed-out plugin must never be replayed as an LLM-generated tool call.
         return {"role":"assistant","content":"未能确认本次执行结果。请核对工作文件，避免重复执行。"}, "stop"
+    aside=not (flags["shell"] or flags["coder"] or live)  # An auxiliary call, such as this summary, has neither tools nor a turn.
     try:
         reply,talk=ask(rows,{**flags,"silent":live.quiet} if live and live.quiet else flags,knowledge,live)
     except TimeoutError:
+        if aside:raise Unwritten()
         if flags["coder"]:raise CodingError("编程助手等待超时，请先检查已有结果。")
         return failed("本轮模型等待超时。请让我根据已有结果继续，避免重复执行任务。")
     if reply.get("action")=="error":
         said=reason(reply.get("message"))
         if live and reply.get("code") in AWAY:live.missed(reply["code"])
+        # What the conversation itself causes comes again every time. Then Hermes shortens it without the model.
+        if aside:raise ValueError("no model output") if reply.get("code") in REFUSED else Unwritten()
         if flags["coder"]:raise CodingError((said or "编程助手当前不可用，请核对登录与额度。")+"不要重复有副作用的任务。")
         if reply.get("code")=="slow":return failed("本轮模型生成超时。请让我从已有结果继续，未自动重做计算。")
-        # An auxiliary call, such as the compression of a long history, has neither
-        # tools nor a turn. The sentence would be stored as its result.
-        if not flags["shell"] and not live:raise ValueError("no model output")
         return failed(said or "本机助手暂时无法回答。")
     if live:live.reached()
     ACTIVE.usage=reply.get("usage")
@@ -715,7 +721,10 @@ class Handler(BaseHTTPRequestHandler):
             # Hermes repeats a request at once if the status is one of a server that has failed.
             return self.result({"error":{"message":str(exc)}},424,later=exc.pause)
         except Exception as exc:
-            if isinstance(exc,Busy):
+            if isinstance(exc,Unwritten) or isinstance(exc,Busy) and not self.headers.get("X-LabTwin-Turn") and not compile_report and not job:
+                # With this status Hermes leaves the conversation as it is and tries again later.
+                code,message=500,"LabTwin 现在写不了摘要，稍后再试。"
+            elif isinstance(exc,Busy):
                 code,message=429,"LabTwin 工作队列已满，请稍后重试。"
             elif isinstance(exc,TimeoutError):
                 code,message=504,"LabTwin 等待本机助手超时。"

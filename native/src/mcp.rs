@@ -15,7 +15,7 @@ const EARLIER:&str="Codex lists the tools that a server had when it connected. T
 pub(super) const LEFT:&str="已不再等它的结果。它在别的程序或仪器上已经开始的事可能还在继续，请核对当前状态，需要时用这个服务自己的停止功能。";
 pub(super) const KEPT:&str="Another call still runs through a connection. That one stays open.";
 
-const UNSURE:&str="This comes from the client, not from the tool. What the tool had begun may go on, so look at the present state before you repeat it. If the server has ended, or was set up only now, close first: a new connection starts it.";
+const UNSURE:&str="What the tool had begun may go on, so look at the present state before you repeat it. If the server has ended, or was set up only now, close first: a new connection starts it.";
 /// So long a call that is stopped waits for the others that go through the same connection. Most of them take a moment.
 const OTHERS:Duration=Duration::from_secs(4);
 
@@ -37,7 +37,7 @@ impl Line{
             let mut all=RESTING.lock().unwrap();
             let fits=|r:&Resting|r.serves(order)&&r.alive()&&{
                 let d=hold(&r.desk);
-                d.with[0]==order.client.0&&d.with[1]==order.client.1&&!d.down.contains(server)&&(order.folder.is_empty()||same(&d.folder,&folder))
+                d.with[0]==order.client.0&&d.with[1]==order.client.1&&!d.down.contains_key(server)&&(order.folder.is_empty()||same(&d.folder,&folder))
             };
             let i=(0..all.len()).filter(|i|fits(&all[*i])).max_by_key(|i|all[*i].since)?;
             all[i].calls+=1;
@@ -53,7 +53,7 @@ impl Line{
         let _opening=Opening(&order.scope);
         if let Some(desk)=ready(){return used(desk,false)}
         make_room(&order.scope);
-        close(|r|!r.serves(order)||r.calls>0||r.alive()&&!hold(&r.desk).down.contains(server));
+        close(|r|!r.serves(order)||r.calls>0||r.alive()&&!hold(&r.desk).down.contains_key(server));
         let desk=Arc::new(Mutex::new(Desk::new(order,work)?));
         let mut r=Resting::new(order,desk.clone());
         r.calls=1;
@@ -122,9 +122,10 @@ impl Line{
             let late=start.elapsed()>=UP;
             let starts=|s:&Value|!late&&matches!(state(s).as_str(),"starting"|"pending");
             if !all.iter().any(|s|starts(s)&&(server.is_empty()||s["name"]==server)){
-                let names=|which:&dyn Fn(&Value)->bool|all.iter().filter(|s|which(s)).filter_map(|s|s["name"].as_str().map(str::to_owned)).collect();
+                let name=|s:&Value|s["name"].as_str().unwrap_or("").to_owned();
                 let mut d=hold(&self.desk);
-                (d.known,d.down)=(names(&|s|!starts(s)),names(&|s|state(s)=="failed"));
+                d.known=all.iter().filter(|s|!starts(s)).map(name).collect();
+                d.down=all.iter().filter(|s|state(s)=="failed").map(|s|(name(s),reason(s).unwrap_or("").to_owned())).collect();
                 return Ok(Some(all))
             }
             thread::sleep(Duration::from_millis(200));
@@ -172,6 +173,8 @@ impl Drop for Line{
     }
 }
 
+/// Why a server has not come up, as Codex or as Claude Code says it.
+fn reason(s:&Value)->Option<&str>{s["toolsError"].as_str().or(s["error"].as_str())}
 /// The answer of the client to one request. None: the person has stopped it, or the right is gone.
 type Asked=Res<Option<Res<Value>>>;
 pub(super) fn serve(order:&Order,place:&Place,work:&Work,exit:&mut Value)->Res<Value>{
@@ -221,9 +224,18 @@ pub(super) fn serve(order:&Order,place:&Place,work:&Work,exit:&mut Value)->Res<V
         }
         Some(Ok(v))=>{if v["error"].is_null(){*exit=json!("done")}v}
         Some(Err(why)) if what=="read"=>json!({"error":visible(&why)}),
-        Some(Err(why))=>json!({"error":visible(&why),"note":UNSURE})
+        Some(Err(why))=>{
+            let d=hold(&line.desk);
+            let from=if d.codex{"This comes from the client, not from the tool."}else{"This comes from the tool or from the client that calls it."};
+            let mut v=json!({"error":visible(&why),"note":format!("{from} {UNSURE}")});
+            if let Some(why)=d.down.get(server){v["server"]=json!({"state":"failed","error":visible(why)})}
+            v
+        }
     };
-    if line.fresh{v["connection"]=json!("new")}
+    if line.fresh{v["connection"]=json!("new")}else if what=="list"{
+        let since=hold(&line.desk).born.elapsed().as_secs();
+        v["note"]=json!(format!("The servers are those that this connection found when it was opened, {since} s ago. One that was set up, switched on or changed since then is there after close. {}",v["note"].as_str().unwrap_or("")));
+    }
     Ok(v)
 }
 /// The servers and tools that fit, with everything about them if that is not too much, or else in short.
@@ -248,7 +260,6 @@ fn listed(all:&[Value],server:&str,find:&str,silent:bool)->Value{
             }
         }).collect();
         let state=s["runtimeStatus"].as_str().or(s["status"].as_str()).unwrap_or("unknown");
-        let why=s["toolsError"].as_str().or(s["error"].as_str());
         if tools.is_empty()&&!words.is_empty(){return None}
         let mut v=json!({"server":s["name"],"state":state,"tools":tools});
         // What can be read there, asked for by the name of the server.
@@ -256,7 +267,7 @@ fn listed(all:&[Value],server:&str,find:&str,silent:bool)->Value{
             let all:Vec<_>=s[key].as_array().into_iter().flatten().map(|r|json!({"uri":r[uri],"about":r["description"].as_str().or(r["name"].as_str()).unwrap_or("").chars().take(140).collect::<String>()})).collect();
             if !all.is_empty()&&detail<2{v[key]=json!(all)}
         }
-        if let Some(why)=why{v["error"]=json!(visible(why))}
+        if let Some(why)=reason(s){v["error"]=json!(visible(why))}
         Some(v)
     }).collect::<Vec<_>>();
     let mut detail=0;
@@ -284,14 +295,17 @@ fn outcome(r:&Value,tool:&str,place:&Place)->Value{
     let mut file=|data:&[u8],kind:&str|{
         count+=1;
         let name=format!("{}-{count}.{}",tool.chars().filter(|c|c.is_alphanumeric()||"_-".contains(*c)).take(60).collect::<String>(),ending(kind));
-        if fs::write(place.goes.join(&name),data).is_ok(){format!("[file {name}]")}else{"[a file that could not be stored]".into()}
+        if fs::create_dir_all(&place.goes).and_then(|_|fs::write(place.goes.join(&name),data)).is_ok(){format!("[file {name}]")}else{"[a file that could not be stored]".into()}
     };
-    // Of a tool, or of a resource.
+    // Of a tool, or of a resource. Claude Code gives it as its own model would get it: a picture has a source, and what is only
+    // one text has no parts.
+    if let Some(text)=r["content"].as_str(){said.push(text.to_owned())}
     for part in ["content","contents"].iter().flat_map(|k|r[*k].as_array().into_iter().flatten()){
-        let inside=&part["resource"];
-        said.push(match (part["text"].as_str().or(inside["text"].as_str()),part["data"].as_str().or(part["blob"].as_str()).or(inside["blob"].as_str())){
+        let (inside,source)=(&part["resource"],&part["source"]);
+        let first=|all:[&Value;4]|all.into_iter().find_map(|v|v.as_str().map(str::to_owned));
+        said.push(match (part["text"].as_str().or(inside["text"].as_str()),first([&part["data"],&part["blob"],&inside["blob"],&source["data"]])){
             (Some(text),_)=>text.to_owned(),
-            (None,Some(data))=>file(&STANDARD.decode(data).unwrap_or_default(),part["mimeType"].as_str().or(inside["mimeType"].as_str()).unwrap_or("")),
+            (None,Some(data))=>file(&STANDARD.decode(data).unwrap_or_default(),&first([&part["mimeType"],&inside["mimeType"],&source["media_type"],&Value::Null]).unwrap_or_default()),
             _=>part.to_string()
         });
     }
@@ -316,7 +330,7 @@ mod tests{
     fn place()->Place{
         let base=std::env::temp_dir().join(format!("labtwin-mcp-{}-{:?}",std::process::id(),thread::current().id()));
         fs::create_dir_all(&base).unwrap();
-        Place{came:base.join("in"),goes:base.clone(),base,run:"1".into(),names:Vec::new()}
+        Place{came:base.join("in"),goes:base.join("out"),base,run:"1".into(),names:Vec::new()}
     }
     #[test]fn a_long_list_becomes_shorter_until_it_is_narrowed(){
         let tools=|n:usize|(0..n).map(|i|(format!("tool_{i}"),json!({"name":format!("tool_{i}"),"description":format!("Sets value {i}\n{}","x".repeat(700)),"inputSchema":{"type":"object","properties":{"channel":{"type":"string"}}}}))).collect::<serde_json::Map<_,_>>();
@@ -344,6 +358,10 @@ mod tests{
         let v=outcome(&json!({"content":[{"type":"text","text":"测".repeat(40_000)}]}),"long",&place);
         assert!(v["result"].as_str().unwrap().len()<=SHOWN&&v["truncated"]==true&&v["note"]=="All of it: [file long-1.txt]");
         assert_eq!(fs::read_to_string(place.goes.join("long-1.txt")).unwrap().chars().count(),40_000);
+        // As Claude Code gives it.
+        let v=outcome(&json!({"content":[{"type":"image","source":{"type":"base64","media_type":"image/jpeg","data":STANDARD.encode("frame")}},{"type":"text","text":"original 4000x300"}]}),"photo",&place);
+        assert_eq!((v,fs::read(place.goes.join("photo-1.jpg")).unwrap()),(json!({"result":"[file photo-1.jpg]\noriginal 4000x300"}),b"frame".to_vec()));
+        assert_eq!(outcome(&json!({"content":"{\"hz\":[5,6]}","structuredContent":{"hz":[5,6]}}),"t",&place),json!({"result":"{\"hz\":[5,6]}"}));
         // A resource comes with its kind.
         let v=outcome(&json!({"contents":[{"uri":"lab://trace","mimeType":"application/x-npz","blob":STANDARD.encode("PK")},{"uri":"lab://notes","mimeType":"text/plain","text":"at 7 MHz"}]}),"trace",&place);
         assert_eq!((v,fs::read(place.goes.join("trace-1.npz")).unwrap()),(json!({"result":"[file trace-1.npz]\nat 7 MHz"}),b"PK".to_vec()));

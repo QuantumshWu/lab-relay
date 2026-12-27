@@ -283,6 +283,14 @@ class OnThePC(unittest.TestCase):
         self.policy["blocked"]=["ou_guest"];self.assertFalse(audience.permitted("ou_guest","oc_lab","group"))
         self.policy["blocked"]=[];self.policy["tenant"]="t2";self.assertFalse(audience.permitted("ou_guest","oc_lab","group"))
 
+    def test_an_answer_under_way_goes_on_when_the_robot_is_opened_to_everybody(self):
+        """The window then writes down the organisation and empties the list."""
+        self.policy["users"]=["ou_guest"]
+        self.assertTrue(audience.permitted("ou_guest","oc_lab","group","t1"))
+        self.policy.update(users=[],tenant="t1")
+        self.assertTrue(audience.permitted("ou_guest","oc_lab","group"))
+        self.assertFalse(audience.permitted("ou_member","oc_lab","group"))
+
     def test_a_result_stays_until_somebody_has_read_it(self):
         gate=threading.Event();self.addCleanup(gate.set);other={**ASK,"user_id":"ou_owner"}
         long=live.Job(ASK,"lab_host",lambda job:gate.wait(9) and '{"status":0,"output":"360 points"}',self.turn,m=self.turn.first);long.start()
@@ -463,6 +471,44 @@ class Added(unittest.IsolatedAsyncioTestCase):
         row,=self.step(turn)
         self.assertIn("再加图例",row["content"]);self.assertNotIn("kHz",row["content"])
 
+    async def test_after_a_summary_the_model_reads_all_that_waits_for_an_answer(self):
+        """Hermes itself repeats the last message alone. That one can have its answer already, while the first one waits."""
+        turn=self.turn()
+        for text in ("不要超过 3 mW","再加图例"):await self.write(text)
+        self.step(turn);turn.added[0].finishing=True;await self.write("还没有读到")
+        compressor=N(_is_context_summary_message=lambda r:r["content"].startswith("SUMMARY"));own=lambda c,talk,last:[*talk,"Hermes"]
+        talk=[{"role":"user","content":"SUMMARY"},{"role":"tool","content":"{}"}]
+        with patch.dict(sys.modules,{"agent.message_metadata":N(mark_inflight_restatement=lambda r:r.update(again=True)),"session_rules":N(),
+                                     "session_rules.turns":N(_INFLIGHT_TASK_REPLAY_HEADER="[STILL IN PROGRESS — of Hermes]")}):
+            after=live.restated(own,compressor,talk,talk[0])
+            later=[*after,talk[1]];self.assertEqual(live.restated(own,compressor,later,talk[0]),later)  # Once is enough.
+            self.assertEqual(live.restated(own,compressor,talk[1:],None),talk[1:])  # Nothing has been replaced.
+            asked=[{"role":"user","content":"SUMMARY"},{"role":"user","content":"算一下\n\n以及"}]  # Before the first step the question is there.
+            self.assertEqual(live.restated(own,compressor,asked,None)[-1],"Hermes")
+            delivery.TURNS.clear();self.assertEqual(live.restated(own,compressor,talk,None)[-1],"Hermes")
+        self.assertEqual((after[:2],len(after),after[2]["again"]),(talk,3,True))
+        self.assertEqual([(n,t.rsplit("\n",1)[-1]) for n,t in re.findall('<added n="(\\d+)">\n(.*?)\n</added>',after[2]["content"],re.S)],
+                         [("0","算一下"),(str(turn.added[1].n),"再加图例")])
+        with patch.object(sys,"path",[str(POLICY),*sys.path]):import attachments,provider
+        self.assertEqual(attachments.words(provider.asked([{"role":"user","content":"很早以前"},after[2]])),"算一下\n再加图例")
+
+    async def test_the_next_message_comes_in_when_the_one_before_it_is_known(self):
+        """Hermes takes a message on in a task of its own. After a break two open ones come at once."""
+        from lab_shell import feishu_link
+        self.bot._session_tasks={}
+        async def take_on(event):
+            async def work():
+                await asyncio.sleep(.05)
+                if event.text!="/help":await feishu_link.processing(self.bot,"on_processing_start",event)
+            event._gateway_accepted=True;self.bot._session_tasks["s"]=asyncio.create_task(work())
+        self.bot._handle_message_with_guards=take_on;known=[]
+        async def begin(adapter,hook,event,outcome):known.append(event.text)
+        with patch.object(feishu_link,"take_on",begin):
+            for text in ("量一下寿命","不用量了","/help"):
+                await live.go_in(self.bot,N(text=text,message_id="om_"+text,media_urls=[],raw_message=None,source=N(**ASK)))
+                self.assertEqual(known[-1],text if text!="/help" else "不用量了")
+        self.assertTrue(self.bot._session_tasks["s"].done())
+
     async def test_the_stop_command_ends_all_of_it(self):
         runs,waits=self.turn("om_1"),self.turn("om_2",began=False,waits=True)
         await self.write("再加一张")
@@ -485,7 +531,8 @@ class Added(unittest.IsolatedAsyncioTestCase):
     async def test_a_step_waits_for_the_way_to_the_model(self):
         """Hermes counts nothing and asks again. What else goes wrong is its own affair."""
         loop=N(build_api_request=lambda agent,**request:N(api_kwargs={}));errors=N(recover_before_classification=lambda agent,error,**k:(False,"other"))
-        with patch.dict(sys.modules,{"agent":N(conversation_loop=loop,turn_api_error=errors)}):live.install_model_headers()
+        summary=N(ContextCompressor=type("C",(),{"_reappend_inflight_user_task":lambda self,talk,last:talk}))
+        with patch.dict(sys.modules,{"agent":N(conversation_loop=loop,turn_api_error=errors),"agent.context_compressor":summary}):live.install_model_headers()
         turn=self.turn();touched=[];agent=N(_interrupt_requested=False,_touch_activity=touched.append,base_url="http://127.0.0.1:18761/v1")
         ask=lambda code,wait="":asyncio.to_thread(errors.recover_before_classification,agent,N(status_code=code,response=N(headers={"Retry-After":wait})),active_system_prompt="p")
         self.assertEqual([await ask(424,"1"),await ask(400)],[(True,"p"),(False,"other")])

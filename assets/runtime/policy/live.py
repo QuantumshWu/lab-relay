@@ -109,8 +109,13 @@ def install_model_headers():
     # The pinned Hermes conversation loop builds a fresh request on every
     # model turn. Attach routing only on the loopback model request.
     from agent import conversation_loop as loop,turn_api_error as errors
+    from agent.context_compressor import ContextCompressor
     original=loop.build_api_request
     if getattr(original,"_labtwin_stream",False):return
+    restate=ContextCompressor._reappend_inflight_user_task
+    @functools.wraps(restate)
+    def those_that_wait(self,talk,last):return restated(restate,self,talk,last)
+    ContextCompressor._reappend_inflight_user_task=those_that_wait
     @functools.wraps(original)
     def build(agent,**kwargs):
         turn=None
@@ -133,7 +138,8 @@ def install_model_headers():
     recover=errors.recover_before_classification
     @functools.wraps(recover)
     def again(agent,api_error,**kwargs):
-        """Without a way to the model the step has not taken place. Hermes puts it together anew, with what was said meanwhile."""
+        """Without a way to the model the step has not taken place. Hermes puts it together anew, with what was said meanwhile.
+        Only before the first step that still waits for the second one (hand_over), and nothing starts on the PC before it is read."""
         seconds=later(api_error)
         if seconds is None:return recover(agent,api_error,**kwargs)
         try:turn=delivery.find(office.identity())
@@ -164,9 +170,9 @@ def by_gateway(text):
     return f"<gateway>{attachments.plain(text)}</gateway>"
 
 
-def rows(turn,messages):
+def rows(messages,note):
     """As the model reads them. provider.py knows these rows by their tag."""
-    return "\n".join(f'<added n="{m.n}">\n'+"".join(x+"\n" for x in after_break(turn,m))+m.text.replace("</added","＜/added")+"\n</added>" for m in messages)
+    return "\n".join(f'<added n="{m.n}">\n'+"".join(x+"\n" for x in note(m))+m.text.replace("</added","＜/added")+"\n</added>" for m in messages)
 
 
 def take(turn):
@@ -177,10 +183,30 @@ def take(turn):
     if not new:return None
     try:
         from agent.prompt_builder import steer_user_row
-        return steer_user_row(rows(turn,new))
+        return steer_user_row(rows(new,lambda m:after_break(turn,m)))
     except Exception:
         for m in new:m.seen=False
         raise
+
+
+STILL="较早的对话已经整理成摘要。还没有回答的消息都在这里，原话如下，接着做完。"
+
+
+def restated(original,compressor,talk,last):
+    """A summary has taken the place of what was said before. Hermes adds the last message of the person again, word for word.
+    Here several can wait for an answer, and the last one may have it already. So the model gets all those that wait."""
+    try:turn=delivery.find(office.identity())
+    except office.Problem:turn=None
+    end=str(talk[-1].get("content") or "") if talk and talk[-1].get("role")=="user" else ""
+    if not turn or not turn.began or turn.first.text and turn.first.text in end:return original(compressor,talk,last)
+    from agent.message_metadata import mark_inflight_restatement
+    from session_rules.turns import _INFLIGHT_TASK_REPLAY_HEADER as header
+    with delivery.GUARD:waiting=[m for m in turn.open() if m.seen]
+    at=max((i for i,r in enumerate(talk) if compressor._is_context_summary_message(r)),default=None)
+    if at is None or not waiting:return talk
+    row={"role":"user","content":header+"\n"+rows(waiting,lambda m:[by_gateway(STILL)] if m is waiting[0] else [])}
+    mark_inflight_restatement(row)
+    return talk if any(r.get("content")==row["content"] for r in talk[at+1:]) else [*talk,row]
 
 
 def opening(**kwargs):
@@ -284,11 +310,18 @@ async def say_stopped(adapter,m,jobs):
 
 async def go_in(adapter,event):
     """One place decides, whatever Hermes takes for busy: what is said while an answer is under way belongs to that
-    answer, or gets one of its own."""
+    answer, or gets one of its own. Hermes takes a message on in a task of its own. The next one waits until that has
+    begun, otherwise it could come first."""
     try:
         if await follow(adapter,event):return
     except Exception:log.exception("A Feishu message goes its normal way")
+    known=event._labtwin_known=asyncio.Event()
     await adapter._handle_message_with_guards(event)
+    task=getattr(adapter,"_session_tasks",{}).get(adapter._event_session_key(event))
+    if task and getattr(event,"_gateway_accepted",False):
+        begun=asyncio.ensure_future(known.wait())
+        await asyncio.wait([begun,task],return_when=asyncio.FIRST_COMPLETED)
+        begun.cancel()
 
 
 # --- What runs for longer than a question to the model --------------------------------------------------------------------

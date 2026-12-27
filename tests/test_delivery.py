@@ -206,8 +206,12 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
             with self.subTest(odd):self.assertEqual(ask({"action":"error","message":odd})[0]["content"],"本机助手暂时无法回答。"+hint)
         self.assertEqual(p.reason("请求未完成。\n  请稍后重试。"),"请求未完成。 请稍后重试。")
         # A broken reply, and a failed call whose result Hermes would keep, stay errors.
-        for reply,more in (({},{}),({"action":"answer","value":" "},{}),({"action":"error","message":said},{"tools":[]}),({"action":"error","message":said},{"tools":[],"labtwin_learn":True})):
+        for reply,more in (({},{}),({"action":"answer","value":" "},{}),({"action":"error","code":"policy","message":said},{"tools":[]})):
             with self.subTest(reply=reply,more=more),self.assertRaises(ValueError):ask(reply,**more)
+        for reply in ({"message":said},{"code":"slow","message":said},{"code":"busy","message":said}):
+            for more in ({},{"labtwin_learn":True}):
+                with self.subTest(reply=reply,more=more),self.assertRaises(p.Unwritten):ask({"action":"error",**reply},tools=[],**more)
+        with patch.object(p,"exchange",side_effect=TimeoutError),self.assertRaises(p.Unwritten):p.completion({**body,"tools":[]})
         with patch.object(p,"exchange",return_value={"action":"error","message":said}):  # a question asked while the task runs
             self.assertEqual(p.routed_completion({**body,"tools":[]},"a"*32)[0]["content"],said+hint)
         coder=dict(tools=body["tools"][:1],labtwin_coder="codex",labtwin_research=True)

@@ -28,6 +28,7 @@ def policy():
 
 def permitted(uid,chat_id="",chat_type="",tenant_key=None):
     if not valid(uid,"ou_"):return False
+    if tenant_key is not None:vouch(uid,chat_id,tenant_key)
     rules=policy()
     if uid in rules.get("blocked",[]):return False
     if uid in {x.strip() for x in os.getenv("FEISHU_ALLOWED_USERS","").split(",")}:return True
@@ -35,19 +36,15 @@ def permitted(uid,chat_id="",chat_type="",tenant_key=None):
     if not valid(chat_id,"oc_"):return False
     if chat_type in ("group","thread","channel") and chat_id in rules.get("groups",[]):return True
     tenant=rules.get("tenant")
-    if not valid(tenant,""):return False
-    # The SDK supplies sender.tenant_key on the original signed Feishu event.
-    # Scope the cached proof to the sender and chat, for the subsequent tool hooks.
-    key=(uid,chat_id)
+    return valid(tenant,"") and proof(uid,chat_id)==tenant
+
+def vouch(uid,chat_id,tenant):
+    """The SDK supplies sender.tenant_key on the original signed Feishu event. It is kept for this sender in this chat, for the
+    tools that follow. The rules of that moment do not matter: the owner can change them while an answer is under way."""
     with LOCK:
-        if tenant_key is not None:
-            if tenant_key!=tenant:
-                VERIFIED.pop(key,None)
-                return False
-            VERIFIED[key]=tenant
-            VERIFIED.move_to_end(key)
-            while len(VERIFIED)>4096:VERIFIED.popitem(last=False)
-        return VERIFIED.get(key)==tenant
+        VERIFIED[uid,chat_id]=tenant
+        VERIFIED.move_to_end((uid,chat_id))
+        while len(VERIFIED)>4096:VERIFIED.popitem(last=False)
 
 def proof(uid,chat_id):
     """For a task that outlives this run of the robot. permitted() compares it with the rules of that time."""

@@ -189,6 +189,15 @@ async def settle(adapter, event, done, outcome):
 
 
 async def processing(adapter, hook, event, outcome=None):
+    try:
+        await take_on(adapter, hook, event, outcome)
+    finally:
+        known = getattr(event, "_labtwin_known", None)
+        if known and hook == "on_processing_start":
+            known.set()
+
+
+async def take_on(adapter, hook, event, outcome):
     mid = getattr(event, "message_id", None)
     if not mid:
         return

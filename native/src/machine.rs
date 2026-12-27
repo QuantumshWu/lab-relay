@@ -4,7 +4,7 @@
 use super::{computer,workspace,Res};
 use base64::{Engine,engine::general_purpose::STANDARD};
 use serde_json::{Value,json};
-use std::{collections::{BTreeMap,VecDeque},fs,io::{Read,Write},path::{Path,PathBuf},process::{Command,Stdio},
+use std::{collections::{BTreeMap,BTreeSet,VecDeque},fs,io::{Read,Write},path::{Path,PathBuf},process::{Command,Stdio},
     sync::{Arc,Condvar,Mutex,atomic::{AtomicBool,Ordering}},thread,time::{Duration,Instant,SystemTime,UNIX_EPOCH}};
 use crate::os::{self,Tree};
 use workspace::Reach;
@@ -37,7 +37,6 @@ const BREAK:Duration=Duration::from_secs(120);
 const ROUND:Duration=Duration::from_secs(1200);
 /// So much of what a script has printed is shown while it runs.
 const SO_FAR:usize=4000;
-const DAY:u128=Duration::from_secs(86400).as_nanos();
 /// A robot that has not been renewed yet asks for this time limit and takes less at once.
 const EARLIER:u64=180;
 
@@ -313,52 +312,92 @@ impl Filter{
         Some(line)
     }
 }
-/// What a program has printed. A carriage return ends a line as well: devices end their answers with it, and so nothing that
-/// was printed is lost. Of more than fits the beginning and the end are kept, because the end says how it went.
+/// Lines with their numbers.
 #[derive(Default)]
-struct Said{open:Vec<u8>,back:bool,filter:Filter,first:String,last:VecDeque<String>,size:usize,gone:usize,cut:bool}
+struct Lines{all:VecDeque<(usize,String)>,size:usize}
+impl Lines{
+    fn put(&mut self,line:(usize,String)){self.size+=line.1.len()+1;self.all.push_back(line)}
+    fn took(&mut self,line:Option<(usize,String)>)->Option<(usize,String)>{self.size-=line.as_ref().map_or(0,|l|l.1.len()+1);line}
+    /// The first one, if it is older than this number.
+    fn old(&mut self,n:usize)->usize{
+        let line=self.all.pop_front_if(|l|l.0<n);
+        self.took(line).map_or(0,|l|l.1.len()+1)
+    }
+}
+/// What a program has printed. A carriage return ends a line as well, because devices end their answers with it. In a window
+/// the next line is written over such a one, as in the bar of a download: of these (`over`) at most a quarter of the room is
+/// kept, and they go first when it gets short. Of the others the beginning and the end stay, because the end says how it went.
+#[derive(Default)]
+struct Said{open:Vec<u8>,back:bool,filter:Filter,count:usize,first:Lines,over:Lines,last:Lines,gone:usize,bars:usize,cut:bool}
 impl Said{
     fn add(&mut self,data:&[u8],room:usize){
         for part in data.split_inclusive(|b|b"\r\n".contains(b)){
             self.open.extend_from_slice(part);
-            let most=room-self.first.len();
+            let most=room-self.first.size;
             if self.open.len()>most{self.open.truncate(most);self.cut=true}
             if !part.ends_with(b"\r")&&!part.ends_with(b"\n"){continue}
             // The end of a line can consist of several signs, in UTF-16 with a zero between them.
             let more=self.back&&self.open.iter().all(|b|b"\r\n\0".contains(b));
             self.back=part.ends_with(b"\r");
-            if more{self.open.clear();continue}
-            let line=self.filter.line(&os::words(self.open.trim_ascii_end()));
-            self.open.clear();
+            let line=if more{
+                self.open.clear();
+                if self.back{continue}
+                // Nothing is written over that one, its end had only not come completely.
+                let line=self.over.all.pop_back_if(|l|l.0==self.count);
+                self.over.took(line)
+            }else{
+                let line=self.filter.line(&os::words(self.open.trim_ascii_end()));
+                self.open.clear();
+                self.count+=usize::from(line.is_some());
+                line.map(|l|(self.count,l))
+            };
             let Some(line)=line else{continue};
-            if self.last.is_empty()&&self.first.len()+line.len()<room/4{self.first+=&line;self.first.push('\n');continue}
-            self.size+=line.len()+1;
-            self.last.push_back(line);
-            while self.size>room-self.first.len()&&self.last.len()>1{
-                let n=self.last.pop_front().map_or(0,|l|l.len()+1);
-                self.size-=n;self.gone+=n;self.cut=true;
+            let begins=self.last.all.is_empty()&&self.first.size+line.1.len()<room/4;
+            (if self.back{&mut self.over}else if begins{&mut self.first}else{&mut self.last}).put(line);
+            // The newest one stays in any case.
+            loop{
+                let full=self.first.size+self.over.size+self.last.size>room;
+                let bar=if full||self.over.size>room/4{self.over.old(self.count)}else{0};
+                let n=if bar==0&&full{self.last.old(self.count)}else{0};
+                if bar+n==0{break}
+                self.bars+=bar;self.gone+=n;self.cut=true;
             }
         }
     }
     fn text(&self)->String{
-        let mut all=self.first.clone();
-        if self.gone>0{all+=&format!("〔这里省略了约 {} KB。需要全部时让脚本写进文件〕\n",self.gone.div_ceil(1024))}
-        for line in &self.last{all+=line;all.push('\n')}
+        let mut all:Vec<_>=[&self.first,&self.over,&self.last].into_iter().flat_map(|l|&l.all).collect();
+        all.sort_by_key(|l|l.0);
+        let size=(self.gone+self.bars).div_ceil(1024);
+        let mut note=match (self.gone,self.bars){
+            (0,0)=>None,
+            (0,_)=>Some(format!("〔这里省略了约 {size} KB 只以回车结尾的行，例如进度条。需要全部时让脚本写进文件〕\n")),
+            _=>Some(format!("〔这里省略了约 {size} KB。需要全部时让脚本写进文件〕\n"))
+        };
+        let after=self.last.all.front().filter(|_|self.gone>0).map(|l|l.0);
+        let (mut text,mut next)=(String::new(),1);
+        for (n,line) in all{
+            if after.map_or(*n>next,|at|*n==at)&&let Some(note)=note.take(){text+=&note}
+            next=n+1;
+            text+=line;text.push('\n');
+        }
         // The line that has no end yet.
-        all+=&self.filter.clone().line(&os::words(self.open.trim_ascii_end())).unwrap_or_default();
-        all.trim().to_owned()
+        text+=&self.filter.clone().line(&os::words(self.open.trim_ascii_end())).unwrap_or_default();
+        text.trim().to_owned()
     }
 }
 /// A folder of its own for every task: what came from the chat, and what goes there.
 pub(super) struct Place{pub base:PathBuf,pub run:String,pub came:PathBuf,pub goes:PathBuf,pub names:Vec<String>}
 impl Place{
     fn make(order:&Order)->Res<Self>{
+        static SWEPT:Mutex<BTreeSet<PathBuf>>=Mutex::new(BTreeSet::new());
         let base=folder(&order.root,"machine-work")?;
         let run=SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
         let all=folder(&base,&order.scope)?;
-        Self::sweep(&all,run);
-        let own=folder(&all,&format!("task-{run}"))?;
-        let (came,goes)=(folder(&own,"in")?,folder(&own,"out")?);
+        if SWEPT.lock().unwrap().insert(all.clone()){Self::sweep(&all)}
+        let own=workspace::child(&all,&format!("task-{run}"))?;
+        let (came,goes)=(own.join("in"),own.join("out"));
+        // The one of a call to an MCP server comes with the first file. No program is told about it.
+        if order.target!="mcp"{folder(&own,"in")?;folder(&own,"out")?;}
         let mut names=Vec::new();
         for (name,data) in order.files.as_object().into_iter().flatten(){
             if name.is_empty()||name.len()>160||name.starts_with('.')||name.chars().any(|c|c.is_control()||r#"\/:*?"<>|"#.contains(c)){return Err(IO.into())}
@@ -368,11 +407,13 @@ impl Place{
         }
         Ok(Self{base,run:run.to_string(),came,goes,names})
     }
-    /// An empty one goes a day later. What a task has left running can still want to save something there.
-    fn sweep(all:&Path,now:u128){
+    /// An empty one goes once this PC has been started anew. Until then a task, or what one has left running, can still want to
+    /// save something there, however long it takes.
+    fn sweep(all:&Path){
+        let started=os::started().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
         for own in fs::read_dir(all).into_iter().flatten().flatten(){
             let made=own.file_name().to_str().and_then(|n|n.strip_prefix("task-")?.parse::<u128>().ok());
-            if made.is_some_and(|at|now.saturating_sub(at)>DAY){for dir in [own.path().join("in"),own.path().join("out"),own.path()]{let _=fs::remove_dir(dir);}}
+            if made.is_some_and(|at|at<started){for dir in [own.path().join("in"),own.path().join("out"),own.path()]{let _=fs::remove_dir(dir);}}
         }
     }
 }
@@ -424,9 +465,11 @@ fn execute(order:&Order,work:&Work)->Res<Value>{
         Some((mut cmd,input))=>{
             cmd.env("LABTWIN_OUTPUT_DIR",&place.goes).env("LABTWIN_INPUT_DIR",&place.came)
                 .env("LABTWIN_INSTRUMENTS",folder(&order.root,"instruments")?).current_dir(begins)
-                // Python holds nothing back, and does not end over a letter that the code page of this PC lacks. Which one it uses
-                // stays as it is: programs here that read each other rely on it.
-                .env("PYTHONUNBUFFERED","1").env("PYTHONIOENCODING",":backslashreplace");
+                .env("PYTHONUNBUFFERED","1");
+            // A Python script of the robot does not end over a letter that the code page of this PC lacks. Which one is used stays
+            // as it is: programs here that read each other rely on it. A prepared program runs as its owner runs it, also with
+            // Python 2, which does not know this form.
+            if order.target=="windows"{cmd.env("PYTHONIOENCODING",":backslashreplace");}
             supervise(cmd,if order.target=="windows"{input}else{ascii(&input)},order,work,&mut exit)
         }
         None=>computer::task(order,&place,work,&mut exit),

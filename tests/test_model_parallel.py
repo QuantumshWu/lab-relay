@@ -324,6 +324,9 @@ class HTTPBridge(unittest.TestCase):
             status, body = ask({"action": "error", "message": said}, labtwin_coder="codex", labtwin_research=True)
             self.assertEqual((status, body), (200, {"labtwin_error": said + "不要重复有副作用的任务。"}))
             self.assertEqual(ask({"action": "answer"})[0], 502)
+            # A summary that cannot be written just now: with this status Hermes leaves the conversation as it is (context_compressor.py).
+            for code, status in (("quota", 500), ("busy", 500), ("policy", 502)):
+                self.assertEqual(ask({"action": "error", "code": code, "message": said}, tools=[])[0], status)
             # A turn can wait until there is a way to the model. Whoever asks beside a turn cannot.
             turn = {"X-LabTwin-Turn": "b" * 32}
             for headers, status in ((turn, 424), ({}, 200)):

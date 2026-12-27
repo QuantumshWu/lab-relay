@@ -297,6 +297,14 @@ pub fn zone()->Option<String>{
     let place=fs::read_link("/etc/localtime").ok()?;
     Some(place.to_str()?.split_once("zoneinfo/")?.1.to_owned())
 }
+/// When this Mac was started. Nothing that runs is older.
+pub fn started()->SystemTime{
+    let mut at=libc::timeval{tv_sec:0,tv_usec:0};
+    let mut size=std::mem::size_of_val(&at);
+    // SAFETY: the value is as large as the size says. Without an answer it stays zero.
+    unsafe{libc::sysctlbyname(c"kern.boottime".as_ptr(),(&raw mut at).cast(),&mut size,std::ptr::null_mut(),0);}
+    UNIX_EPOCH+Duration::from_secs(at.tv_sec.max(0) as u64)
+}
 pub fn local_time()->String{
     // SAFETY: both values live through the call.
     let t=unsafe{let now=libc::time(std::ptr::null_mut());let mut t=std::mem::zeroed();libc::localtime_r(&now,&mut t);t};

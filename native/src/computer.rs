@@ -53,8 +53,8 @@ struct Desk{
     way:cli::Way,
     /// The calls of its model to MCP servers that have not ended yet.
     calls:BTreeSet<String>,
-    /// The MCP servers that have had their time to start, and those of them that have not come up.
-    known:BTreeSet<String>,down:BTreeSet<String>,
+    /// The MCP servers that have had their time to start, and those of them that have not come up, with the reason.
+    known:BTreeSet<String>,down:BTreeMap<String,String>,born:Instant,
     /// Requests whose answer somebody waits for, or does not want any more, and the answers that have come.
     wanted:BTreeMap<String,bool>,got:BTreeMap<String,Res<Value>>,
 }
@@ -127,7 +127,7 @@ impl Desk{
         let codex=kind=="codex";
         let mut cmd=cli::selected(kind,custom)?;
         if codex{cmd.args(["app-server","--stdio"]);}else{
-            cmd.args(["-p","--input-format","stream-json","--output-format","stream-json","--verbose","--no-session-persistence",
+            cmd.args(["-p","--input-format","stream-json","--output-format","stream-json","--verbose",
                 "--replay-user-messages","--permission-mode","bypassPermissions","--permission-prompt-tool","stdio",
                 "--disallowedTools","AskUserQuestion","--append-system-prompt"]).arg(role()+WAITS);
             let mut p=settings.clone();
@@ -140,6 +140,9 @@ impl Desk{
             // Claude Code gives up a call that says nothing for half an hour. A limit that the owner has set stays.
             const SILENT:&str="CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT";
             if std::env::var_os(SILENT).is_none(){cmd.env(SILENT,"0");}
+            // A long result is not for its own model here, so it has to come whole. A large picture comes smaller all the same: only
+            // a client that keeps its sessions says so, and where it has put the picture and other data as they were.
+            if order.target=="mcp"{cmd.env("MAX_MCP_OUTPUT_TOKENS","100000000");}else{cmd.arg("--no-session-persistence");}
         }
         cmd.current_dir(&folder);
         Self::open(cmd,codex,with,folder,settings,work)
@@ -174,7 +177,7 @@ impl Desk{
         let mut to=child.stdin.take().ok_or(LOST)?;
         thread::spawn(move||for line in words{if to.write_all(line.as_bytes()).and_then(|_|to.flush()).is_err(){break}});
         let mut desk=Self{codex,with,folder,child,tree,input:Some(input),lines,errors,thread:String::new(),turn:None,busy:false,sent:BTreeMap::new(),
-            later:Vec::new(),asked:BTreeSet::new(),background:Vec::new(),follows:false,halting:false,count:0,moved:Instant::now(),way:cli::Way::default(),calls:BTreeSet::new(),known:BTreeSet::new(),down:BTreeSet::new(),
+            later:Vec::new(),asked:BTreeSet::new(),background:Vec::new(),follows:false,halting:false,count:0,moved:Instant::now(),way:cli::Way::default(),calls:BTreeSet::new(),known:BTreeSet::new(),down:BTreeMap::new(),born:Instant::now(),
             wanted:BTreeMap::new(),got:BTreeMap::new()};
         if codex{desk.begin(settings,work).inspect_err(|_|desk.tree.end())?}
         Ok(desk)
@@ -763,6 +766,7 @@ mod tests{
                 'mcp__lab__hang'{}
                 'mcp__lab__open'{Start-Process (Get-Process -Id $PID).Path -ArgumentList '-NoProfile','-Command','Start-Sleep 12'}
                 'mcp__lab__abort'{words $id 'asked';foreach($s in $scans){words $s "ended at $at"};$scans=@()}
+                'mcp__lab__photo'{reply $id @{content=@(@{type='image';source=@{type='base64';media_type='image/png';data='cGljdHVyZQ=='}})}}
                 default{say @{type='control_response';response=@{subtype='error';request_id=$id;error='not connected'}}}
             }
         }"#;
@@ -798,6 +802,11 @@ mod tests{
         // What one conversation has chosen there does not change what another one sees, and nobody closes the connection of
         // somebody who is at work.
         assert_eq!(run("mcp-b",call("look",0)).unwrap()["result"],"at 0");
+        // A list says how old it is. A folder is only there for files.
+        let v=run("mcp-b",json!({"op":"list","server":"lab"})).unwrap();
+        assert!(v["note"].as_str().unwrap().contains(" s ago")&&fs::read_dir(robot.dir.join("machine-work/mcp-b")).unwrap().next().is_none(),"{v}");
+        let v=run("mcp-b",call("photo",0)).unwrap();
+        assert!(v["result"]=="[file photo-1.png]"&&v["files"]["photo-1.png"]=="cGljdHVyZQ==","{v}");
         make_room("mcp-c");
         assert_eq!(run("mcp-a",call("look",0)).unwrap()["result"],"at 10");
         assert!(clients()==2&&run("mcp-b",json!({"op":"close"})).unwrap()["closed"]==1&&clients()==1);
@@ -862,6 +871,11 @@ mod tests{
         let v=run("mcp-d",json!({"op":"list","server":"taken"})).unwrap();
         assert!(v["servers"][0]["error"]=="port busy"&&run("mcp-d",call("look",0)).unwrap()["result"]=="at 0","{v}");
         assert!(run("mcp-d",json!({"op":"call","server":"taken","tool":"look"})).is_err()&&clients()==0);
+        // The reason comes with the answer to a call.
+        begin("mcp-m");
+        let v=run("mcp-m",json!({"op":"call","server":"taken","tool":"look"})).unwrap();
+        assert!(v["error"]=="not connected"&&v["server"]["error"]=="port busy"&&v["note"].as_str().unwrap().contains("from the tool or"),"{v}");
+        assert_eq!(run("mcp-m",json!({"op":"close"})).unwrap()["closed"],1);
         // Its sub-agent works in another client. The next call finds everything as the one before has left it.
         begin("mcp-l");
         run("mcp-l",call("set",4)).unwrap();

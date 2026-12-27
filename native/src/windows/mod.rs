@@ -6,7 +6,7 @@ pub mod install;
 pub mod prereqs;
 use crate::evidence::Choice;
 use std::{env,fs,os::windows::{fs::MetadataExt,io::{AsRawHandle,FromRawHandle,OwnedHandle},process::CommandExt},
-    path::{Path,PathBuf},process::{Child,Command,Stdio}};
+    path::{Path,PathBuf},process::{Child,Command,Stdio},time::{Duration,SystemTime,UNIX_EPOCH}};
 use windows_sys::{core::w,Win32::{Globalization::{GetOEMCP,MultiByteToWideChar},Security::Cryptography::*,System::{JobObjects::*,
     Registry::{RegGetValueW,HKEY_CURRENT_USER,RRF_RT_REG_DWORD,RRF_RT_REG_SZ}}}};
 
@@ -218,6 +218,11 @@ pub fn zone()->Option<String>{
     if status>0{return None}
     let name=String::from_utf16_lossy(&name[..(n.max(0) as usize).min(name.len())]);
     Some(RENAMED.iter().find(|(old,_)|*old==name).map_or(name,|(_,present)|(*present).to_owned()))
+}
+/// When this PC was started. Nothing that runs is older.
+pub fn started()->SystemTime{
+    let runs=Duration::from_millis(unsafe{windows_sys::Win32::System::SystemInformation::GetTickCount64()});
+    SystemTime::now().checked_sub(runs).unwrap_or(UNIX_EPOCH)
 }
 pub fn local_time()->String{
     let t=unsafe{let mut t=std::mem::zeroed();windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut t);t};
