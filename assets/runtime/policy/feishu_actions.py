@@ -46,7 +46,7 @@ IM_FLAGS = set("chat-id message-ids thread member-types member-id-type user-id-t
 SKILLS = {"lark-"+k for k in SHORTCUTS if k not in ("minutes","vc")} | {
     "lark-meeting","lark-doc","lark-contact","lark-whiteboard","lark-slides","lark-markdown","lark-note"}
 SPEC = """飞书工具，每次一项。示例 {"op":"identity"}。
-preference(action,kind,value) 只管理当前发言人的格式偏好。action=get 查询，明确要求长期使用时用 set，要求取消时用 clear。kind=plot 绘图、report 排版或 reply 答复，清空可用 all。value 仅为简短格式描述，不含身份、命令或权限。临时要求直接遵从，不保存。保存后仍要完成本轮任务。
+preference(action,kind,value) 只管理当前发言人的格式偏好。action=get 查询，明确要求长期使用时用 set，要求取消时用 clear。kind=plot 绘图、report 排版或 reply 答复，清空可用 all。set 会替换这一类原来的偏好，仍要保留的一起写进 value。value 仅为简短格式描述，不含身份、命令或权限。临时要求直接遵从，不保存。保存后仍要完成本轮任务。
 工作文件按成员、聊天和话题隔离。同一会话里的命令、子 agent、后台任务和报告共用一个工作目录，文件直接按相对路径使用，同时在跑的任务用不会重名的文件名。jobs 列出还在运行的任务和对方用 !bg 提交的任务，job(task) 查状态。等结果、补充和结束任务用 lab_task。workspace_share(file) 经本人确认后生成 24 小时取件码，workspace_get(token,file) 复制到当前目录。仅在用户明确要求共享时使用。
 identity 当前发言人的飞书姓名与本应用 open_id；context 本群最近的发言（含没有 @ 你的消息和其他机器人的回答）；people 可选 name、chat_id、open_id。按姓名在本群或机器人所在群查，重名先请对方指明，不凭名字授权。
 会话范围：im 命令、attachment、reply、pin、announcement、people 的 chat_id，以及发到群的 send、card、file_send，只能用于本会话或发言人此刻所在的群。任何人的私聊都不能从别处读取。im +chat-messages-list 用 chat-id 指定会话，im +messages-mget 的 message-ids 每次最多 20 条，im +chat-list 只列发言人所在的群。被拒绝时直接说明，不要换编号或命令再试。
@@ -548,11 +548,11 @@ def execute(a,ctx):
         from . import attachments
         return attachments.opened(a,ctx)
     if op=="attachment" and not a.get("file_key"):
-        from . import attachments
-        items=api("GET","im/v1/messages/"+ident(a.get("message_id"),"om_")).get("items") or [{}]
-        if items[0].get("chat_id")!=ctx["chat_id"]:raise Problem("只能取本会话里的附件。")
+        from . import attachments,room
+        x=(api("GET","im/v1/messages/"+ident(a.get("message_id"),"om_")).get("items") or [{}])[0]
+        if x.get("chat_id")!=ctx["chat_id"]:raise Problem("只能取本会话里的附件。")
         text=attachments.joined(ctx,*attachments.from_message(ctx,a["message_id"]))
-        return {"opened":text or "这条消息里没有图片或文件。"}
+        return {"opened":text or room.words(x.get("msg_type"),(x.get("body") or {}).get("content"),x.get("mentions") or [],a["message_id"]) or "这条消息里没有图片或文件。"}
     if op in ("file_send","upload","download","media","insert","attachment"):return file_action(op,a,ctx)
     if op in ("read","update","access","delete","share","unshare"):
         token=doc_id(a.get("doc"))

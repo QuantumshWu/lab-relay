@@ -494,11 +494,12 @@ class Added(unittest.IsolatedAsyncioTestCase):
             return {int(n):text for n,text in re.findall('<added n="(\\d+)">\n(.*?)\n</added>',found[0]["content"],re.S)} if found else {}
         new=lambda text:live.by_gateway(live.CHANGED)+"\n"+whole(text)
         with patch.object(inbox,"BOX",box):
-            # Not read yet. Without a connection it counts as it came.
+            # Not read yet. Without a connection it counts as it came. What others said is not taken back with it.
+            back="<room>有人说到温度</room>\n\n"+live.by_gateway(live.BACK)
             gone,other,lost,early=[await write(t) for t in ("把功率调到 30 mW","温度多少","再画一张","湿度多少")]
             stands.update({gone.mid:None,other.mid:"气压多少",lost.mid:ConnectionError()})
-            self.assertEqual(await step(),{gone.n:live.by_gateway(live.BACK),other.n:whole("气压多少"),lost.n:whole("再画一张"),early.n:whole("湿度多少")})
-            self.assertEqual((gone.event.text,other.event.text),(live.by_gateway(live.BACK),whole("气压多少")))
+            self.assertEqual(await step(),{gone.n:back,other.n:whole("气压多少"),lost.n:whole("再画一张"),early.n:whole("湿度多少")})
+            self.assertEqual((gone.event.text,other.event.text),(back,whole("气压多少")))
             self.assertEqual(await step(),{})
             # Read already, also the one that the round began with. It is read anew, once for every change.
             stands[first.mid]="把功率调到 30 mW"
@@ -517,7 +518,7 @@ class Added(unittest.IsolatedAsyncioTestCase):
                 runs=asyncio.create_task(asyncio.to_thread(live.patient("lab_host",lambda args,job=None,**kw:gate.wait(9) and "{}"),{"command":"scan"}));await asyncio.sleep(.3)
                 stands[lost.mid]=None
                 self.assertIn("running",json.loads(await asyncio.wait_for(runs,3)));gate.set()
-            self.assertEqual(await step(),{lost.n:live.by_gateway(live.BACK)})
+            self.assertEqual(await step(),{lost.n:back})
             # An answer is written. The last one of a round is asked again when the round is over.
             stands[early.mid]="气温多少"
             with patch.object(delivery,"answer") as out:

@@ -86,7 +86,7 @@ def on_admitted(platform="", text="", source=None, **kwargs):
         from .feishu_actions import authorized
         if not authorized(source):return {"action":"handled"}
         try:
-            if text.strip()!="!共享记忆" and caller(source)[0]!=os.getenv("LABTWIN_OWNER_KEY") and source["user_id"] not in audience.policy().get("admins",[]):
+            if text.strip()!="!共享记忆" and not audience.chief(source["user_id"]):
                 return {"action":"handled","reply":"只有 Owner 级成员可核实和管理共享知识。"}
             return {"action":"handled","reply":learning.manage(text.strip())}
         except Exception:
@@ -96,9 +96,8 @@ def on_admitted(platform="", text="", source=None, **kwargs):
         from .feishu_actions import authorized
         if not authorized(source):return {"action":"handled"}
         try:
-            from .audience import policy
-            who,_=caller(source)
-            if who!=os.getenv("LABTWIN_OWNER_KEY") and source.get("user_id") not in policy().get("admins",[]):
+            from .audience import chief
+            if not chief(source["user_id"]):
                 return {"action":"handled","reply":"只有所有者或与 Owner 同级的成员可维护 Hermes。"}
             action=maintenance[1] or "status"
             command="labtwin "+action

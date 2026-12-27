@@ -89,6 +89,12 @@ def some(lines,most=LINES,size=SIZE,long=CLIP):
 def last(lines,most=LINES,size=SIZE):return some(lines[::-1],most,size)[::-1]
 
 
+def around(lines,known,context):
+    """The context of these lines, and with it all that they answer."""
+    there,here={l.mid:l for l in known},{l.mid for l in (*context,*lines)}
+    return sorted([*context,*(there[mid] for mid in {l.to for l in lines} if mid in there and mid not in here)],key=lambda l:l.at)
+
+
 def names(text,calls):
     """Without the @, behind which the learner suspects an address. Who does what is worth knowing."""
     return re.sub("@(?=%s)"%"|".join(map(re.escape,calls)),"",text) if calls else text
@@ -205,6 +211,15 @@ class Room:
             if l:found.append(l)
         return found
 
+    async def answered(self,lines,known):
+        """What these lines answer and what is not among the known ones, because it was said long ago."""
+        found=[]
+        for mid in {l.to for l in lines}-{l.mid for l in known}-{""}:
+            try:line=await self.line((await self.box.ask("messages/"+mid,card_msg_content_type="user_card_content"))["items"][0])
+            except (ValueError,LookupError):continue  # It is not there any more, or not for this robot.
+            if line:found.append(line)
+        return found
+
     async def line(self,x):
         s,adapter,mid=x.get("sender") or {},self.box.adapter,x.get("message_id") or ""
         who,robot,mentions=s.get("id") or "",s.get("sender_type")!="user",x.get("mentions") or []
@@ -301,7 +316,7 @@ class Room:
         begin=next((n for n,l in enumerate(lines) if l.new),None)
         if begin is None:return nothing,{}
         shown=some(lines[begin:],LINES*3//4,SIZE*2)
-        lines=last(lines[:begin],LINES-len(shown))+shown
+        lines=around(shown,lines+await self.answered(shown,lines),last(lines[:begin],LINES-len(shown)))+shown
         number={l.mid:n for n,l in enumerate(lines,1)}
         talk=[{"n":n,"time":stamp(l.at),"from":l.name,"text":l.said,**({"reply_to":number[l.to]} if l.to in number else {}),
                **{k:True for k,v in (("new",l.new),("doing",delivery.holds(l.mid)),("writing",l.writing)) if v}} for n,l in enumerate(lines,1)]
@@ -396,20 +411,26 @@ class Room:
             talk,known=self.box.talks.get(self.ident),mark()
             since=max(known or ((talk[3]-1)/1000 if talk else 0),time.time()-7*DAY)
             # What was said in the hour before goes along. A wish that something stays here can stand ahead of it.
-            try:lines=await self.lines(since-3600,pages=200)
+            try:
+                heard=await self.lines(since-3600,pages=200)
+                before,lines=[l for l in heard if l.at<=since],[l for l in heard if l.at>since]
+                heard+=await self.answered(lines,heard)
             except Exception as e:
                 log.warning("What was said in a group is read later: %s",type(e).__name__)
                 self.unread=1
                 continue
-            before,lines=[l for l in lines if l.at<=since],[l for l in lines if l.at>since]
             answered={l.to for l in lines if l.me}
-            def said(l):return f"[{stamp(l.at)}] {l.name}",names(l.text,l.calls)
             while lines:
                 piece=some(lines,len(lines),learning.PIECE,2000)
                 lines=lines[len(piece):]
                 # The mark moves on piece by piece. One that could not be read stays before it.
                 def done(known=known,until=piece[-1].at):
                     if mark()==known:self.box.fact(key,until)
-                learning.overheard(self.ident,[(l.mid,l.who,"" if l.me or l.named or l.mid in answered else "bot" if l.robot else "human",*said(l)) for l in piece],done,
-                    [said(l) for l in last(before)])
+                context=around(piece,heard,last(before))
+                number={l.mid:n for n,l in enumerate(context+piece,1)}
+                def said(l):
+                    to=f"（回复第 {number[l.to]} 条）" if l.to in number else ""
+                    return f"{number[l.mid]}. [{stamp(l.at)}] {l.name}{to}",names(l.text,l.calls)
+                learning.overheard(self.ident,[(l.mid,l.who,"" if l.me or l.named or l.mid in answered else "bot" if l.robot else "human",*said(l),l.name,l.at) for l in piece],done,
+                    [said(l) for l in context])
                 known,before=piece[-1].at,before+piece

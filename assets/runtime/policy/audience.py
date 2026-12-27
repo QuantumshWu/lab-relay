@@ -26,6 +26,13 @@ def policy():
         return data
     except (ValueError,OSError):return {}
 
+def chief(uid):
+    """At Owner level: the owner, and whom the owner has put there."""
+    from . import caller
+    try:key=caller({"user_id":uid})[0]
+    except ValueError:return False
+    return key==os.getenv("LABTWIN_OWNER_KEY") or uid in policy().get("admins",[])
+
 def permitted(uid,chat_id="",chat_type="",tenant_key=None):
     if not valid(uid,"ou_"):return False
     if tenant_key is not None:vouch(uid,chat_id,tenant_key)

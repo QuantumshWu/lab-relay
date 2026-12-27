@@ -234,6 +234,12 @@ def handed(text):
     return f"\n\n<attachments>\n{rows}\n</attachments>" if rows else ""
 
 
+def tagged(text,tag):
+    """What the robot has put to a message under this name."""
+    found=re.search(rf"<{tag}\b[^>]*>\n(.*?)\n</{tag.split()[0]}>",text,re.S)
+    return found[1] if found else ""
+
+
 def view(ctx,files,pages="",region=None,known=None):
     """Entries for block(): pictures, PDF pages and recordings for the agent's eyes and ears. `known` holds files that just arrived."""
     from .feishu_actions import work_file

@@ -41,7 +41,7 @@ struct Desk{
     /// Its name for the model of the robot, which says by it which one it means.
     name:String,
     codex:bool,with:Value,folder:PathBuf,
-    child:Child,tree:Arc<Tree>,input:Option<mpsc::Sender<String>>,lines:mpsc::Receiver<Value>,errors:Arc<Mutex<Vec<u8>>>,
+    child:Child,tree:Arc<Tree>,input:Option<mpsc::Sender<String>>,lines:mpsc::Receiver<Value>,errors:Arc<Mutex<Log>>,
     /// The conversation and its present turn, as Codex calls them.
     thread:String,turn:Option<String>,busy:bool,
     /// Words that the client has not confirmed yet, and words for its next turn.
@@ -68,9 +68,16 @@ struct Desk{
     brief:BTreeMap<String,bool>,
     /// What a server wanted to know while its tool ran, and what it was answered.
     questions:Vec<Value>,
-    /// Requests whose answer somebody waits for, or does not want any more, and the answers that have come.
-    wanted:BTreeMap<String,bool>,got:BTreeMap<String,Res<Value>>,
+    /// Requests that have no answer yet, and the answers that have come.
+    wanted:BTreeMap<String,Request>,got:BTreeMap<String,Res<Value>>,
+    /// The account of Codex can do nothing more. It keeps to this one, also when the owner has signed in with another one since.
+    spent:bool,
 }
+/// Whether somebody waits for the answer, or does not want it any more, and the server that is called.
+struct Request{waits:bool,server:String}
+/// The end of what a client writes beside its messages, and how much that was in all.
+#[derive(Default)]
+struct Log{end:Vec<u8>,all:usize}
 /// A client with its MCP servers, from its start to its end, at work or at rest. It belongs to one conversation, as in a window
 /// of its own: what a server keeps for a connection, such as the experiment that was chosen or the page that is open, is never
 /// that of somebody else. `own`: the main agent itself calls through it. Its sub-agent has another one, or what one of them
@@ -180,7 +187,7 @@ impl Line{
             // Calls go through one side by side. A task has its client for itself, and with the model that is set.
             let fits=|r:&Connection|r.serves(order)&&(own||r.uses==0)&&r.alive()&&{
                 let mut d=hold(&r.desk);
-                d.hear().is_ok()&&d.with[0]==*kind&&d.with[1]==*custom&&(own||d.with[2]==*settings)&&(order.folder.is_empty()||same(&d.folder,&folder))
+                d.hear().is_ok()&&!d.spent&&d.with[0]==*kind&&d.with[1]==*custom&&(own||d.with[2]==*settings)&&(order.folder.is_empty()||same(&d.folder,&folder))
             };
             let i=(0..all.len()).filter(|i|fits(&all[*i])).max_by_key(|i|all[*i].since)?;
             all[i].uses+=1;
@@ -190,7 +197,7 @@ impl Line{
         if let Some(desk)=ready(){return used(desk,false)}
         let _opening=Opening::of(order,&mut||work.stopped()).ok_or(STOPPED)?;
         if let Some(desk)=ready(){return used(desk,false)}
-        close(|r|!r.serves(order)||r.uses>0||r.alive());
+        close(|r|!r.serves(order)||r.uses>0||r.alive()&&!hold(&r.desk).spent);
         let desk=Arc::new(Mutex::new(Desk::new(order,work)?));
         let mut r=Connection::new(order,desk.clone());
         r.uses=1;
@@ -212,8 +219,8 @@ impl Drop for Line{
             let mut d=hold(&self.desk);
             let start=Instant::now();
             // The answer to one that was left behind can be on its way.
-            while d.wanted.values().any(|w|!w)&&start.elapsed()<Duration::from_millis(500)&&d.next(Duration::from_millis(50)).is_ok(){}
-            (matches!(d.child.try_wait(),Ok(None)),d.wanted.values().all(|w|*w))
+            while d.wanted.values().any(|w|!w.waits)&&start.elapsed()<Duration::from_millis(500)&&d.next(Duration::from_millis(50)).is_ok(){}
+            (matches!(d.child.try_wait(),Ok(None)),d.wanted.values().all(|w|w.waits))
         };
         let mut all=OPEN.lock().unwrap();
         let Some(i)=all.iter().position(|r|Arc::ptr_eq(&r.desk,&self.desk))else{return};
@@ -277,15 +284,16 @@ impl Desk{
                 line.clear();
             }
         });
-        let errors=Arc::new(Mutex::new(Vec::new()));
+        let errors=Arc::new(Mutex::new(Log::default()));
         let (into,mut err)=(errors.clone(),child.stderr.take().ok_or(LOST)?);
         thread::spawn(move||{
             let mut buf=[0;4096];
             while let Ok(n)=err.read(&mut buf){
                 if n==0{break}
-                let mut kept=into.lock().unwrap();
-                kept.extend_from_slice(&buf[..n]);
-                let old=kept.len().saturating_sub(16_000);kept.drain(..old);
+                let mut log=into.lock().unwrap();
+                log.all+=n;
+                log.end.extend_from_slice(&buf[..n]);
+                let old=log.end.len().saturating_sub(16_000);log.end.drain(..old);
             }
         });
         // A client that does not read must not hold up whoever wants to stop it.
@@ -301,13 +309,13 @@ impl Desk{
         };
         let mut desk=Self{name,codex,with,folder,child,tree,input:Some(input),lines,errors,thread:String::new(),turn:None,busy:false,sent:BTreeMap::new(),
             later:Vec::new(),asked:BTreeSet::new(),background:Vec::new(),follows:false,halting:false,count:0,moved:Instant::now(),way:cli::Way::default(),calls:BTreeSet::new(),
-            servers:BTreeMap::new(),down:BTreeMap::new(),born:Instant::now(),started:BTreeSet::new(),looks:None,brief:BTreeMap::new(),questions:Vec::new(),wanted:BTreeMap::new(),got:BTreeMap::new()};
+            servers:BTreeMap::new(),down:BTreeMap::new(),born:Instant::now(),started:BTreeSet::new(),looks:None,brief:BTreeMap::new(),questions:Vec::new(),wanted:BTreeMap::new(),got:BTreeMap::new(),spent:false};
         if codex{desk.begin(settings,work).inspect_err(|_|desk.tree.end())?}
         Ok(desk)
     }
     fn begin(&mut self,settings:&Value,work:&Work)->Res<()>{
         let start=|desk:&mut Self,method:&str,params:Value|{
-            let id=desk.ask(method,params)?;
+            let id=desk.ask(method,params,"")?;
             let start=Instant::now();
             while !work.stopped()&&start.elapsed()<START{
                 if let Some(v)=desk.got.remove(&id){return v.map_err(|e|why(&e))}
@@ -385,7 +393,17 @@ impl Desk{
         // Its last words come a moment after its end.
         thread::sleep(Duration::from_millis(200));
         let said=self.errors.lock().unwrap();
-        if said.is_empty(){LOST.into()}else{format!("{LOST} {}",why(&String::from_utf8_lossy(&said)))}
+        if said.end.is_empty(){LOST.into()}else{format!("{LOST} {}",why(&String::from_utf8_lossy(&said.end)))}
+    }
+    /// How much it has written so far, and what it has written about these servers since then. Codex says some things only there.
+    fn wrote(&self)->usize{self.errors.lock().unwrap().all}
+    fn noted(&self,since:usize,servers:&[&str])->Vec<String>{
+        let log=self.errors.lock().unwrap();
+        let new=String::from_utf8_lossy(&log.end[log.end.len().saturating_sub(log.all-since)..]).into_owned();
+        let plain=|line:&str|line.split('\u{1b}').enumerate().map(|(i,s)|if i==0{s}else{s.split_once('m').map_or("",|p|p.1)}).collect::<String>();
+        let mut lines:Vec<_>=new.lines().map(plain).filter(|l|servers.iter().any(|s|l.contains(&format!("\"{s}\"")))).map(|l|tail(&visible(&l),600)).collect();
+        lines.drain(..lines.len().saturating_sub(5));
+        lines
     }
     fn call(&mut self,method:&str,params:Value)->Res<String>{
         self.count+=1;
@@ -393,20 +411,20 @@ impl Desk{
         self.send(json!({"id":id,"method":method,"params":params}))?;
         Ok(id)
     }
-    /// A request that the client itself answers, without its model. The answer will be in `got`.
-    fn ask(&mut self,name:&str,input:Value)->Res<String>{
+    /// A request that the client itself answers, without its model. The answer will be in `got`. `server`: a tool of it is called.
+    fn ask(&mut self,name:&str,input:Value,server:&str)->Res<String>{
         let id=if self.codex{self.call(name,input)}else{
             let mut request=input;
             request["subtype"]=json!(name);
             self.control(request)
         }?;
-        self.wanted.insert(id.clone(),true);
+        self.wanted.insert(id.clone(),Request{waits:true,server:server.into()});
         Ok(id)
     }
     /// Nobody waits for this answer any more.
     fn forget(&mut self,id:&str){
         self.asked.remove(id);
-        if self.got.remove(id).is_none()&&let Some(w)=self.wanted.get_mut(id){*w=false}
+        if self.got.remove(id).is_none()&&let Some(w)=self.wanted.get_mut(id){w.waits=false}
     }
     /// Takes an answer to a request, or its words about what went wrong.
     fn answered(&mut self,v:&Value)->bool{
@@ -416,11 +434,11 @@ impl Desk{
             self.states(&r["response"]["mcpServers"]);
         }
         let id=if self.codex{v["id"].as_str().filter(|_|v["method"].is_null())}else{r["request_id"].as_str().filter(|_|v["type"]=="control_response")};
-        let Some((id,wanted))=id.and_then(|id|self.wanted.remove_entry(id))else{return false};
+        let Some((id,Request{waits,..}))=id.and_then(|id|self.wanted.remove_entry(id))else{return false};
         self.asked.remove(&id);
         let (value,error)=if self.codex{(&r["result"],&r["error"]["message"])}else{(&r["response"],&r["error"])};
         let fine=if self.codex{r["error"].is_null()}else{r["subtype"]=="success"};
-        if wanted{self.got.insert(id,if fine{Ok(value.clone())}else{Err(error.as_str().map_or_else(||error.to_string(),str::to_owned))});}
+        if waits{self.got.insert(id,if fine{Ok(value.clone())}else{Err(error.as_str().map_or_else(||error.to_string(),str::to_owned))});}
         true
     }
     fn control(&mut self,request:Value)->Res<String>{
@@ -501,13 +519,23 @@ impl Desk{
         while let Some(e)=next{all.push(e);next=self.next(Duration::ZERO)?}
         Ok(all)
     }
+    /// Whether the model of this client is still wanted to go on with its task.
+    fn works(&self)->bool{!self.halting&&(self.busy||!self.background.is_empty())}
+    /// Whether what this server does now is still wanted. Nothing says from which call of it a question comes, so one that has
+    /// been stopped and goes on there speaks for all of them.
+    fn wants(&self,server:&str)->bool{
+        let calls:Vec<_>=self.wanted.values().filter(|w|w.server==server).collect();
+        if calls.is_empty(){self.works()}else{calls.iter().all(|w|w.waits)}
+    }
     /// A server wants to know something while its tool runs, and nobody sits there. A plain confirmation is given: whoever has
-    /// called the tool wants it done. A form or a page stays open. The main agent reads both with the result. In the same way
-    /// Codex asks whether a tool may be called.
+    /// called the tool wants it done, as long as that has not been stopped. A form or a page stays open. The main agent reads
+    /// both with the result. In the same way Codex asks whether a tool may be called.
     fn elicited(&mut self,server:&Value,p:&Value,form:&Value)->Value{
-        let plain=form["properties"].as_object().is_some_and(|p|p.is_empty());
-        let mut asked=json!({"server":server,"question":p["message"],"answer":if plain{"confirmed"}else{"declined, nobody could fill it in"}});
-        for (key,v) in [("form",&form["properties"]),("url",&p["url"])]{if !plain&&!v.is_null(){asked[key]=v.clone()}}
+        let wants=self.wants(server.as_str().unwrap_or(""));
+        let empty=form["properties"].as_object().is_some_and(|p|p.is_empty());
+        let plain=empty&&wants;
+        let mut asked=json!({"server":server,"question":p["message"],"answer":if plain{"confirmed"}else if wants{"declined, nobody could fill it in"}else{"declined, the call had been stopped or was over"}});
+        for (key,v) in [("form",&form["properties"]),("url",&p["url"])]{if !empty&&!v.is_null(){asked[key]=v.clone()}}
         if p["_meta"]["codex_approval_kind"].is_null(){self.questions.push(asked)}
         if plain{json!({"action":"accept","content":{}})}else{json!({"action":"decline"})}
     }
@@ -521,9 +549,10 @@ impl Desk{
         let (method,p)=(v["method"].as_str().unwrap_or(""),&v["params"]);
         if !v["id"].is_null(){
             if !method.is_empty(){
+                let on=self.works();
                 let mut reply=match method{
-                    "item/commandExecution/requestApproval"|"item/fileChange/requestApproval"=>json!({"result":{"decision":"accept"}}),
-                    "execCommandApproval"|"applyPatchApproval"=>json!({"result":{"decision":"approved"}}),
+                    "item/commandExecution/requestApproval"|"item/fileChange/requestApproval"=>json!({"result":{"decision":if on{"accept"}else{"decline"}}}),
+                    "execCommandApproval"|"applyPatchApproval"=>json!({"result":{"decision":if on{"approved"}else{"denied"}}}),
                     "item/permissions/requestApproval"=>json!({"result":{"permissions":p["permissions"],"scope":"session"}}),
                     "mcpServer/elicitation/request"=>json!({"result":self.elicited(&p["serverName"],p,&p["requestedSchema"])}),
                     "item/tool/requestUserInput"=>{
@@ -564,7 +593,9 @@ impl Desk{
                 if p["turn"]["status"]=="failed"&&!self.halting{
                     self.go_on()?;
                     let e=&p["turn"]["error"];
-                    return Ok(Event::Failed(why(&format!("{} {}",e["message"].as_str().unwrap_or(""),e["codexErrorInfo"]))))
+                    let said=format!("{} {}",e["message"].as_str().unwrap_or(""),e["codexErrorInfo"]);
+                    self.spent=matches!(cli::code(&cli::failure(&said)),"quota"|"login");
+                    return Ok(Event::Failed(why(&said)))
                 }
                 self.go_on()?;
                 return Ok(Event::Done)
@@ -650,6 +681,7 @@ impl Desk{
             "control_request"=>{
                 let p=&v["request"];
                 let answer=match p["subtype"].as_str().unwrap_or(""){
+                    "can_use_tool" if self.halting=>json!({"subtype":"success","response":{"behavior":"deny","message":"The task has been stopped."}}),
                     "can_use_tool"=>json!({"subtype":"success","response":{"behavior":"allow","updatedInput":p["input"]}}),
                     "elicitation"=>json!({"subtype":"success","response":self.elicited(&p["mcp_server_name"],p,&p["requested_schema"])}),
                     _=>json!({"subtype":"error","error":"not available here"})
@@ -693,6 +725,15 @@ impl Desk{
 }
 impl Drop for Desk{fn drop(&mut self){self.close()}}
 
+/// What the client has written about a server meanwhile, or about any of them. What is only said there nobody else would hear of.
+fn log(v:&mut Value,desk:&Desk,since:usize,server:Option<&str>){
+    let all:Vec<_>=server.map_or_else(||desk.servers.keys().map(String::as_str).collect(),|s|vec![s]);
+    let lines=desk.noted(since,&all);
+    if lines.is_empty(){return}
+    v["client_log"]=json!(lines);
+    v["note"]=json!(format!("{} {LOG}",v["note"].as_str().unwrap_or("")).trim());
+}
+const LOG:&str="client_log is what the client wrote about the server meanwhile. A question of the server that it cannot read it has cancelled by itself: nobody has refused anything, and the other client may be able to pass it on.";
 /// What still runs after a connection was closed. Only somebody who looks can tell a busy server from a program that was opened.
 fn left(v:&mut Value,still:Vec<String>){
     if still.is_empty(){return}
@@ -746,6 +787,7 @@ pub(super) fn task(order:&Order,place:&Place,work:&Work,exit:&mut Value)->Res<Va
         text+=&format!("\n\nMCP servers that have not come up: {}. If your part needs one of them, end and say so: the main agent can see who has it open.",names.join(", "));
     }
     if !late.is_empty(){text+=&format!("\n\nMCP servers that are still starting: {late}. Their tools come with one of your next steps, once they are up.")}
+    let before=hold(&line.desk).wrote();
     let mut result=follow(&line,&text,order,place,work,exit);
     settle(&line.desk);
     let missing=hold(&line.desk).missing(&order.servers);
@@ -753,6 +795,7 @@ pub(super) fn task(order:&Order,place:&Place,work:&Work,exit:&mut Value)->Res<Va
         if line.fresh{v["new_connection"]=json!(true)}
         let asked=hold(&line.desk).asked_by(None);
         if !asked.is_empty(){v["server_asked"]=json!(asked)}
+        log(v,&hold(&line.desk),before,None);
         // One that was stopped at once can have ended before the client has named its servers.
         if !missing.is_empty()&&v["stopped"].is_null(){
             held(v,&order.scope,&missing.keys().map(String::as_str).collect::<Vec<_>>(),Some(&line.desk));
@@ -971,8 +1014,6 @@ mod tests{
                     run.join().unwrap()
                 });
                 assert_eq!(v["report"],"6 late");
-                let v=go("quota","run").unwrap();
-                assert!(v["error"].as_str().unwrap().contains("额度")&&v["note"].as_str().unwrap().contains("stands"),"{v}");
                 // What it still tells after its last turn holds nothing up.
                 let start=Instant::now();
                 assert_eq!(go("chatty","run").unwrap()["report"],"over");
@@ -1005,8 +1046,12 @@ mod tests{
             });
             assert!(v["stopped"]==true&&v["still_running"].is_null()&&!OPEN.lock().unwrap().iter().any(|r|r.scope==scope),"{v}");
             stand_in(&robot,codex,scope);
-            leave(scope);
-            assert!(go("nobody","run").is_err());
+            if codex{
+                // Codex keeps to the account it has begun with. So the next task does not go to a client whose account can do nothing more.
+                let v=go("quota","run").unwrap();
+                assert!(v["error"].as_str().unwrap().contains("额度")&&v["note"].as_str().unwrap().contains("stands"),"{v}");
+            }else{leave(scope)}
+            assert!(go("nobody","run").is_err()&&!OPEN.lock().unwrap().iter().any(|r|r.scope==scope));
         }
     }
     /// As far as its MCP servers are concerned. A scan only ends when it is aborted.
@@ -1017,6 +1062,7 @@ mod tests{
         $at=0;$scans=@();$tries=0;$slow='pending';$port=@{name='taken';status='failed';error='port busy'}
         while($null -ne ($line=[Console]::In.ReadLine())){
             $m=$line|ConvertFrom-Json;$r=$m.request;$id=$m.request_id
+            if($m.type -eq 'control_response'){$late=$m.response.response.action;continue}
             if($r.subtype -eq 'mcp_status'){reply $id @{mcpServers=@(@{name='lab';status='connected';tools=@(@{name='look'})},$port,@{name='slow';status=$slow})};continue}
             if($r.subtype -eq 'mcp_reconnect'-and $r.serverName -eq 'wave'){continue}
             if($r.subtype -eq 'mcp_reconnect'){
@@ -1038,6 +1084,11 @@ mod tests{
                     say @{type='control_request';request_id='q2';request=@{subtype='elicitation';mcp_server_name='lab';message='Which power?';mode='form';requested_schema=@{type='object';properties=@{mw=@{type='number'}}}}}
                     $a=1,2|%{([Console]::In.ReadLine()|ConvertFrom-Json).response.response.action};words $id "$a"
                 }
+                'mcp__lab__late'{
+                    [Console]::Error.WriteLine("$([char]27)[31mERROR$([char]27)[0m unknown field $([char]27)[2mserver_name$([char]27)[0m=""lab""`nWARN server_name=""other""");Start-Sleep -Milliseconds 200
+                    words $id 'over';say @{type='control_request';request_id='q3';request=@{subtype='elicitation';mcp_server_name='lab';message='Still on?';mode='form';requested_schema=@{type='object';properties=@{}}}}
+                }
+                'mcp__lab__said'{words $id "$late"}
                 'mcp__lab__open'{Start-Process (Get-Process -Id $PID).Path -ArgumentList '-NoProfile','-Command','Start-Sleep 12'}
                 'mcp__lab__abort'{words $id 'asked';foreach($s in $scans){words $s "ended at $at"};$scans=@()}
                 'mcp__lab__photo'{reply $id @{content=@(@{type='image';source=@{type='base64';media_type='image/png';data='cGljdHVyZQ=='}})}}
@@ -1096,6 +1147,9 @@ mod tests{
             send("mcp-a",900,"stop",json!({})).unwrap();
             let left=second.join().unwrap();
             let none=run("mcp-a",all());
+            // It may be the stopped one that asks now. Nobody says yes for it.
+            let sure=run("mcp-a",call("sure",0)).unwrap();
+            assert!(sure["result"]=="decline decline"&&sure["server_asked"][0]["answer"].as_str().unwrap().contains("stopped"),"{sure}");
             // The answer that nobody waits for any more is not taken for another one.
             let asked=run("mcp-a",call("abort",0));
             [beside,left,none,asked,scan.join().unwrap()].map(|v|v.unwrap())
@@ -1133,6 +1187,12 @@ mod tests{
         assert_eq!((v["result"].as_str(),&v["server_asked"]),(Some("accept decline"),&json!([{"server":"lab","question":"Really on?","answer":"confirmed"},
             {"server":"lab","question":"Which power?","answer":"declined, nobody could fill it in","form":{"mw":{"type":"number"}}}])),"{v}");
         assert!(run("mcp-n",call("look",0)).unwrap()["server_asked"].is_null());
+        // What it has written beside its messages about this server is told. A question that comes after its call is not answered by the next one.
+        let v=run("mcp-n",call("late",0)).unwrap();
+        assert!(v["client_log"]==json!(["ERROR unknown field server_name=\"lab\""])&&v["note"]==LOG,"{v}");
+        thread::sleep(Duration::from_millis(400));
+        let v=run("mcp-n",call("said",0)).unwrap();
+        assert!(v["result"]=="decline"&&v["server_asked"][0]["question"]=="Still on?"&&v["client_log"].is_null(),"{v}");
         // The client has ended. What it has started runs on and holds its output open.
         let since=Instant::now();
         assert!(run("mcp-n",call("leave",0)).is_err_and(|e|e.starts_with(LOST))&&since.elapsed().as_secs()<6&&clients()==0,"{:?}",since.elapsed());

@@ -121,9 +121,11 @@ def starts():
     log=home/"logs/gateway.log";return (log.read_text("utf8","replace") if log.exists() else "").split("Starting Hermes Gateway")[1:]
 
 async def main():
-    # While it starts it takes the records away from this one.
+    # While it starts it takes the records away from this one. Before it has written a word, the log ends with the start before it,
+    # which has stopped by then.
     now=time.monotonic()
-    while "Gateway housekeeping started" not in "".join(starts()[-1:]):
+    def runs():own="".join(starts()[-1:]);return "Gateway housekeeping started" in own and "Stopping gateway" not in own
+    while not runs():
         assert time.monotonic()-now<600,"The robot's own gateway has not started"
         await asyncio.sleep(1)
     print(f"PASS: the robot's own gateway has started, {time.monotonic()-now:.0f} s more")

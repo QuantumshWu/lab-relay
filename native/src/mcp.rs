@@ -71,7 +71,7 @@ impl Line{
     }
     /// A question to the client itself. Nothing goes on there if nobody waits for the answer any more, so the connection stays.
     fn asks(&self,method:&str,input:Value,limit:Option<Duration>,over:&mut dyn FnMut()->bool)->Asked{
-        let id=hold(&self.desk).ask(method,input)?;
+        let id=hold(&self.desk).ask(method,input,"")?;
         let v=self.answer(&id,limit,over)?;
         if v.is_none(){hold(&self.desk).wanted.remove(&id);}
         if v.is_none()&&!over(){Err(LATE.into())}else{Ok(v)}
@@ -109,7 +109,7 @@ impl Line{
                     let id={
                         let mut d=hold(&self.desk);
                         let input=json!({"threadId":d.thread,"serverName":name,"detail":if server.is_empty(){"toolsAndAuthOnly"}else{"full"},"cursor":next});
-                        d.ask("mcpServerStatus/list",input)?
+                        d.ask("mcpServerStatus/list",input,"")?
                     };
                     match self.answer(&id,Some(UP),over)?{
                         // One from before October 2026 takes no name. It answers for all of them.
@@ -207,13 +207,15 @@ impl Line{
         let name=|k:&str|own(k).chars().map(|c|if c.is_ascii_alphanumeric()||"_-".contains(c){c}else{'_'}).collect::<String>();
         self.id={
             let mut d=hold(&self.desk);
+            // What a server has asked after its call was over does not count for this one.
+            d.hear()?;
             let (method,params)=match (own("op")=="read",d.codex){
                 (true,true)=>("mcpServer/resource/read",json!({"threadId":d.thread,"server":own("server"),"uri":own("uri")})),
                 (true,false)=>return Ok(Some(Err(NO_READ.into()))),
                 (false,true)=>("mcpServer/tool/call",json!({"threadId":d.thread,"server":own("server"),"tool":own("tool"),"arguments":input})),
                 (false,false)=>("mcp_call",json!({"tool":format!("mcp__{}__{}",name("server"),name("tool")),"arguments":input}))
             };
-            d.ask(method,params)?
+            d.ask(method,params,own("server"))?
         };
         // A measurement can take hours.
         let id=self.id.clone();
@@ -260,7 +262,7 @@ pub(super) fn serve(order:&Order,place:&Place,work:&Work,exit:&mut Value)->Res<V
     let lists=matches!(what,"list"|"start");
     if !lists{work.show(json!({"words":[],"doing":shown(&activity(&format!("{server} · {name}"),&ask["arguments"]))}))}
     let ready=if server.is_empty(){Some(())}else{line.start(order,&[server.to_owned()],what=="start",&mut over)?};
-    let there=hold(&line.desk).up(server);
+    let (there,before)={let d=hold(&line.desk);(d.up(server),d.wrote())};
     let answer=if ready.is_none(){None}else if lists{line.servers(server,&mut over)?.map(|all|Ok(listed(&all,server,own("find"),!hold(&line.desk).codex)))}else{
         line.call(&ask,&||!work.stopped()&&order.still(),&mut over)?.map(|r|r.map(|r|outcome(&r,name,place)))
     };
@@ -293,6 +295,7 @@ pub(super) fn serve(order:&Order,place:&Place,work:&Work,exit:&mut Value)->Res<V
     if !server.is_empty()&&(!v["error"].is_null()||!hold(&line.desk).up(server)){held(&mut v,&order.scope,&[server],Some(&line.desk))}
     let asked=hold(&line.desk).asked_by(Some(server));
     if !asked.is_empty(){v["server_asked"]=json!(asked)}
+    if !server.is_empty(){super::log(&mut v,&hold(&line.desk),before,Some(server))}
     let mut more=if v["result"].is_null()&&hold(&line.desk).brief.get(server)==Some(&true){BRIEF.to_owned()}else{String::new()};
     if line.fresh{v["new_connection"]=json!(true)}else if what=="list"{
         let since=hold(&line.desk).born.elapsed().as_secs();

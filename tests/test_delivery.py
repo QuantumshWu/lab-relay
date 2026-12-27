@@ -220,7 +220,7 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
         for message,text in ((said,said),(r"C:\Users\me 不可用，请重试。","子 agent 当前不可用，请核对登录与额度。")):
             with self.assertRaises(p.CodingError) as e:ask({"action":"error","message":message},**coder)
             self.assertEqual(str(e.exception),text+"不要重复有副作用的任务。")
-        with patch.dict(os.environ,LABRELAY_GATEWAY="1"),patch.object(learning,"INBOX") as line,patch.object(learning.threading,"Thread"):
+        with patch.dict(os.environ,LABRELAY_GATEWAY="1"),patch.object(learning,"INBOX") as line,patch.object(learning,"chiefs"),patch.object(learning.threading,"Thread"):
             question="实测 780 nm 激光的失谐为 2 MHz，记录下来。"
             for text in (said+hint,ask({"action":"error","code":"slow","message":"本机助手等待超时。"})[0]["content"]):learning.enqueue("om_1","ou_1","dm",question,text)
             line.put_nowait.assert_not_called()

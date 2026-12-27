@@ -114,6 +114,8 @@ class Row:
     meant:bool=False  # It is for the robot, also if it does not name it.
     stale:bool=False  # It stands otherwise than the model has read it,
     unread:bool=False  # and Hermes has not read it either.
+    typed:bool=False  # A command. It is never repeated by itself, however its words stand by then.
+    watch:object=None  # What sees to it that Hermes does not forget it.
 
     @property
     def gone(self):return bool(self.message and self.message.gone)  # Its author has taken it back.
@@ -162,14 +164,15 @@ def quoted(event):
     """The message that this one answers belongs to its words, whichever way they take to the model. Hermes would only put it to
     the first message of a round."""
     text,event.reply_to_text=getattr(event,"reply_to_text",None),None
-    return f'<quoted note="这条消息回复的是它">\n{attachments.plain(text)}\n</quoted>\n' if text else ""
+    mid=getattr(event,"reply_to_message_id",None) or ""
+    return f'<quoted note="这条消息回复的是它。用飞书操作 attachment 能再打开它" message_id="{mid}">\n{attachments.plain(text or "（没有取到内容）")}\n</quoted>\n' if text or mid else ""
 
 
 def reads(row):
-    """A message as the model reads it. Of one that was taken back it reads only that."""
+    """A message as the model reads it. Of one that was taken back it reads only that. What others said before it stays."""
     before,head,behind=row.around
     files=[x for r in (*row.also,row) for x in r.files]
-    return "\n\n".join(x for x in ((live.by_gateway(live.BACK),behind) if row.gone else (before,head+attachments.put(row.said,files),behind)) if x)
+    return "\n\n".join(x for x in (before,live.by_gateway(live.BACK) if row.gone else head+attachments.put(row.said,files),behind) if x)
 
 
 def arrived(event):
@@ -195,6 +198,7 @@ class Box:
         self.lines={}
         self.sending=set()
         self.posting=None
+        self.linked_up=asyncio.Event()
         self.store=store()
         read=lambda sql:self.store.do(sql).result()
         self.closed=dict(read("select mid,seen from messages where open=0"))
@@ -208,7 +212,8 @@ class Box:
         self.left=[Row(*r) for r in read("select mid,chat,created,event,asked,card,reaction,answer,tries,quiet from messages where open=1 order by created,rowid")]
         self.open={r.mid:r for r in self.left}
         for r in self.left:
-            if r.answer:r.also=[self.open[mid] for mid in json.loads(r.answer).get("also",()) if mid in self.open]
+            note,r.unread=json.loads(r.answer or "{}"),True
+            r.typed,r.also=note.get("typed",False),[self.open[mid] for mid in note.get("also",()) if mid in self.open]
         joined={x.mid for r in self.left for x in r.also}
         self.left=[r for r in self.left if r.mid not in joined]
         self.marked=[Row(m,reaction=r) for m,r in read("select mid,reaction from messages where open=0 and reaction<>''")]
@@ -305,7 +310,7 @@ class Box:
         """The answer is written. From now on a break can only delay it."""
         row=self.open.get(mid)
         if row:
-            row.answer=json.dumps({"text":text,"files":list(files),"also":[r.mid for r in row.also]},ensure_ascii=False)
+            row.answer=json.dumps({"text":text,"files":list(files),"also":[r.mid for r in row.also],"typed":row.typed},ensure_ascii=False)
             self.sending.add(mid)
             await self.save("update messages set answer=? where mid=?",row.answer,mid)
 
@@ -316,7 +321,8 @@ class Box:
 
     def once(self,row):
         """A command is never repeated by itself. If the robot breaks down over it, the next run finds this answer to it."""
-        self.store.do("update messages set answer=? where mid=?",json.dumps({"text":CUT,"files":[]},ensure_ascii=False),row.mid)
+        row.typed=True
+        self.store.do("update messages set answer=? where mid=?",json.dumps({"text":CUT,"files":[],"typed":True},ensure_ascii=False),row.mid)
 
     def rest(self,mid):
         """A stop of the robot is not the fault of a message."""
@@ -470,6 +476,9 @@ class Box:
     async def look_at(self,row):
         """How a message stands now, with the files that came just before it. What has changed is written down here. True: the model has
         not read it like that. None: Feishu has not answered about all of it. Then the rest counts as it came."""
+        def differs(row):
+            m=row.message
+            row.stale,m.changed=True,not m.gone and (m.changed or m.seen)
         ours=(row,*row.also)
         now,*files=found=await asyncio.gather(*(asyncio.wait_for(self.stands(r),4) for r in ours),return_exceptions=True)
         m,news=delivery.recall(row),False
@@ -481,13 +490,15 @@ class Box:
             m.gone=news=True
             # What came before it belongs to the words that follow. If there are none yet, it waits for them like at first.
             (left,row.also),heir=(row.also,[]),self.heir(row)
-            if left and heir:heir.also,heir.stale=[*left,*heir.also],True
+            if left and heir:
+                heir.also=[*left,*heir.also]
+                differs(heir)
             else:
                 for r in left:self.once_more(r)
         elif isinstance(now,dict):
             row.event,row.unread,news=json.dumps(now,ensure_ascii=False),True,True
             await self.save("update messages set event=? where mid=?",row.event,row.mid)
-        if news:row.stale,m.changed=True,not m.gone and (m.changed or m.seen)
+        if news:differs(row)
         return row.stale or (None if any(isinstance(x,BaseException) for x in found) else False)
 
     def heir(self,row):
@@ -505,7 +516,8 @@ class Box:
                 if isinstance(x,Exception):log.error("A message could not be read anew",exc_info=x)
         async def anew(row):
             m=row.message
-            if row.unread and not m.gone:await self.read(row)
+            for r in (*row.also,row):
+                if r.unread and not r.gone:await self.read(r)
             m.text=m.event.text=reads(row)  # Also if it is asked once more.
             row.stale=m.seen=False
         await each(self.look_at,rows)
@@ -591,14 +603,14 @@ class Box:
             if place.kind in LOOSE and getattr(event.source,"chat_type","")=="dm" and not row.asked:
                 after=await self.follower(place)
                 if after:
-                    after.row.also+=[*row.also,row]
+                    after.row.also,row.also=[*after.row.also,*row.also,row],[]
                     return
             if place.halt.is_set():return await self.tell(row,"已取消，没有执行。")
             if not live.command(event.text):
                 # A conversation goes on for weeks. Without it nobody knows which day "tomorrow" is.
                 head=f"<sent>当地时间 {learning.stamp(row.created/1000)}（UTC{learning.local(row.created/1000):%z}）</sent>\n"+quoted(event)
                 before,behind="",await room.at(self,row.chat,place.thread).own(row) if row.quiet else ""
-                if place.news and not row.gone:
+                if place.news:
                     try:
                         said,told=await place.news
                         before=said()
@@ -616,7 +628,9 @@ class Box:
         if row and row.had or getattr(event,"_labtwin_asked",False):event.edit_revision=f"again-{time.time_ns()}"
         event._labtwin_asked=True
         await live.go_in(self.adapter,event)
-        if row:live.spawn(self.watch(row))
+        if row:
+            if row.watch:row.watch.cancel()
+            row.watch=live.spawn(self.watching(row))
 
     async def ready(self):
         """While Hermes starts or stops, it only puts messages aside."""
@@ -625,7 +639,7 @@ class Box:
             if not (getattr(runner,"_startup_restore_in_progress",False) or getattr(runner,"_draining",False)):return
             await asyncio.sleep(.2)
 
-    async def watch(self,row):
+    async def watching(self,row):
         """Hermes can put a message aside without a word, and it answers a command without a turn."""
         idle=0
         while row.mid in self.open and idle<2:
@@ -654,6 +668,7 @@ class Box:
         for row in left:self.resume(row)
         marked,self.marked=self.marked,[]
         for row in marked:live.spawn(self.unmark(row))
+        self.linked_up.set()
         self.later()
         for ident,(kind,chat,sort,_,newest) in list(self.talks.items()):
             if sort=="group" and newest/1000>(self.facts.get("learned "+ident) or [0])[0]:room.at(self,chat,ident if kind=="thread" else "").later()
@@ -667,6 +682,7 @@ class Box:
 
     def once_more(self,row,broken=False):
         """It goes in again as it stands then, in the card that it has. What has got one is for the robot."""
+        if row.watch:row.watch.cancel()  # Hermes does not have it any more.
         entry,row.meant=type(self.adapter)._labtwin_entry,row.meant or bool(row.asked)
         try:data=arrived(json.loads(row.event))
         except Exception:
@@ -760,6 +776,7 @@ class Box:
     async def post(self):
         pause=5
         while not stopping(self.adapter):
+            self.linked_up.clear()
             waiting=[r for r in self.open.values() if r.answer and r.mid not in self.sending]
             if not waiting:return
             for row in waiting:
@@ -768,7 +785,7 @@ class Box:
                 if row.quiet and delivery.holds(row.mid):continue  # Its turn is still at something else.
                 if not row.message:self.prove(row)
                 m,row.looks=delivery.recall(row),0
-                changed=await self.look_at(row)
+                changed=not row.typed and await self.look_at(row)
                 said=None if changed is None or changed and delivery.holds(row.mid) else changed or await delivery.anew(m,note["text"],note["files"])
                 if said is None:continue  # Feishu cannot be reached, or its turn is not over yet.
                 if said:
@@ -780,8 +797,8 @@ class Box:
                     continue
                 await delivery.render(self.adapter,m,note["text"],note["files"])
                 if row.mid not in self.open:pause=5
-            await asyncio.sleep(pause)
-            pause=min(60,pause*2)
+            await either(pause,self.linked_up)
+            pause=5 if self.linked_up.is_set() else min(60,pause*2)
 
     def prove(self,row):
         """Who may do what is only known from a message. The files of an answer are read with the rights of its author."""

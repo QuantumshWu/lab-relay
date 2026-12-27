@@ -3,6 +3,7 @@ import asyncio
 import importlib.util
 import json
 from pathlib import Path
+import re
 import sys
 import tempfile
 import time
@@ -51,7 +52,10 @@ class Room(unittest.IsolatedAsyncioTestCase):
             return found[:n]
         self.box.history=history
         async def ask(uri,**more):
-            if uri.startswith("messages/"):return {"items":[next(x for x in self.talk if x["message_id"]==uri[9:])]}
+            if uri.startswith("messages/"):
+                found=[x for x in self.talk if x["message_id"]==uri[9:]]
+                if not found:raise inbox.Deleted("230110")
+                return {"items":found}
             return {"user_count":"3","bot_count":"2"}
         self.box.ask=ask;self.quiet=[];self.meant={}
         async def let_in(place,entry):
@@ -290,13 +294,24 @@ class Room(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(.02)
             if read.called:break
         ident,lines,done,before=read.call_args[0]
-        self.assertEqual((ident,[(l[0],l[2]) for l in lines],before),("oc_1",[("om_1","human"),("om_2",""),("om_3","")],[]))
+        self.assertEqual((ident,[(l[0],l[2],l[5]) for l in lines],before),("oc_1",[("om_1","human","张三"),("om_2","","张三"),("om_3","","小助（你）")],[]))
         # As long as the learner has not read it, it comes again, also after a restart.
         here=room.at(self.box,"oc_1");read.reset_mock();here.later();await here.reading;self.assertEqual(len(read.call_args[0][1]),3)
         read.call_args[0][2]();read.reset_mock();here.later();await here.reading;self.assertFalse(read.called)
         await self.come(self.say("om_4","ou_b","修好了"));await here.reading;self.assertEqual([l[0] for l in read.call_args[0][1]],["om_4"])
         # What was said before goes along, but only to be understood.
-        self.assertEqual([(head.split("] ")[1],text) for head,text in read.call_args[0][3]],[("张三","激光器 2 明天修"),("张三","小助 记得"),("小助（你）","好。")])
+        self.assertEqual([(re.sub(r"\[.*?\] ","",head),text) for head,text in read.call_args[0][3]],[("1. 张三","激光器 2 明天修"),("2. 张三","小助 记得"),("3. 小助（你）（回复第 2 条）","好。")])
+
+    async def test_what_somebody_answers_is_known_however_long_ago_it_was_said(self):
+        """"Do not keep this one", as an answer to a message of last week. For the learner, and when it is decided for whom it is."""
+        read=learning.overheard;here=room.at(self.box,"oc_1");self.box.fact("learned oc_1",(NOW-50_000)/1000)
+        self.say("om_1","ou_a","480 光路到原子处 35 mW",at=NOW-6*86400_000);self.say("om_2","ou_b","MOT 寿命 12 s",at=NOW-5*86400_000)
+        await self.come(self.say("om_3","ou_a","这条先别记",to="om_1"),self.say("om_4","ou_b","那条是谁说的",to="om_gone"));await here.reading
+        _,lines,_,before=read.call_args[0]
+        self.assertEqual([(re.sub(r"\[.*?\] ","",head),text) for head,text in (*before,*(l[3:5] for l in lines))],
+                         [("1. 张三","480 光路到原子处 35 mW"),("2. 张三（回复第 1 条）","这条先别记"),("3. 李四","那条是谁说的")])
+        self.assertEqual([(x["text"],x.get("reply_to"),x.get("new",False)) for x in self.asked[0][1]["talk"]],
+                         [("480 光路到原子处 35 mW",None,False),("这条先别记",1,True),("那条是谁说的",None,True)])
 
     async def test_the_learner_misses_nothing_of_a_long_time(self):
         """A robot reports every minute. What people said before that is read as well, piece by piece, and who was meant is known."""
@@ -323,10 +338,11 @@ class Room(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([l.mid for l in lines],["om_1","om_2"])
 
     async def test_an_answer_is_learned_with_the_day_and_the_people_of_its_question(self):
-        row=self.box.note(self.say("om_1","ou_a","@_user_1 明天负责液氮",["李四"]));row.calls=("李四",)
+        self.say("om_0","ou_b","今天说的先别外传",at=NOW-60_000);row=self.box.note(self.say("om_1","ou_a","@_user_1 明天负责液氮",["李四"]));row.calls=("李四",)
+        before,_=await room.at(self.box,"oc_1").news("ou_a",row)
         with mock.patch.object(learning,"enqueue") as put:
-            delivery.note(N(actor="ou_a",channel="group",checks="",person="张三"),N(mid="om_1",chat="oc_1",ctx={"thread_id":"omt_1"},text="@李四 明天负责液氮",event=N(_labtwin_row=row)),"好。")
-        self.assertEqual((put.call_args[0][3],*put.call_args[0][-2:]),("李四 明天负责液氮",row.created/1000,("oc_1","omt_1")))
+            delivery.note(N(actor="ou_a",channel="group",checks="",person="张三"),N(mid="om_1",chat="oc_1",ctx={"thread_id":"omt_1"},text=inbox.quoted(N(reply_to_text="上周谁负责？"))+"@李四 明天负责液氮\n\n"+before(),event=N(_labtwin_row=row)),"好。")
+        self.assertEqual((put.call_args[0][3],*put.call_args[0][-4:-1]),("李四 明天负责液氮",row.created/1000,"omt_1","上周谁负责？"));self.assertTrue(put.call_args[0][-1].endswith("] 李四：今天说的先别外传"))
 
     async def test_a_lost_request_does_not_end_the_learning(self):
         history,n=self.box.history,[]
