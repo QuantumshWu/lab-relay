@@ -476,7 +476,7 @@ class Added(unittest.IsolatedAsyncioTestCase):
         # The same message twice, another person, another chat, and commands.
         self.assertTrue((await self.write("发图",runs.added[0].event.message_id))[0])
         self.assertEqual(len(runs.added),len(said))
-        for text,who in (("发图",{"user_id":"ou_second"}),("发图",{"chat_id":"oc_other"}),("/WhoAmI",{}),("/HELP",{}),("!run ls",{}),("确认 3fa9c1d2",{}),("取消\n3fa9c1d2",{}),("飞书自检",{})):
+        for text,who in (("发图",{"user_id":"ou_second"}),("发图",{"chat_id":"oc_other"}),("/WhoAmI",{}),("/HELP",{}),("!run ls",{}),("!feishu",{})):
             with self.subTest(text,**who):self.assertFalse((await self.write(text,**who))[0])
         runs.finishing=waits.finishing=True
         self.assertFalse((await self.write("发图"))[0])
@@ -782,22 +782,6 @@ class Added(unittest.IsolatedAsyncioTestCase):
         job.slots.acquire();job.start();live.ask_job("drop",ASK,job.id);job.slots.release()
         await asyncio.to_thread(job.done.wait,3)
         self.assertEqual((ran,job.state),([],"已结束"))
-
-    async def test_a_round_does_not_end_while_its_work_goes_on(self):
-        gate=threading.Event();self.addCleanup(gate.set)
-        turn=self.turn();self.step(turn);self.state={"to":0,"step":{},"say":{}}
-        def begin(kind,result):
-            job=live.Job(ASK,kind,lambda job:gate.wait(5) and result,turn,m=turn.first);job.start();return job
-        scan,night=begin("lab_mcp",'{"result":"7 MHz"}'),begin("lab_shell",'{"output":"x"}')
-        self.assertEqual(live.unread(turn),[scan,night])
-        with patch.object(delivery,"answer") as out:
-            held=json.loads(live.answer({"to":0,"text":"已经开始测了"}))
-            self.assertEqual((held["held"],{r["task"] for r in held["running"]},out.called),(0,{scan.id,night.id},False))
-            # From now on the model knows it, and decides. What has ended meanwhile is read before.
-            self.assertEqual(live.unread(turn),[])
-            other=begin("lab_mcp",'{"result":"8 MHz"}');gate.set();other.done.wait(3)
-            held=json.loads(live.answer({"to":0,"text":"测完了"}))
-            self.assertEqual(({r["result"] for r in held["finished"] if "result" in r},held["running"],live.unread(turn)),({"7 MHz","8 MHz"},[],[]))
 
     async def test_what_the_robot_adds_is_never_taken_for_words_of_the_person(self):
         turn=self.turn()

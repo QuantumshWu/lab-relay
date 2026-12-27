@@ -76,7 +76,6 @@ class Live:
         self.quiet=[]  # Those of them that nobody waits for. An empty answer means that the robot says nothing.
         self.gone=[]  # Those that were taken back. There need not be an answer either.
         self.reach=""  # What the person may use on the PC: nothing, the prepared "programs", or "all".
-        self.holds=False  # Work for the round goes on that the model has not been told about at its end (live.py).
         self.to=0  # The one that the last step was for.
         self.step={}  # The part that is written so far. Empty while the model thinks.
         self.say={}  # What the model said last, by message.
@@ -160,7 +159,7 @@ def so_far(rows):
     return re.sub(r"<(?=/?chat\b)","＜","\n\n".join(filter(None,said))[-24_000:],flags=re.I)
 
 
-def routed_completion(body,token,open=None,place="",quiet=(),reach="",holds=False,stopped=False,gone=()):
+def routed_completion(body,token,open=None,place="",quiet=(),reach="",stopped=False,gone=()):
     if not token:return completion(body)
     flow(token)
     coder=bool(body.get("labtwin_coder"))
@@ -169,7 +168,7 @@ def routed_completion(body,token,open=None,place="",quiet=(),reach="",holds=Fals
     with ROUTE_LOCK:r=turn.helpers.setdefault(str(body.get("labtwin_task") or ""),Live()) if coder else turn
     r.step={}
     if open:turn.open=open
-    if not coder:turn.quiet,turn.gone,turn.reach,turn.holds=list(quiet),list(gone),reach,holds
+    if not coder:turn.quiet,turn.gone,turn.reach=list(quiet),list(gone),reach
     if place:turn.place=place
     r.place=turn.place
     deadline=body.get("labtwin_deadline") if coder else None
@@ -639,7 +638,7 @@ def spoken(reply,flags,answers,live):
     if live:
         import delivery
         files=reply.get("files") or []
-        if answers and (len(live.open)>1 or live.holds):
+        if answers and len(live.open)>1:
             say=None
             return call("lab_answer",to=to,text=value,files=files)
         value=delivery.sealed(value,files,to)
@@ -719,7 +718,7 @@ class Handler(BaseHTTPRequestHandler):
             ACTIVE.usage=None
             waiting,quiet,gone=([int(n) for n in (self.headers.get("X-LabTwin-"+k) or "").split(",") if n.isdigit()] for k in ("Open","Quiet","Gone"))
             msg, finish=routed_completion(body,self.headers.get("X-LabTwin-Turn"),waiting,self.headers.get("X-LabTwin-Place") or "",quiet,
-                self.headers.get("X-LabTwin-Reach") or "",self.headers.get("X-LabTwin-Holds")=="1",self.headers.get("X-LabTwin-Stopped")=="1",gone)
+                self.headers.get("X-LabTwin-Reach") or "",self.headers.get("X-LabTwin-Stopped")=="1",gone)
             usage=counted(ACTIVE.usage)
             stream=bool(body.get("stream"))
             fields={"id":"chatcmpl-"+uuid.uuid4().hex, "created":int(time.time()), "model":MODEL,

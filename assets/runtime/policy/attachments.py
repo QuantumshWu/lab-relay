@@ -297,8 +297,8 @@ def resources(kind,content):
         def walk(v):
             if isinstance(v,dict):
                 key=v.get("image_key") or v.get("img_key")
-                if isinstance(key,str) and key:yield key,"image",""
-                elif isinstance(v.get("file_key"),str):yield v["file_key"],"file",v.get("file_name") or "视频.mp4"
+                if isinstance(v.get("file_key"),str) and v["file_key"]:yield v["file_key"],"file",v.get("file_name") or "视频.mp4"  # Its picture is only the cover.
+                elif isinstance(key,str) and key:yield key,"image",""
                 for x in v.values():yield from walk(x)
             elif isinstance(v,list):
                 for x in v:yield from walk(x)

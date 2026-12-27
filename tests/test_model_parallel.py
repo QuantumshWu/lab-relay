@@ -156,12 +156,11 @@ class Multiplex(unittest.TestCase):
             p.flow("2"*32,"close",[10,[]]);says()
             time.sleep(.1);self.assertTrue(wire.empty() and bridge.outgoing.empty())
 
-    def test_an_answer_goes_to_the_gateway_first_while_work_goes_on(self):
+    def test_an_answer_goes_to_the_gateway_first_while_others_wait_for_one(self):
         live=p.Live();p.ACTIVE.current=live;self.addCleanup(setattr,p.ACTIVE,"current",None)
-        for holds in (True,False):
-            live.holds=holds
-            with patch.object(p,"exchange",return_value={"action":"answer","value":"开始测了","to":0,"files":[]}):step,why=p.completion(message("x",["lab_answer","lab_shell"]))
-            self.assertEqual(why,"tool_calls" if holds else "stop")
+        for waiting,ends in (([0,1],"tool_calls"),([0],"stop")):
+            live.open=waiting
+            with patch.object(p,"exchange",return_value={"action":"answer","value":"测完了","to":0,"files":[]}):self.assertEqual(p.completion(message("x",["lab_answer","lab_shell"]))[1],ends)
         with patch.object(p,"exchange",return_value={"action":"shell","value":"python a.py","limit":1200,"seconds":5}):step=p.completion(message("x",["lab_answer","lab_shell"]))[0]
         self.assertEqual(json.loads(step["tool_calls"][0]["function"]["arguments"]),{"command":"python a.py","seconds":5,"timeout":1200})
 

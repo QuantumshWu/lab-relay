@@ -111,7 +111,7 @@ def on_admitted(platform="", text="", source=None, **kwargs):
             return {"action":"handled","reply":detail.strip()[:5000]}
         except Exception:
             return {"action":"handled","reply":"未能核实所有者身份或网关状态。"}
-    if text.strip() in ("飞书自检","!feishu"):
+    if text.strip()=="!feishu":
         from .feishu_actions import scopes,authorized,Problem
         if not authorized(source):return {"action":"handled"}
         try:
@@ -121,9 +121,6 @@ def on_admitted(platform="", text="", source=None, **kwargs):
         except Problem as problem:msg=str(problem)
         except Exception:msg="飞书权限查询暂不可用。"
         return {"action":"handled","reply":msg}
-    if re.fullmatch(r"(确认|取消)\s+[a-f0-9]{8}",text.strip()):
-        from .feishu_actions import confirm
-        return {"action":"handled","reply":confirm(text,source)}
     if re.match(r"^!(?:bg|jobs|job|get|share)(?:\s|$)",text):
         from .feishu_actions import workspace_command
         return {"action":"handled","reply":workspace_command(text,source)}

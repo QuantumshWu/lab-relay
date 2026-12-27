@@ -409,7 +409,8 @@ class Box:
         if mid in self.open or mid in self.closed:return
         row,here=self.note(data),room.of(self,data.event)
         if here and not self.robot(room.author(data.event)):here.later(len(getattr(data.event.message,"content",None) or ""))  # What robots say is read with it.
-        place=self.line_up(row,data.event) if here is None or here.called(data) else None
+        row.meant=here is None or here.called(data)
+        place=self.line_up(row,data.event) if row.meant else None
         await self.save("insert or ignore into messages(mid,chat,created,event,seen) values(?,?,?,?,?)",row.mid,row.chat,row.created,row.event,time.time())
         await (self.let_in(place,entry) if place else self.overhear(here,row,data,entry))
 
@@ -692,7 +693,8 @@ class Box:
             log.exception("A stored Feishu message could not be read")
             return self.close(row.mid)
         here=room.of(self,data.event) if getattr(data.event.message,"content",None) is not None else None
-        if here and not row.meant and not here.called(data):return live.spawn(self.overhear(here,row,data,entry,True))
+        row.meant=row.meant or here is None or here.called(data)
+        if not row.meant:return live.spawn(self.overhear(here,row,data,entry,True))
         if broken:self.again(row)
         live.spawn(self.let_in(self.line_up(row,data.event,True),entry))
 

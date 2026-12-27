@@ -41,7 +41,7 @@ def permitted(uid,chat_id="",chat_type="",tenant_key=None):
     if uid in {x.strip() for x in os.getenv("FEISHU_ALLOWED_USERS","").split(",")}:return True
     if any(uid in rules.get(k,[]) for k in ("users","operators","admins")):return True
     if not valid(chat_id,"oc_"):return False
-    if chat_type in ("group","thread","channel") and chat_id in rules.get("groups",[]):return True
+    if chat_id in rules.get("groups",[]):return True
     tenant=rules.get("tenant")
     return valid(tenant,"") and proof(uid,chat_id)==tenant
 

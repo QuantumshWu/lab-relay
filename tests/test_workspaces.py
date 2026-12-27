@@ -35,22 +35,17 @@ class WorkspaceAPI(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(research.report_stem(r"\title{CON}"),"LabTwin")
         self.assertEqual(research.report_stem(r"\title{../A:B*?}"),"A B")
         self.assertLessEqual(len(research.report_stem(r"\title{"+"长"*130+"}")),50)
-    def test_scope_and_confirmation(self):
+    def test_scope_of_a_workspace(self):
         key=actions.workspace_id(ALICE)
         self.assertEqual(key,actions.workspace_id(dict(ALICE,message_id="om_follow_up")))
         for source in (BOB,dict(ALICE,thread_id="other"),dict(ALICE,chat_id="oc_dm",chat_type="dm")):
             self.assertNotEqual(key,actions.workspace_id(source))
         for bad in (dict(ALICE,user_id="ou_unknown"),dict(ALICE,is_bot=True),dict(ALICE,chat_id="oc_other")):
             with self.assertRaises(actions.Problem):actions.workspace_id(bad)
-        result=actions.request({"op":"workspace_share","file":"data.csv"},ALICE)
-        code=re.search(r"确认 ([a-f0-9]{8})",result["instruction"])[1]
         with patch.object(actions,"work_file",return_value={"token":"opaque"}) as bridge:
-            actions.confirm("确认 "+code,BOB)
-            actions.confirm("确认 "+code,dict(ALICE,thread_id="elsewhere"))
-            bridge.assert_not_called()
-            actions.confirm("确认 "+code,ALICE)
-            actions.confirm("确认 "+code,ALICE)
-            self.assertEqual(bridge.call_count,1)
+            for bad in (dict(ALICE,user_id="ou_unknown"),dict(ALICE,is_bot=True)):
+                with self.assertRaises(actions.Problem):actions.request({"op":"workspace_share","file":"data.csv"},bad)
+            bridge.assert_not_called();self.assertEqual(actions.request({"op":"workspace_share","file":"data.csv"},ALICE),{"token":"opaque"})
 
     def test_a_report_and_windows_files_land_in_the_folder_of_the_conversation(self):
         delivery.begin(types.SimpleNamespace(message_id="om_one",source=types.SimpleNamespace(**ALICE),text="report"))

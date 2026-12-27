@@ -114,7 +114,6 @@ class Turn:
     to: int = 0  # The message that the last step was for.
     looks: Any = None  # How its messages stand in Feishu is being looked up (live.py).
     sending: list = field(default_factory=list)  # Answers on their way out while the agent goes on.
-    left: set[str] = field(default_factory=set)  # Work the model knows to go on when it ends the round (live.py).
     ends: list = field(default_factory=list)  # What a stop has ended, also of earlier rounds.
 
     @property

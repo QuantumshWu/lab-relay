@@ -20,7 +20,6 @@ class TestOffice(unittest.TestCase):
     def setUp(self):
         env=patch.dict(os.environ,FEISHU_ALLOWED_USERS="ou_sender,ou_other")
         env.start();self.addCleanup(env.stop)
-        f.PENDING.clear()
         self.ctx={"user_id":"ou_sender","chat_id":"oc_group","chat_type":"group","user_name":"林"}
     def test_doc_full_chain(self):
         calls=[]
@@ -53,21 +52,21 @@ class TestOffice(unittest.TestCase):
             with self.assertRaises(f.Problem):f.request({"op":"read","doc":"https://q.feishu.cn/docx/d1","keyword":"x"},self.ctx)
             for bad in ("https://q.feishu.cn.other.invalid/wiki/T","file:///opt/data/.env","@/etc/hosts"):
                 with self.assertRaises(f.Problem):f.doc_id(bad)
-    def test_deletion_sharing_and_send_are_scoped_and_single_use(self):
+    def test_what_the_model_decides_on_is_done_at_once_for_those_who_may_use_the_robot(self):
+        """Whether it asks before is its own judgement."""
         with patch.object(f,"api",return_value={"message_id":"sent"}) as api,patch.object(f,"cli",return_value={"changed":True}) as cli:
             for op in ("delete","unshare","share","send"):
-                api.reset_mock();cli.reset_mock()
-                payload={"op":op,"doc":"Token","to":"ou_other","text":"hi"}
-                req=f.request(payload,self.ctx)
-                self.assertTrue(req["waiting_for_user"])
-                code=next(iter(f.PENDING))
-                payload["to"]="ou_different"
-                for other in [{"chat_id":"oc_other"},{"user_id":"ou_other"},{"is_bot":True}]:
-                    f.confirm("确认 "+code,{**self.ctx,**other})
+                api.reset_mock();cli.reset_mock();action={"op":op,"doc":"Token","to":"ou_other","text":"hi"}
+                for other in ({"user_id":"ou_visitor"},{"is_bot":True}):
+                    with self.assertRaises(f.Problem):f.request(action,{**self.ctx,**other})
                 api.assert_not_called();cli.assert_not_called()
-                f.confirm("确认 "+code,self.ctx);f.confirm("确认 "+code,self.ctx)
-                self.assertEqual(api.call_count+cli.call_count,1)
-                if op=="send":self.assertEqual(api.call_args.args[3]["receive_id"],"ou_other")
+                f.request(action,self.ctx);self.assertEqual(api.call_count+cli.call_count,1)
+                if op=="send":
+                    self.assertEqual(api.call_args.args[3]["receive_id"],"ou_other")
+                    # Again after a break, with other words, and for another question. Feishu sends the same one only once.
+                    for more in ({},{"text":"ho"}):f.request({**action,**more},self.ctx)
+                    f.request(action,{**self.ctx,"message_id":"om_next"})
+                    one,two,three,four=(c.args[3]["uuid"] for c in api.call_args_list);self.assertEqual((one,len({one,three,four})),(two,3))
                 if op=="delete":self.assertEqual(api.call_args.args[0],"DELETE")
     def test_identity_people_and_group_separation(self):
         self.assertEqual(f.request({"op":"identity"},self.ctx)["user_name"],"林")
@@ -109,7 +108,7 @@ class TestRooms(unittest.TestCase):
     def setUp(self):
         env=patch.dict(os.environ,FEISHU_ALLOWED_USERS="ou_a,ou_b")
         env.start();self.addCleanup(env.stop)
-        f.PENDING.clear();getattr(f,"MEMBER",{}).clear()
+        getattr(f,"MEMBER",{}).clear()
         self.chats={"oc_a":("p2p",["ou_a"]),"oc_b":("p2p",["ou_b"]),"oc_common":("group",["ou_a","ou_b"]),"oc_topic":("topic",["ou_b"]),
                     "oc_closed":("group",["ou_a"]),"oc_odd":(None,["ou_b"]),"oc_large":("group",["ou_%d"%i for i in range(13)]+["ou_b"])}
         self.at={"om_a":"oc_a","omt_a":"oc_a","om_b":"oc_b","om_common":"oc_common","omt_common":"oc_common","om_closed":"oc_closed"}
@@ -148,7 +147,7 @@ class TestRooms(unittest.TestCase):
         # The same rule for the other side, whoever that is, and from inside the common group.
         for ctx in ({**self.b,"user_id":"ou_a","chat_id":"oc_a"},{**self.b,"user_id":"ou_a","chat_id":"oc_common","chat_type":"group"}):
             with self.assertRaises(f.Problem):f.request(im("chat-messages-list",chat_id="oc_b"),ctx)
-        self.assertEqual((self.done,f.PENDING),([],{}))
+        self.assertEqual(self.done,[])
     def test_only_checked_flags_reach_the_im_commands(self):
         for a in (im("chat-messages-list",user_id="ou_a"),im("chat-messages-list",chat_id="oc_common",user_id="ou_a"),
                   im("chat-messages-list",chat_id="oc_common",download_resources=True),im("chat-messages-list",chat_id="oc_common",container_id="oc_a"),
@@ -166,11 +165,10 @@ class TestRooms(unittest.TestCase):
         self.assertIn(["im","+messages-mget","--message-ids=om_common,om_b","--as","bot"],self.done)
         self.assertEqual(self.looked.count("/open-apis/im/v1/chats/oc_common"),1)
         self.assertEqual(len(f.request({"op":"people","chat_id":"oc_common"},self.b)["members"]),2)
-        # Membership counts when the action runs, not when it was asked for.
-        self.assertTrue(f.request({"op":"send","to":"oc_common","text":"hi"},self.b)["waiting_for_user"])
+        # Membership counts as it is when something is sent.
         self.chats["oc_common"]=("group",["ou_a"])
         with patch.object(f.time,"monotonic",return_value=f.time.monotonic()+61):
-            self.assertEqual(f.confirm("确认 "+next(iter(f.PENDING)),self.b),f.FOREIGN)
+            with self.assertRaisesRegex(f.Problem,f.FOREIGN):f.request({"op":"send","to":"oc_common","text":"hi"},self.b)
         self.assertEqual(len(self.done),9)
     def test_the_current_chat_needs_no_lookup(self):
         ctx={**self.b,"thread_id":"omt_now"}
@@ -186,10 +184,8 @@ class TestRooms(unittest.TestCase):
         self.assertEqual(len(result["chats"]),30)
         self.assertIn("只核对了前 30 个",result["range"])
     def test_a_receipt_does_not_name_the_chat(self):
-        for op in ("send","card","file_send","share"):
-            f.request({"op":op,"to":"ou_a","text":"hi","card":{},"file":"a.pdf","doc":"Token"},self.b)
-            text=f.confirm("确认 "+next(iter(f.PENDING)),self.b)
-            self.assertNotIn("oc_",text)
-            self.assertIn("om_new",text)
-            self.assertEqual(text=="已发送，消息编号 om_new。",op!="share")
+        for op in ("send","card","file_send"):
+            told=json.dumps(f.request({"op":op,"to":"ou_a","text":"hi","card":{},"file":"a.pdf"},self.b))
+            self.assertNotIn("oc_",told)
+            self.assertIn("om_new",told)
 if __name__=="__main__":unittest.main(verbosity=2)

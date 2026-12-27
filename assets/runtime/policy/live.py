@@ -138,7 +138,7 @@ def install_model_headers():
             built.api_kwargs["extra_headers"]={**(built.api_kwargs.get("extra_headers") or {}),"X-LabTwin-Turn":turn.token,
                 "X-LabTwin-Place":turn.place,"X-LabTwin-Open":",".join(str(m.n) for m in turn.open() if m.seen),
                 "X-LabTwin-Quiet":",".join(str(m.n) for m in turn.open() if m.seen and m.quiet),"X-LabTwin-Gone":",".join(str(m.n) for m in turn.open() if m.seen and m.gone),"X-LabTwin-Reach":reach(turn,ctx),
-                **({"X-LabTwin-Holds":"1"} if unread(turn) else {}),**({"X-LabTwin-Stopped":"1"} if turn.cancelled else {})}
+                **({"X-LabTwin-Stopped":"1"} if turn.cancelled else {})}
             built.api_kwargs["tools"]=manual(built.api_kwargs.get("tools") or [])
         return built
     recover=errors.recover_before_classification
@@ -290,8 +290,8 @@ def mine(adapter,event):
 
 
 # What can be typed for the program itself. lab_shell.py carries it out.
-TYPED=re.compile(r"!run\s.*|!(?:bg|jobs|job|get|share)(?:\s.*)?|!hermes(?:\s+(?:status|apply|reload|rollback))?|!feishu|飞书自检|"
-                 r"!(?:共享记忆|待核实|(?:采纳|遗忘)\s+[0-9a-f]{16})|(?:确认|取消)\s+[0-9a-f]{8}",re.S)
+TYPED=re.compile(r"!run\s.*|!(?:bg|jobs|job|get|share)(?:\s.*)?|!hermes(?:\s+(?:status|apply|reload|rollback))?|!feishu|"
+                 r"!(?:共享记忆|待核实|(?:采纳|遗忘)\s+[0-9a-f]{16})",re.S)
 
 
 def command(text):
@@ -500,6 +500,13 @@ def at_work(ctx):
     return [j for j in here(ctx) if j.state in ("排队中","运行中") and not j.done.is_set()]
 
 
+def works_for(who,chat,thread):
+    """Something goes on in this group or topic for this person: an answer they wait for, or a task whose answer is out already."""
+    ctx=delivery.addressed(who,chat,"group",thread,"").ctx
+    with delivery.GUARD:turns=[t for t in delivery.TURNS.values() if t.actor==who and t.chat==chat and (t.first.ctx.get("thread_id") or "")==thread and not t.finishing]
+    return bool(turns or office.authorized(ctx) and at_work(ctx))
+
+
 def besides(results):
     """What else a person has to know of work on the PC: what still runs there, and what has ended with a connection."""
     def named(key):return "、".join(list(dict.fromkeys(str(p) for r in results for p in r.get(key) or []))[:8])
@@ -589,11 +596,6 @@ def let_go(mid):
         for j in jobs:j.turn=None
         ready=[j for j in jobs if j.done.is_set() and not j.taken]
     for j in ready:threading.Thread(target=j.report,daemon=True).start()
-
-
-def unread(turn):
-    """Work for this round whose result the model has not read, and that it has not yet decided to leave to itself."""
-    return [j for j in own(turn) if not j.taken and j.state!="待运行" and j.id not in turn.left]
 
 
 def ended(turn,job=None):
@@ -706,23 +708,14 @@ def ask_job(op,ctx,task,text="",seconds=None):
     return wait(job,turn,limit(seconds))
 
 
-HELD=("这条回答还没有发出，因为为它开始的事还没有完，见 running，或者刚刚做完，见 finished。需要结果才算完成的，用 lab_task 的 wait 等到结果，再写回答。"
-      "不需要了的，用 drop 结束。本来就该自己运行下去的，把回答再发一次就会发出，它的输出以后会原样发到聊天里，你不会再看到。")
-
-
 def answer(args,**kwargs):
-    """provider.py turns an answer into this call while other messages are still open, or while work for the round goes on. The
-    last answer ends the turn."""
+    """provider.py turns an answer into this call while other messages are still open. The last answer ends the turn."""
     try:
         turn=delivery.find(office.identity())
         if not turn or turn.finishing or turn.cancelled:return office.encode({"error":"任务已停止。"})
         m,text,files=turn.at(args.get("to")),str(args.get("text") or ""),args.get("files") or []
         look_again(turn)
         if not m.seen:return office.encode({"held":m.n,"note":"这条回答还没有发出，因为发言人刚刚改了或者撤回了这条消息。"})
-        goes_on=unread(turn) if len([x for x in turn.open() if x.seen])<2 else []
-        if goes_on:
-            turn.left|={j.id for j in goes_on}
-            return office.encode({"held":m.n,**ended(turn),"running":[{"task":j.id,"for":j.m.n if j.m else 0} for j in goes_on if not j.done.is_set()],"note":HELD})
         said=m.quiet and asyncio.run_coroutine_threadsafe(delivery.anew(m,text,files),turn.loop).result(60)
         if said:return office.encode({"held":m.n,"text":attachments.words(m.text)[:500],"note":said})
         if said is not None:delivery.answer(turn,m,text,files)

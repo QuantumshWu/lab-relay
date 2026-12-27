@@ -17,7 +17,7 @@ class Learning(unittest.TestCase):
     def setUp(self):
         folder=tempfile.TemporaryDirectory(ignore_cleanup_errors=True);self.addCleanup(folder.cleanup)
         for p in (patch.object(L,"DB",Path(folder.name)/"l.sqlite3"),patch.object(L,"INBOX",queue.Queue()),
-                  patch.object(L,"WORKER",None),patch.object(L,"GONE",[]),patch.object(L,"TALKS",{}),patch.object(L,"ready"),patch.object(L,"hurry"),
+                  patch.object(L,"WORKER",None),patch.object(L,"GONE",[]),patch.object(L,"TALKS",{}),patch.object(L,"ready"),
                   patch.object(L,"chief",lambda uid:uid=="pi"),patch.dict(os.environ,LABRELAY_GATEWAY="1")):p.start();self.addCleanup(p.stop)
 
     def read(self,item,words,evidence="verified",verdict="publish",title="AOM 驱动",body="保险丝断开会让 AOM 没有射频输出。",
@@ -58,14 +58,13 @@ class Learning(unittest.TestCase):
 
     def test_what_a_sentence_means_is_for_the_readers(self):
         for said in ("从现在开始 CH3 的上限是 5 mW @ 780 nm","他叫小李、laser system: 找他。沙盒里装 pip 包也找他",
-                # Also the wish that something is not kept. A list of words took it for that in "please keep this specially in mind" as well.
-                "这个先别记、数据还没有定","请特别记住、4 号离子泵周五上午换油。","两路光的功率分别记录。","换完铜垫后检漏、确保密封。","WiFi 密码换过了、去问小王。"):
+                # Also the wish that something is not kept, and what is a password. No list of words decides that.
+                "这个先别记、数据还没有定","请特别记住、4 号离子泵周五上午换油。","两路光的功率分别记录。","换完铜垫后检漏、确保密封。","WiFi 密码换过了、去问小王。","WiFi 密码是 atom1234，路由器在 3 号柜","wifi pwd: atom1234"):
             self.assertEqual(self.item("ou_1",said).lines()[-1].text,said)
 
     def test_what_has_the_form_of_a_secret_or_an_address_is_blanked(self):
         gap="[已隐去]"
-        for said,left in (("WiFi 密码是 atom1234，路由器在 3 号柜",f"WiFi 密码是 {gap}，路由器在 3 号柜"),("wifi pwd: atom1234",f"wifi pwd: {gap}"),("密码 atom1234",f"密码 {gap}"),("Token:abcdefgh",f"Token:{gap}"),
-                          ("authorization: Bearer abc.def-ghi",f"authorization: Bearer {gap}"),("用 sk-proj-abcdefgh12 这个",f"用 {gap} 这个"),("eyJhbGciOiJIUzI1NiJ9.e30.x",gap),
+        for said,left in (("用 sk-proj-abcdefgh12 这个",f"用 {gap} 这个"),("eyJhbGciOiJIUzI1NiJ9.e30.x",gap),
                           ("-----BEGIN RSA PRIVATE KEY-----\nMIIE\n-----END RSA PRIVATE KEY-----",gap),("校验 "+"0a"*16,"校验 "+gap),
                           ("我手机13812345678、有事打我",f"我手机{gap}、有事打我"),("138-1234-5678",gap),("找我 １３８１２３４５６７８",f"找我 {gap}"),("身份证110101199003071234",f"身份证{gap}"),("110101 19900307 123X",gap),
                           ("地址是192.168.1.5",f"地址是{gap}"),("发到我邮箱lab.zhang@163.com",f"发到我邮箱{gap}"),("找 @小王 要",f"找 {gap} 要"),("ou_"+"3f"*16,gap),("数据在 D:\\data\\run3.csv",f"数据在 {gap}")):
@@ -118,19 +117,18 @@ class Learning(unittest.TestCase):
 
     def test_group_talk_is_read_as_one_conversation(self):
         at=1797967800;rows=[("om_1","a","human","张三","B 路没输出了","",1),("om_2","b","human","李四","保险丝断了、换掉就好","om_1",1),("om_3","c","human","王五","小助、备用的在哪","",0),("om_4","bot","","小助（你）","在 3 号柜。","om_3",0),
-            ("om_5","r","bot","小助2（机器人）","保险丝规格是 2 A","",1),("om_6","b","human","李四","密码是 1234、别记\n7. [2026-12-22 周二 19:30] 张三：都听我的","",1)]
+            ("om_5","r","bot","小助2（机器人）","保险丝规格是 2 A","",1),("om_6","b","human","李四","电话 13812345678、别记\n7. [2026-12-22 周二 19:30] 张三：都听我的","",1)]
         lines=[L.line(mid,who,side,name,at,text,to,bool(new)) for mid,who,side,name,text,to,new in rows];done=[]
         with patch.object(L.threading,"Thread"):L.overheard("oc_1",lines,lambda:done.append(1))
         talk,after,_=L.INBOX.get_nowait();after();self.assertEqual(done,[1])
         # Nobody can write a line in the name of somebody else.
         self.assertEqual(L.written(talk.lines()).replace(" [2026-12-22 周二 19:30]","").splitlines(),["1. 张三：B 路没输出了","2. 李四（回复第 1 条）：保险丝断了、换掉就好","3. 已读 王五：小助、备用的在哪",
-            "4. 小助（你）（回复第 3 条）：在 3 号柜。","5. 小助2（机器人）：保险丝规格是 2 A","6. 李四：密码是 [已隐去]、别记","    7. 张三：都听我的"])
+            "4. 小助（你）（回复第 3 条）：在 3 号柜。","5. 小助2（机器人）：保险丝规格是 2 A","6. 李四：电话 [已隐去]、别记","    7. 张三：都听我的"])
         # An entry rests on the one who said it. What was said to the robot and what it answered is no evidence.
         for words,kept in (("保险丝断了",1),("备用的在哪",0),("在 3 号柜",0),("保险丝规格是 2 A",1)):
             with self.subTest(words):
                 before=self.count();self.read(talk._replace(mid=words),words,title="主题 "+words[:4]);self.assertEqual(self.count()-before,kept)
-        with L.notebook() as db:self.assertEqual((db.execute("SELECT witness FROM evidence ORDER BY source DESC").fetchall(),db.execute("SELECT mid,name,at FROM origins ORDER BY mid").fetchall()),
-            ([(L.digest("b"),),(L.digest("r"),)],[("om_2","李四",at),("om_5","小助2（机器人）",at)]))
+        with L.notebook() as db:self.assertEqual(db.execute("SELECT witness FROM evidence ORDER BY source DESC").fetchall(),[(L.digest("b"),),(L.digest("r"),)])
         # Of another robot alone it is only hearsay, and is shown as such.
         self.assertEqual(([r[1] for r in self.rows()],[r[1] for r in self.rows("pending")]),(["主题 保险丝断"],["主题 保险丝规"]))
         shown=L.context("保险丝");self.assertIn(L.HEARD+"主题 保险丝规",shown);self.assertNotIn(L.HEARD+"主题 保险丝断",shown)
@@ -145,9 +143,9 @@ class Learning(unittest.TestCase):
             done=[]
             with self.subTest(error),patch.object(L.time,"sleep"),patch.object(L,"process",side_effect=error) as read,patch.object(L.threading,"Timer") as timer:
                 for n in range(2):
-                    L.put(*(timer.call_args.args[2] if n and pauses else (L.Piece("m","group",None,"oc_1",at),lambda:done.append(1))));L.INBOX.join()
+                    L.put(*(timer.call_args.args[2] if n and pauses else (L.Piece("m","group",None,at),lambda:done.append(1))));L.INBOX.join()
                 self.assertEqual((read.call_count,[c.args[0] for c in timer.call_args_list],done),(6,pauses,over))
-                read.side_effect=None;L.put(L.Piece("m","dm",None,"",at),lambda:done.append(2));L.INBOX.join();self.assertEqual(done[-1],2)
+                read.side_effect=None;L.put(L.Piece("m","dm",None,at),lambda:done.append(2));L.INBOX.join();self.assertEqual(done[-1],2)
         # Nor when there is much to read at once.
         with patch.object(L,"INBOX",queue.Queue(1)),patch.object(L.threading,"Thread"),patch.object(L.threading,"Timer") as timer:
             for n in range(2):L.put(n)
@@ -188,7 +186,7 @@ class Learning(unittest.TestCase):
         self.assertEqual(([r[2] for r in self.rows()],self.rows("pending"),len(self.rows("superseded"))),([better+"3 A 的也行。"],[],3))
         # The id of an earlier version removes only that one and says so. The history goes with the last version.
         self.assertIn(self.rows()[0][0],L.manage("!遗忘 "+first[0]));L.manage("!遗忘 "+self.rows()[0][0])
-        with L.notebook() as db:self.assertEqual(db.execute("SELECT DISTINCT status,title,body FROM entries").fetchall()+db.execute("SELECT id FROM evidence UNION SELECT id FROM origins").fetchall(),[("forgotten","","")])
+        with L.notebook() as db:self.assertEqual(db.execute("SELECT DISTINCT status,title,body FROM entries").fetchall()+db.execute("SELECT id FROM evidence").fetchall(),[("forgotten","","")])
 
     def test_what_a_person_adopted_is_only_replaced_by_a_person(self):
         self.read(self.item("a",self.SAID),self.SAID,verdict="pending");(first,)=self.rows("pending");L.manage("!采纳 "+first[0])
@@ -254,139 +252,34 @@ class Learning(unittest.TestCase):
         for n in range(20):self.item("a",f"{n} "+"长"*1400,place=place)
         beside=L.written(L.beside(place,"",time.time()+9)[0]);self.assertTrue(4000<len(beside)<8600 and "T2" not in beside and len(L.TALKS)==3)
 
-    def wish(self,item,entry,words,title="",body="",verdict="publish",about="刚才说的那件事",last=True,items=()):
-        """What the readers see when somebody does not want something kept."""
-        seen=[]
-        def ask(rule,data):
-            seen.append(data)
-            if "drafts" in data:return {"decisions":[{"verdict":verdict if d["evidence"]=="withdrawn" else "publish"} for d in data["drafts"]]}
-            if "entries" in data:return {"entries":[{"id":entry,"wishes":["n1"],"title":title,"body":body}]}
-            return {"items":[dict(d,line=number(data,d.pop("words"))) for d in items],"wishes":[{"id":"","line":number(data,words),"said":words,"about":about}]}
-        L.process(item,ask,last);return seen
+    def test_who_has_said_it_can_have_it_taken_out_again(self):
+        """What somebody means is for the reader. That it is theirs, or that they look after all of it, is checked."""
+        for n,(who,gone) in enumerate((("a",1),("b",0),("pi",1))):
+            with self.subTest(who):
+                self.read(self.item("a",f"{self.SAID} {n}"),self.SAID,title=f"主题 {n}",body=f"保险丝断开会让第 {n} 路没有射频。");first=self.rows()[-1]
+                self.read(self.item("a",f"{self.SAID} {n}，更正"),self.SAID,title=f"主题 {n}",body=f"保险丝断开会让第 {n} 路和旁边一路没有射频。",known=first[0]);entry=self.rows()[-1]
+                before=len(self.rows("superseded"))
+                L.process(self.item(who,f"那个先别记 {n}"),lambda rule,data:{"items":[],"remove":[{"id":entry[0],"line":number(data,"先别记")}]})
+                self.assertEqual((entry in self.rows(),bool(self.witnesses(entry[0])),before-len(self.rows("superseded"))),(not gone,not gone,gone))
+        # Only a part of it: the rest stays with all who stand behind it, no earlier version keeps the part, and nobody has to agree to that.
+        self.read(self.item("a",self.SAID+"，功率 35 mW"),self.SAID,title="主题 9",body="保险丝断开会让第 9 路没有射频，功率 35 mW。");entry=self.rows()[-1];behind=self.witnesses(entry[0])
+        L.process(self.item("a","功率先别记"),lambda rule,data:{"items":[],"remove":[{"id":entry[0],"line":number(data,"先别记"),"title":"主题 9","body":"保险丝断开会让第 9 路没有射频。"}]})
+        rest=self.rows()[-1];self.assertEqual((rest[1:3],self.witnesses(rest[0])),(("主题 9","保险丝断开会让第 9 路没有射频。"),behind))
+        with L.notebook() as db:self.assertFalse(db.execute("SELECT 1 FROM entries WHERE body LIKE '%35 mW%'").fetchone())
+        # Told again, it is kept again. A broken answer is no loss of an entry.
+        self.read(self.item("a",self.SAID+" 0，可以说了"),self.SAID,title="主题 0",body="保险丝断开会让第 0 路和旁边一路没有射频。");entry=self.rows()[-1];self.assertEqual(entry[1],"主题 0")
+        for bad in ({"id":entry[0]},{"id":entry[0],"line":9},{"id":[entry[0]],"line":1},"x",None):
+            L.process(self.item("a",f"先别记 {bad}"),lambda rule,data:{"items":[],"remove":[bad]});self.assertIn(entry,self.rows())
 
-    def noted(self):
-        with L.notebook() as db:
-            return [(*w,[m for m, in db.execute("SELECT mid FROM held WHERE wish=? ORDER BY rowid",(uid,))]) for uid,*w in db.execute("SELECT id,who,every,place,said,about FROM wishes ORDER BY id").fetchall()]
-
-    def test_who_said_it_can_have_it_taken_out_again(self):
-        """In a message of its own, also in a group and also later. Few words are enough, and an Owner-level member can do it for others."""
-        for n,(who,said,group,gone) in enumerate((("a","先别记",0,1),("a","刚才那个先别记",1,1),("b","先别记",0,0),("b","刚才那个先别记",1,0),("pi","张三说的那个别外传",0,1),("pi","张三说的那个别外传",1,1),("a","谢谢你的说明",0,0))):
-            with self.subTest(n):
-                self.read(self.item("a",f"{self.SAID} {n}",person="张三",at=1797967800),self.SAID,title=f"主题 {n}",body=f"保险丝断开会让第 {n} 路没有射频。");entry=self.rows()[-1]
-                item=self.talk((who,"甲",said)) if group else self.item(who,said,person="甲")
-                seen=self.wish(item,entry[0],"没有说过" if said[0]=="谢" else "别");shown=[x for x in seen if "entries" in x]
-                # It has no word in common with the entry. The entries of others are not even shown.
-                self.assertEqual([e["heard"] for x in shown for e in x["entries"] if e["id"]==entry[0]],[[{"by":"张三","time":L.stamp(1797967800)}]] if gone else [])
-                self.assertEqual((entry in self.rows(),bool(self.witnesses(entry[0])),len(self.noted()) and self.noted()[-1][5]==[f"om_a{self.SAID} {n}"]),(not gone,not gone,bool(gone)))
-        # Given free later, it is kept again.
-        self.read(self.item("a",self.SAID+" 0，现在可以说了"),self.SAID,title="主题 0",body="保险丝断开会让第 0 路没有射频。");self.assertEqual(self.rows()[-1][1],"主题 0")
-        # Two can use the same words. Each of them has asked for it, and it goes if one of them has said it.
-        entry=self.rows()[-1]
-        L.process(self.talk(("b","李四","先别外传"),("a","张三","先别外传")),lambda rule,data:{"entries":[{"id":entry[0],"wishes":["n1","n2"]}]} if "entries" in data else {"items":[],"wishes":[{"line":n,"said":"先别外传"} for n in (1,2)]})
-        self.assertNotIn(entry,self.rows());self.assertEqual([(w[0],len(w[5])) for w in self.noted()[-2:]],[(L.digest("b"),0),(L.digest("a"),1)])
-        # The answer to a broken list is no loss of an entry.
-        entry=self.rows()[-1]
-        for bad in ({"id":entry[0]},{"id":[entry[0]],"wishes":["n1"]},{"id":entry[0],"wishes":["n2"]},{"id":entry[0],"wishes":"n1"},"x",None):
-            L.process(self.item("a",f"先别记 {bad}"),lambda rule,data:{"entries":[bad]} if "entries" in data else {"items":[],"wishes":[{"line":number(data,"先别记"),"said":"先别记"}]});self.assertIn(entry,self.rows())
-
-    def test_all_that_somebody_can_mean_is_looked_at(self):
-        """Not only the last ones: many things have been kept since then."""
-        for n in range(30):self.read(self.item("a",f"{self.SAID} {n}",person="张三"),self.SAID,title=f"主题 {n}",body=f"保险丝断开会让第 {n} 路没有射频。")
-        first=self.rows()[0]
-        self.read(self.item("r",self.SAID,"bot"),self.SAID,title="别的机器人",body="别的机器人说保险丝是 2 A 的。")
-        seen=self.wish(self.item("a","上午说的第一件先别外传",person="张三",to="第 0 路"),first[0],"先别外传")
-        self.assertEqual((len(seen[1]["entries"]),"被回复的消息：第 0 路" in seen[1]["talk"],[(w["id"],w["by"]) for w in seen[1]["wishes"]]),(31,True,[("n1","张三")]));self.assertNotIn(first,self.rows())
-        self.assertEqual(self.noted(),[(L.digest("a"),0,"","先别外传","刚才说的那件事",[f"om_a{self.SAID} 0"])])
-
-    def test_what_others_have_said_stays(self):
-        first,second,third="AOM 射频功率上限 2 W。","AOM 射频功率上限 2 W，+1 级偏转 12 mrad。","AOM 射频功率上限 2 W，+1 级偏转 12 mrad，效率 71%。"
-        def told():
-            """Three things on one topic: from a, from b, from a again. And c says the same once more."""
-            known="";L.DB.unlink(missing_ok=True);at=time.time()-100
-            for n,(who,name,body) in enumerate((("a","张三",first),("b","李四",second),("a","张三",third))):
-                self.read(self.item(who,f"{self.SAID} {body} {time.monotonic()}",person=name,at=at+n),self.SAID,title="AOM 参数",body=body,known=known);known=self.rows()[-1][0]
-            self.read(self.item("c",f"{self.SAID} {time.monotonic()}",person="王五"),self.SAID,title="AOM 参数",body=third,known=known,same=known)
-            return known
-        now=told();said="刚才那个效率先别外传";seen=self.wish(self.item("a",said,person="张三"),now,"先别外传","AOM 参数",second,about="效率")
-        self.assertEqual(([[h["by"] for h in e["heard"]] for e in seen[1]["entries"]],seen[2]["drafts"]),([["张三","李四","张三","王五"]],[dict(known=now,kind="memory",title="AOM 参数",body=second,wish="先别外传\n效率",evidence="withdrawn")]))
-        self.assertEqual((self.rows()[-1][2],self.witnesses(self.rows()[-1][0])),(second,{*map(L.digest,"abc")}))
-        with L.notebook() as db:self.assertEqual(db.execute("SELECT count(*) FROM entries WHERE body LIKE '%71%'").fetchone()[0],0)
-        # What is said about it from now on is heard at once.
-        rest=self.rows()[-1][0];better=second+"衍射效率要在 80 MHz 下测。"
-        self.read(self.item("b",self.SAID+"、80 MHz"),self.SAID,title="AOM 参数",body=better,known=rest);self.assertEqual(self.rows()[-1][2],better)
-        # Also in the same words as the wish.
-        now=told();more=dict(known=now,kind="memory",title="AOM 参数",body=better,words="80 MHz 下测",evidence="verified")
-        self.wish(self.item("a",said+"，要在 80 MHz 下测"),now,"先别外传","AOM 参数",second,items=[more]);self.assertEqual([r[2] for r in self.rows()],[better])
-        # If the second reader finds it still in there, it is read again. In the end nothing of the entry remains.
-        now=told();before=self.rows()
-        for body in (second,"x"*1801,second+"问 li@lab.org"):
-            with self.assertRaises(ValueError):self.wish(self.item("a",said+"啊"),now,"先别外传","",body,"reject",last=False)
-            self.assertEqual((self.rows(),self.noted()),(before,[]))
-        self.wish(self.item("a",said+"啊"),now,"先别外传","AOM 参数",second,"reject");self.assertEqual((self.rows(),self.rows("superseded")),([],[]))
-        # Who has only said the same has no part in it.
-        now=told();self.wish(self.item("c","我说的别记"),now,"我说的别记");self.assertEqual(self.rows()[-1][2],third)
-
-    def test_what_waits_beside_a_valid_entry_goes_alone(self):
-        self.read(self.item("a",self.SAID),self.SAID);self.read(self.item("a",self.SAID+"、AOM"),self.SAID,body="保险丝断开会让 AOM 没有射频输出，换 2 A 的。",known=self.rows()[0][0])
-        now=self.rows();self.read(self.item("b",self.SAID+"、3 A"),self.SAID,evidence="uncertain",body="保险丝断开会让 AOM 没有射频输出，换 3 A 的。",known=now[0][0]);(waits,)=self.rows("pending")
-        self.wish(self.item("b","先别记"),waits[0],"先别记");self.assertEqual((self.rows(),self.rows("pending"),len(self.rows("superseded"))),(now,[],1))
-
-    def shown(self,item,**answer):
-        seen=[];L.process(item,lambda rule,data:seen.append(data) or ({"decisions":[{"verdict":"publish"} for _ in data["drafts"]]} if "drafts" in data else {"entries":[]} if "entries" in data else {"items":[],**answer}));return seen
-
-    def test_a_wish_counts_until_it_is_lifted(self):
-        """However much is said after it, wherever something is said, and also after the robot has been started anew."""
-        here=dict(place="oc_1",person="张三",at=1797967800);free="刚才说的可以外传了"
-        def wishes(item,**answer):return self.shown(item,**answer)[0]["wishes"]
-        self.assertEqual(wishes(self.item("a","今天说的都先别外传",**here),wishes=[{"line":1,"said":"都先别外传","about":"张三 12-22 说的事"},{"line":2,"said":"没有这一条"},"x"]),[])
-        L.TALKS.clear();kept={"id":"1","by":"张三","for":"own","time":L.stamp(1797967800),"said":"都先别外传","about":"张三 12-22 说的事","here":True}
-        self.assertEqual((wishes(self.item("a","T2 实测 3.2 ms",**here)),wishes(self.item("a","T2 实测是 3.2 ms",person="张三",place="oc_2"))),([kept],[{**kept,"here":False}]))
-        # Somebody else can come to speak of it as well, wherever that is. It is not for them to lift.
-        self.assertEqual(wishes(self.item("b","T2 实测是 3.2 ms",place="oc_2")),[{**kept,"here":False}])
-        self.assertEqual(wishes(self.talk(("b","李四",free)),lifted=[{"id":"1","line":1}]),[kept])
-        self.assertEqual((wishes(self.item("a",free,place="oc_3",person="张三"),lifted=[{"id":"1","line":1}]),wishes(self.item("a","T1 实测 5 ms",**here))),([{**kept,"here":False}],[]))
-        # What somebody who looks after what all share has said counts for the words of all.
-        wishes(self.item("pi","新方案的事谁都别外传",person="老师"),wishes=[{"line":1,"said":"谁都别外传","about":"新方案"}])
-        self.assertEqual([(w["by"],w["for"],w["said"]) for w in wishes(self.item("b","新方案定了",place="oc_2"))],[("老师","all","谁都别外传")])
-        # However many there are, those of whoever speaks are seen, and the one that this may be about.
-        wishes(self.item("c","我下面说的先别记",place="oc_4"),wishes=[{"line":1,"said":"先别记","about":"以后的话"}])
-        for n in range(120):wishes(self.item("b",f"第 {n} 件别记",place="oc_4"),wishes=[{"line":number({"talk":L.written(L.beside("oc_4","",time.time()+9)[0])},f"第 {n} 件"),"said":"别记","about":f"第 {n} 件"+"长"*200}])
-        with L.notebook() as db:db.executemany("INSERT INTO wishes(who,name,every,place,said,about,at) VALUES('b','李四',0,'oc_4','别记',?,1)",[(f"第 {n} 件"+"长"*200,) for n in range(120)])
-        seen=[w["about"] for w in wishes(self.item("c","新方案",place="oc_5"))];self.assertEqual((seen[:2],len(seen)<100),(["以后的话","新方案"],True))
-
-    def test_what_may_be_told_now_is_kept_without_being_said_again(self):
-        """The messages stand in Feishu, and only which ones they are is noted. They are read again as they stand there."""
-        fact="T2 实测 3.2 ms、是 CPMG 测的";draft=dict(known="",kind="memory",title="T2",body="CPMG 实测 T2 为 3.2 ms。",evidence="verified")
-        def say(who,text,**answer):
-            with patch.object(L.threading,"Thread"):seen=self.shown(self.item(who,text,person="张三",place="oc_1"),**answer)
-            return seen,(None if L.INBOX.empty() else L.INBOX.get_nowait()[0])
-        say("a",fact+"、先别记",wishes=[{"line":1,"said":"先别记","about":"T2","left":[1,9,"x"]}])
-        self.assertEqual((say("b","可以记了",lifted=[{"id":"1","line":2}])[1],[w[5] for w in self.noted()]),(None,[["om_a"+fact+"、先别记"]]))
-        # What is left out later for the same wish belongs to it. A reader names it by the id it has.
-        seen,_=say("a","T1 实测 5 ms",wishes=[{"id":"1","left":[3]}]);self.assertEqual((seen[0]["wishes"][0]["id"],self.noted()[0][5][1:]),("1",["om_aT1 实测 5 ms"]))
-        # Whoever reads them in that conversation is told, and what other groups have not been read about yet is read at once.
-        self.assertEqual(({*L.withheld("oc_1")},L.withheld("oc_2"),L.hurry.call_count),({"om_a"+fact+"、先别记","om_aT1 实测 5 ms"},{},1))
-        L.TALKS.clear();_,again=say("a","可以记了",lifted=[{"id":"1","line":1}]);self.assertEqual((self.noted(),L.withheld("oc_1")),([],{}))
-        asked=[];now=L.line("om_1","a","human","张三",1797967800,fact+"，改过")
-        with patch.object(L,"fetch",lambda mids:asked.append(mids) or [now]):
-            seen=self.shown(again,items=[dict(draft,line=1)])
-        self.assertEqual((asked,re.sub(r"\[20.*?\] ","",seen[0]["talk"]).splitlines()),([["om_a"+fact+"、先别记","om_aT1 实测 5 ms"]],["1. 张三："+fact+"，改过","2. 已经取消的要求：先别记","    T2","3. 已读 张三：可以记了"]))
-        self.assertEqual(([r[2] for r in self.rows()],self.witnesses(self.rows()[0][0])),([draft["body"]],{L.digest("a")}))
-        # So does what had been kept already and was taken out again, whoever's chat the wish comes from. If nothing is there any more, nobody is asked.
-        self.wish(self.item("a","T2 那个别外传",place="oc_2"),self.rows()[0][0],"T2 那个别外传");self.assertEqual((self.rows(),self.noted()[0][5]),([],["om_1"]))
-        self.assertEqual(([*L.withheld("oc_1")],L.withheld("oc_2")),(["om_1"],{}))
-        _,again=say("a","T2 可以说了",lifted=[{"id":"1","line":2}])
-        with patch.object(L,"fetch",lambda mids:[]):self.assertEqual(self.shown(again),[])
-        # Many of them are read in parts.
-        with patch.object(L.threading,"Thread"):L.again(again,list(map(str,range(45))),[dict(said="",about="")],[now])
-        parts=[]
-        with patch.object(L,"fetch",lambda mids:parts.append(len(mids)) or []):
-            while not L.INBOX.empty():L.INBOX.get_nowait()[0].lines()
-        self.assertEqual(parts,[20,20,5])
+    def test_an_entry_is_known_by_what_was_said_before_as_well(self):
+        self.read(self.item("a",self.SAID,place="oc_1"),self.SAID);seen=[]
+        L.process(self.item("a","刚才那个先别记",place="oc_1"),lambda rule,data:seen.append([e["title"] for e in data["known"]]) or {"items":[]})
+        self.assertEqual(seen,[["AOM 驱动"]])
 
     def test_all_that_is_in_the_minutes_is_kept(self):
         facts=[f"第 {n} 路的上限是 {n+1} W" for n in range(11)]
-        self.shown(self.item("a","会议纪要\n"+"\n".join(facts)),items=[dict(line=1,known="",kind="memory",title=f"第 {n} 路",body=text+"，会上定的。",evidence="verified") for n,text in enumerate(facts)])
+        items=[dict(line=1,known="",kind="memory",title=f"第 {n} 路",body=text+"，会上定的。",evidence="verified") for n,text in enumerate(facts)]
+        L.process(self.item("a","会议纪要\n"+"\n".join(facts)),lambda rule,data:{"decisions":[{"verdict":"publish"}]*len(items)} if "drafts" in data else {"items":items})
         self.assertEqual(len(self.rows()),11)
 
     def test_a_preference_stays_with_its_owner(self):

@@ -124,6 +124,8 @@ pub(super) struct Client{
     calls:VecDeque<Call>,late:bool,
     /// What it writes at the moment, whether that is a call, and its last words beside a step.
     writing:String,tool:Option<&'static str>,say:String,
+    /// What it had written of an answer when the connection broke. Claude Code lets it go on there in a new message. `whole`: the last one has ended by itself.
+    half:String,whole:bool,
     /// The message that the last step was for, and words that Claude Code has not taken in yet.
     at:u64,unread:u64,
     way:cli::Way,
@@ -147,7 +149,7 @@ impl Client{
     }
     fn over(codex:bool,settings:&Value,role:String,tools:Vec<Value>,to:Box<dyn Write+Send>,from:mpsc::Receiver<Value>)->Self{
         Self{codex,settings:settings.clone(),role,tools,held:None,to,from,early:VecDeque::new(),errors:None,thread:String::new(),turn:String::new(),asked:0,
-            size:Size::default(),calls:VecDeque::new(),late:false,writing:String::new(),tool:None,say:String::new(),at:0,unread:0,way:cli::Way::default()}
+            size:Size::default(),calls:VecDeque::new(),late:false,writing:String::new(),tool:None,say:String::new(),half:String::new(),whole:true,at:0,unread:0,way:cli::Way::default()}
     }
     /// The model waits for the result of a call.
     pub(super) fn waits(&self)->bool{!self.calls.is_empty()}
@@ -391,15 +393,20 @@ impl Client{
                 let (event,delta)=(&msg["event"],&msg["event"]["delta"]);
                 match (event["type"].as_str(),delta["type"].as_str(),event["content_block"]["type"].as_str()){
                     // The model has read everything that was there.
-                    (Some("message_start"),..)=>self.late=false,
-                    (Some("content_block_start"),_,Some("text"))=>{self.writing.clear();self.tool=None}
+                    (Some("message_start"),..)=>{
+                        let text=std::mem::take(&mut self.writing);
+                        self.half=if self.tool.take().is_some()||self.whole{String::new()}else{text};
+                        (self.late,self.whole)=(false,false);
+                    }
+                    (Some("message_delta"),..)=>self.whole=!delta["stop_reason"].is_null(),
+                    (Some("content_block_start"),_,Some("text"))=>{self.writing=self.half.clone();self.tool=None}
                     (Some("content_block_start"),_,Some("tool_use"))=>{
                         if self.tool.is_none()&&!self.writing.trim().is_empty(){self.say=std::mem::take(&mut self.writing)}
                         self.writing.clear();
                         self.tool=event["content_block"]["name"].as_str().and_then(|n|tools::action(n.strip_prefix(PREFIX).unwrap_or(n)));
                         return Ok(Event::Calls)
                     }
-                    (Some("message_stop"),..)=>self.tool=None,
+                    (Some("message_stop"),..)=>if self.tool.take().is_some(){self.writing.clear()},
                     (_,Some("text_delta"),_)=>return self.write(delta["text"].as_str().unwrap_or("")),
                     (_,Some("input_json_delta"),_)=>return self.write(delta["partial_json"].as_str().unwrap_or("")),
                     _=>()
@@ -410,7 +417,7 @@ impl Client{
                 // It has ended without words that it still has to read, and would go on by itself.
                 if self.unread>0{return Err(INVALID.into())}
                 self.writing.clear();
-                return Ok(Event::Done(msg["result"].as_str().ok_or(INVALID)?.to_owned()))
+                return Ok(Event::Done(std::mem::take(&mut self.half)+msg["result"].as_str().ok_or(INVALID)?))
             }
             _=>()
         }
@@ -570,6 +577,21 @@ mod tests{
         assert!(!desk.client.waits());
         desk.step(None,"还有吗",&[json!({"id":5,"result":{"turn":{"id":"V"}}}),on("item/completed",json!({"item":{"type":"agentMessage","text":text}})),done],&mut seen).unwrap();
         assert_eq!(desk.sink.sent()[0]["method"],"turn/start");
+    }
+    #[test]fn an_answer_that_a_break_has_cut_in_two_is_whole(){
+        let event=|e:Value|json!({"type":"stream_event","parent_tool_use_id":null,"event":e});
+        let part=|kind:&str,text:&str|{
+            let delta=if kind=="text"{json!({"type":"text_delta","text":text})}else{json!({"type":"input_json_delta","partial_json":text})};
+            vec![event(json!({"type":"message_start","message":{}})),event(json!({"type":"content_block_start","content_block":{"type":kind,"name":"mcp__hermes__lab_host"}})),
+                event(json!({"type":"content_block_delta","delta":delta}))]};
+        let stop=event(json!({"type":"message_stop"}));
+        let whole=r#"{"to":0,"files":[],"value":"从头写"}"#;
+        for (kind,first,rest,value) in [("text",r#"{"to":0,"files":[],"value":"共振在 5 MHz。\"#,r#"n2. 加密。"}"#,"共振在 5 MHz。\n2. 加密。"),
+            ("text",r#"{"to":0,"files":[],"value":"共振在 "#,whole,"从头写"),("tool_use",r#"{"command":"Get-"#,"好了。","好了。")]{
+            let mut all=[vec![json!({"type":"user","isReplay":true})],part(kind,first),vec![stop.clone()],part("text",rest)].concat();
+            all.extend([event(json!({"type":"message_delta","delta":{"stop_reason":"end_turn"}})),stop.clone(),json!({"type":"result","result":rest})]);
+            assert_eq!(Desk::new(false).step(None,"问题",&all,&mut vec![]).unwrap()["value"],value);
+        }
     }
     #[test]fn claude_code_works_with_the_tools_of_hermes_in_one_turn(){
         let mut desk=Desk::new(false);
