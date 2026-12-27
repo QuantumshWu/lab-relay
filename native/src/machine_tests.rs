@@ -143,6 +143,10 @@ impl Drop for Robot{fn drop(&mut self){let _=fs::remove_dir_all(&self.dir);}}
     let mut said=Said::default();
     for _ in 0..500{said.add("[1.5, 2.5], 温".as_bytes(),2000)}
     assert!(said.cut&&said.text().starts_with("[1.5, 2.5], 温[1.5")&&(1990..=2000).contains(&said.text().len()));
+    // How much is missing counts all of it, also once the next line has pushed out what was left.
+    for _ in 0..200{said.add(&[b'x';1024],2000)}
+    said.add(b"\nsaved\n",2000);
+    assert_eq!(said.text(),"〔这里省略了约 208 KB。需要全部时让脚本写进文件〕\nsaved");
 }
 #[test] fn a_script_goes_on_like_in_a_window_and_the_next_one_finds_its_files(){
     let robot=Robot::new();

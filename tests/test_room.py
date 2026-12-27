@@ -289,12 +289,14 @@ class Room(unittest.IsolatedAsyncioTestCase):
         for _ in range(60):
             await asyncio.sleep(.02)
             if read.called:break
-        ident,lines,done=read.call_args[0]
-        self.assertEqual((ident,[(l[0],l[2]) for l in lines]),("oc_1",[("om_1","human"),("om_2",""),("om_3","")]))
+        ident,lines,done,before=read.call_args[0]
+        self.assertEqual((ident,[(l[0],l[2]) for l in lines],before),("oc_1",[("om_1","human"),("om_2",""),("om_3","")],[]))
         # As long as the learner has not read it, it comes again, also after a restart.
         here=room.at(self.box,"oc_1");read.reset_mock();here.later();await here.reading;self.assertEqual(len(read.call_args[0][1]),3)
         read.call_args[0][2]();read.reset_mock();here.later();await here.reading;self.assertFalse(read.called)
         await self.come(self.say("om_4","ou_b","修好了"));await here.reading;self.assertEqual([l[0] for l in read.call_args[0][1]],["om_4"])
+        # What was said before goes along, but only to be understood.
+        self.assertEqual([(head.split("] ")[1],text) for head,text in read.call_args[0][3]],[("张三","激光器 2 明天修"),("张三","小助 记得"),("小助（你）","好。")])
 
     async def test_the_learner_misses_nothing_of_a_long_time(self):
         """A robot reports every minute. What people said before that is read as well, piece by piece, and who was meant is known."""
@@ -304,6 +306,7 @@ class Room(unittest.IsolatedAsyncioTestCase):
         self.box.talks["oc_1"]=["chat","oc_1","group",NOW-600_000,NOW];here.later();await here.reading
         pieces=[c[0] for c in read.call_args_list];lines=[l for p in pieces for l in p[1]]
         self.assertEqual((len(pieces)>1,len(lines),[l[4] for l in lines[:2]]),(True,702,["李四 你负责下周的液氮","李四你负责下周的液氮"]))
+        self.assertEqual([len(p[3]) for p in pieces],[0]+[room.LINES]*(len(pieces)-1))
         # The second piece is read, the first one is not: both come again.
         pieces[1][2]();self.assertNotIn("learned oc_1",self.box.facts);pieces[0][2]();pieces[1][2]()
         self.assertEqual(self.box.facts["learned oc_1"][0],lines[len(pieces[0][1])+len(pieces[1][1])-1] and (NOW-400_000+(len(pieces[0][1])+len(pieces[1][1])-3)*500)/1000)
@@ -322,8 +325,8 @@ class Room(unittest.IsolatedAsyncioTestCase):
     async def test_an_answer_is_learned_with_the_day_and_the_people_of_its_question(self):
         row=self.box.note(self.say("om_1","ou_a","@_user_1 明天负责液氮",["李四"]));row.calls=("李四",)
         with mock.patch.object(learning,"enqueue") as put:
-            delivery.note(N(actor="ou_a",channel="group",checks="",person="张三"),N(mid="om_1",text="@李四 明天负责液氮",event=N(_labtwin_row=row)),"好。")
-        self.assertEqual((put.call_args[0][3],put.call_args[0][-1]),("李四 明天负责液氮",row.created/1000))
+            delivery.note(N(actor="ou_a",channel="group",checks="",person="张三"),N(mid="om_1",chat="oc_1",ctx={"thread_id":"omt_1"},text="@李四 明天负责液氮",event=N(_labtwin_row=row)),"好。")
+        self.assertEqual((put.call_args[0][3],*put.call_args[0][-2:]),("李四 明天负责液氮",row.created/1000,("oc_1","omt_1")))
 
     async def test_a_lost_request_does_not_end_the_learning(self):
         history,n=self.box.history,[]

@@ -32,7 +32,6 @@ from . import attachments,audience,caller,delivery,feishu_actions as office,feis
 log=logging.getLogger(__name__)
 LOOK=15  # Seconds that a step has to itself before new words come in between.
 NUMBER=itertools.count(1)
-PRIVATE=re.compile(r"(?i)app[_ ]?secret|password\s*[:=]|authorization\s*:|bearer\s|(?:sk-|ghp_|github_pat_)\S{10,}|<(?:think|analysis|tool_call)>|(?:^|\s)MEDIA\s*[:：]|/workspace/|\\Users\\")
 WRITING={"answer":"正在写回答","shell":"正在写脚本","host":"正在写电脑上的命令","mcp":"正在准备电脑上的 MCP 操作","report":"正在写报告","instrument":"正在准备仪器操作","computer":"正在给电脑上的子 agent 写任务",
          "feishu":"正在准备飞书操作","reference":"正在查阅资料"}
 RUNNING={"lab_shell":"正在运行命令","lab_computer":"正在电脑上操作","lab_host":"正在等这台电脑的结果","lab_mcp":"正在用电脑上的 MCP","lab_instrument":"正在等仪器程序的结果",
@@ -748,9 +747,7 @@ def control(turn,op="status"):
     return research.post("live",{"op":op,"token":turn.token,"rounds":rounds},4)
 
 
-def preview(text):
-    if not isinstance(text,str) or PRIVATE.search(text):return ""
-    return text.replace("@_all","＠_all")
+def preview(text):return delivery.clean(text) if isinstance(text,str) else ""
 
 
 def view(turn,m,state):

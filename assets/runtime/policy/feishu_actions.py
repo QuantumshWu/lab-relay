@@ -525,7 +525,6 @@ def execute(a,ctx):
         return {"reference_only":room.recent(ctx)}
     if op=="people":return people(a,ctx)
     if op=="scopes":return scopes()
-    if op=="background":return _background(a,ctx)
     if op=="jobs":return jobs(ctx)
     if op=="job":return job_of(ctx,a.get("task")).view()
     if op in ("wait","tell","drop"):

@@ -337,7 +337,7 @@ impl Said{
         for part in data.split_inclusive(|b|b"\r\n".contains(b)){
             self.open.extend_from_slice(part);
             let most=room-self.first.size;
-            if self.open.len()>most{self.open.truncate(most);self.cut=true}
+            if self.open.len()>most{self.gone+=self.open.len()-most;self.open.truncate(most);self.cut=true}
             if !part.ends_with(b"\r")&&!part.ends_with(b"\n"){continue}
             // The end of a line can consist of several signs, in UTF-16 with a zero between them.
             let more=self.back&&self.open.iter().all(|b|b"\r\n\0".contains(b));

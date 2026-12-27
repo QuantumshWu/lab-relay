@@ -199,7 +199,7 @@ def sandbox(ctx,order):
     from .feishu_actions import work_file
     program=Path(__file__).read_text("utf8")
     result=json.loads(run({"command":"mkdir -p .labtwin-read && cat > .labtwin-read/read.py <<'LABTWIN_END'\n"+program+
-        "\nLABTWIN_END\n/opt/hermes/.venv/bin/python -IB .labtwin-read/read.py "+shlex.quote(json.dumps(order,ensure_ascii=False)),"timeout":120},ctx=ctx,background=True))
+        "\nLABTWIN_END\n/opt/hermes/.venv/bin/python -IB .labtwin-read/read.py "+shlex.quote(json.dumps(order,ensure_ascii=False)),"timeout":120},ctx=ctx))
     found=re.search(r"LABTWIN_READ (\{.*\})",str(result.get("output") or ""))
     return json.loads(work_file(json.loads(found[1])["result"],ctx=ctx)) if found else {}
 

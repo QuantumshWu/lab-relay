@@ -115,7 +115,7 @@ class WorkspaceAPI(unittest.IsolatedAsyncioTestCase):
     async def test_background_uses_owner_and_replies_to_original(self):
         with patch.object(plugin,"run",return_value='{"status":0,"output":"ready"}') as run,patch.object(live,"remember"), \
              patch.object(actions,"execute",wraps=actions.execute),patch.object(actions,"api",return_value={}) as api:
-            job=actions.request({"op":"background","command":"echo ready"},ALICE)["started"]
+            job=actions._background({"command":"echo ready"},ALICE)["started"]
             for _ in range(100):
                 if actions.job_of(ALICE,job).delivered:break
                 await asyncio.sleep(.01)

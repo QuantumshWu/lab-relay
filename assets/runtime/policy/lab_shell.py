@@ -102,7 +102,7 @@ def on_admitted(platform="", text="", source=None, **kwargs):
                 return {"action":"handled","reply":"只有所有者或与 Owner 同级的成员可维护 Hermes。"}
             action=maintenance[1] or "status"
             command="labtwin "+action
-            result=json.loads(run({"command":command},direct=True,ctx=source))
+            result=json.loads(run({"command":command},ctx=source))
             detail=result.get("error") or result.get("output") or "操作未完成。"
             if action=="status":
                 status=Path("/run/labtwin/gateway-status.json")
@@ -140,7 +140,7 @@ def on_admitted(platform="", text="", source=None, **kwargs):
     try:
         # A stop finds it like all other work. Its result goes out from here.
         turn=delivery.find(source)
-        job=live.Job(source,"lab_shell",lambda job:run({"command":command,"timeout":180},direct=True,ctx=source),turn,m=turn and turn.first,about=command)
+        job=live.Job(source,"lab_shell",lambda job:run({"command":command,"timeout":180},ctx=source),turn,m=turn and turn.first,about=command)
         job.taken=True
         job.start()
         job.done.wait()

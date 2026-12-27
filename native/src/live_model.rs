@@ -21,7 +21,7 @@ fn partial(raw:&str)->Option<Value>{
     ["","}","\"}","]}","\"]}"].iter().find_map(|end|serde_json::from_str::<Value>(&format!("{raw}{end}")).ok())
 }
 
-/// Words for the card. Nothing that looks like a form, a private note or a key.
+/// What it says while it works, for the card. Nothing that looks like a form, a private note or a key.
 fn public(text:&str)->Option<String>{
     let s=text.trim();
     (!s.is_empty()&&!s.starts_with(['{','['])&&!s.contains("<think")&&!s.contains("MEDIA:")&&!workspace::looks_private(s)).then(||s.chars().take(6000).collect())
@@ -35,7 +35,8 @@ fn progress(raw:&str)->Option<Value>{
     if let Some(value)=step["value"].as_str().or(step["text"].as_str()){
         // The list of files is complete once the answer itself has begun.
         news["lines"]=json!(value.lines().count());news["files"]=step["files"].clone();
-        if let Some(s)=public(value){news["text"]=json!(s)}
+        // Like the finished answer: a path or a name in it is no reason to take it from the card again.
+        if !value.trim().is_empty(){news["text"]=json!(value.trim().chars().take(6000).collect::<String>())}
     }
     Some(news)
 }
@@ -483,9 +484,10 @@ mod tests{
         for raw in [r#"{"to"#,r#"{"to":1"#,"我先看一下",r#"["to"]"#,r#"{"text":"为谁"#]{assert_eq!(progress(raw),None,"{raw}")}
         // The answer to one of several messages goes out as a call.
         assert_eq!(progress(r#"{"to":3,"files":[],"text":"还差两"#),Some(json!({"action":"answer","to":3,"files":[],"lines":1,"text":"还差两"})));
-        for text in ["<think>a","{\\\"tool\\\":1}","MEDIA:/x"]{
-            assert_eq!(progress(&format!(r#"{{"to":0,"files":[],"value":"{text}"}}"#)).unwrap().get("text"),None,"{text}");
+        for text in ["[1] Smith, 2019","{a,b}","password=x","MEDIA:/x"]{
+            assert_eq!(progress(&format!(r#"{{"to":0,"files":[],"value":"{text}"}}"#)).unwrap()["text"],text);
         }
+        for (words,shown) in [("我先看一下",true),("<think>a",false),("{\"tool\":1}",false),("password=x",false)]{assert_eq!(public(words).is_some(),shown,"{words}")}
     }
 
     /// What we send, and a client that says what the test tells it.

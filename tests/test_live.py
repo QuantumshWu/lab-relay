@@ -328,7 +328,7 @@ class OnThePC(unittest.TestCase):
         self.turn.first.quiet=True;told=[]
         with patch.object(plugin,"run",return_value='{"status":0,"output":"5.2 MHz"}'),patch.object(live,"control",return_value={"to":0}),\
              patch.object(delivery,"send_background",side_effect=lambda *a:told.append(a) or True):
-            job=office.job_of(ASK,json.loads(office.tool({"request":'{"op":"background","command":"python fit.py"}'}))["started"])
+            job=office.job_of(ASK,office._background({"command":"python fit.py"},ASK)["started"])
             job.done.wait(3);self.until(lambda:job.taken)
         self.assertEqual((told,self.notes()),([],[]))
 
@@ -399,7 +399,9 @@ class OnThePC(unittest.TestCase):
         def card(pc):return live.view(self.turn,self.turn.first,{"step":{},"to":0,"say":{"0":"我先看激光器现在的失谐。"},"pc":{job.id:pc}})[0].split(" · 已用")[0].removesuffix("…")
         self.assertEqual(card({}),"我先看激光器现在的失谐。\n\n正在电脑上操作")
         self.assertEqual(card({"words":["现在是 7.5 MHz。","准备改成 5 MHz。"],"doing":"lab · set_detuning"}),"现在是 7.5 MHz。\n准备改成 5 MHz。\n\n正在电脑上操作（lab · set_detuning）")
-        self.assertEqual(card({"words":["password: abc"],"doing":""}),"我先看激光器现在的失谐。\n\n正在电脑上操作")
+        # The PC takes out what nobody may see. A path is no reason to show nothing, neither here nor in an answer that is being written.
+        self.assertEqual(card({"words":["表在 C:\\Users\\lab\\a.csv。"],"doing":""}),"表在 C:\\Users\\lab\\a.csv。\n\n正在电脑上操作")
+        self.assertEqual(live.view(self.turn,self.turn.first,{"step":{"to":0,"text":"表在 C:\\Users\\lab\\a.csv。\nMEDIA:/workspace/a.png\n"},"to":0})[0],"表在 C:\\Users\\lab\\a.csv。\n\n…")
 
 
 CONTROL=live.control

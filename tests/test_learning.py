@@ -1,5 +1,5 @@
 """What is kept for everybody: decided by two readers, never by single words. No model, no network."""
-import json,os,queue,sqlite3,sys,tempfile,threading,unittest
+import json,os,queue,sqlite3,sys,tempfile,threading,time,unittest
 from pathlib import Path
 from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"assets/runtime/policy"))
@@ -11,7 +11,7 @@ class Learning(unittest.TestCase):
     def setUp(self):
         folder=tempfile.TemporaryDirectory(ignore_cleanup_errors=True);self.addCleanup(folder.cleanup)
         for p in (patch.object(L,"DB",Path(folder.name)/"l.sqlite3"),patch.object(L,"INBOX",queue.Queue()),
-                  patch.object(L,"WORKER",None),patch.object(L,"GONE",[]),patch.dict(os.environ,LABRELAY_GATEWAY="1")):p.start();self.addCleanup(p.stop)
+                  patch.object(L,"WORKER",None),patch.object(L,"GONE",[]),patch.object(L,"TALKS",{}),patch.dict(os.environ,LABRELAY_GATEWAY="1")):p.start();self.addCleanup(p.stop)
 
     def read(self,item,quote,source="human",evidence="verified",verdict="publish",title="AOM 驱动",body="保险丝断开会让 AOM 没有射频输出。",
              known="",same="",kind="memory",during=lambda:0):
@@ -29,8 +29,8 @@ class Learning(unittest.TestCase):
     def witnesses(self,uid):
         with L.notebook() as db:return {x[0] for x in db.execute("SELECT witness FROM evidence WHERE id=?",(uid,))}
 
-    def item(self,who,text,channel="dm"):
-        with patch.object(L.threading,"Thread"):L.enqueue("om_"+who+text,who,channel,text)
+    def item(self,who,text,channel="dm",**more):
+        with patch.object(L.threading,"Thread"):L.enqueue("om_"+who+text,who,channel,text,**more)
         return L.INBOX.get_nowait()[0]
 
     def test_a_question_has_the_day_on_which_it_was_asked(self):
@@ -53,16 +53,20 @@ class Learning(unittest.TestCase):
 
     def test_what_has_the_form_of_a_secret_or_an_address_is_blanked(self):
         gap="[已隐去]"
-        for said,left in (("WiFi 密码是 atom1234，路由器在 3 号柜",f"WiFi 密码是 {gap},路由器在 3 号柜"),("wifi pwd: atom1234",f"wifi pwd: {gap}"),("密码 atom1234",f"密码 {gap}"),("Token:abcdefgh",f"Token:{gap}"),
+        for said,left in (("WiFi 密码是 atom1234，路由器在 3 号柜",f"WiFi 密码是 {gap}，路由器在 3 号柜"),("wifi pwd: atom1234",f"wifi pwd: {gap}"),("密码 atom1234",f"密码 {gap}"),("Token:abcdefgh",f"Token:{gap}"),
                           ("authorization: Bearer abc.def-ghi",f"authorization: Bearer {gap}"),("用 sk-proj-abcdefgh12 这个",f"用 {gap} 这个"),("eyJhbGciOiJIUzI1NiJ9.e30.x",gap),
                           ("-----BEGIN RSA PRIVATE KEY-----\nMIIE\n-----END RSA PRIVATE KEY-----",gap),("校验 "+"0a"*16,"校验 "+gap),
-                          ("我手机13812345678、有事打我",f"我手机{gap}、有事打我"),("138-1234-5678",gap),("身份证110101199003071234",f"身份证{gap}"),("110101 19900307 123X",gap),
+                          ("我手机13812345678、有事打我",f"我手机{gap}、有事打我"),("138-1234-5678",gap),("找我 １３８１２３４５６７８",f"找我 {gap}"),("身份证110101199003071234",f"身份证{gap}"),("110101 19900307 123X",gap),
                           ("地址是192.168.1.5",f"地址是{gap}"),("发到我邮箱lab.zhang@163.com",f"发到我邮箱{gap}"),("找 @小王 要",f"找 {gap} 要"),("ou_"+"3f"*16,gap),("数据在 D:\\data\\run3.csv",f"数据在 {gap}")):
             with self.subTest(said):self.assertEqual(L.scrub(said),left);self.assertFalse(L.safe(said))
         # Ordinary notation of a laboratory is none of that.
         for said in ("光功率 12mW@780nm、失谐 -15 MHz","透过率 98%@852nm、12mW@780.24nm","detection_time 改成 5 ms、position_x 的单位是 um","ion_trap.py 读 calibration_1227.csv","20261227_MOT_loading_rate_vs_detuning_run3.csv",
-                     "PIN 二极管加 5 V","token 的长度上限是 4096","密钥长度为 2048","password 对话框会卡住 LabVIEW","mask-alignment 用 task-scheduling 排队","扫 1200 1210 1220 1230 MHz","固件 1.2.3"):
+                     "PIN 二极管加 5 V","token 的长度上限是 4096","密钥长度为 2048","password 对话框会卡住 LabVIEW","mask-alignment 用 task-scheduling 排队","扫 1200 1210 1220 1230 MHz","固件 1.2.3",
+                     "原子数 2×10⁸，真空 3×10⁻¹⁰ mbar，½ 圈","拟合给出 3.213456789012345","扫 150 1000 2000 MHz 三个点"):
             with self.subTest(said):self.assertEqual(L.scrub(said),said);self.assertTrue(L.safe(said))
+        # A long run of letters takes no longer than its length. With the square of it this is a matter of minutes.
+        run="ACGT"*50000;before=time.monotonic()
+        self.assertEqual((L.scrub(run+" ab.c@d.com"),L.safe(run)),(run+" [已隐去]",True));self.assertLess(time.monotonic()-before,20)
 
     def test_the_reason_of_a_failure_is_no_answer(self):
         body=json.dumps({"choices":[{"message":{"content":"额度用完了。\n"+L.FAILED}}]}).encode()
@@ -70,6 +74,12 @@ class Learning(unittest.TestCase):
             __enter__=lambda s:s;__exit__=lambda s,*a:None;read=lambda s,n:body
         with patch.object(L.urllib.request,"build_opener",lambda *a:type("O",(),{"open":lambda s,*a,**k:Reply()})()):
             with self.assertRaises(ConnectionError):L.model("rule",{},True)
+
+    def test_a_quote_is_found_whatever_signs_the_reader_uses(self):
+        said="T2 实测 3.2 ms，是 CPMG 测的（10⁸ 个原子）";body="CPMG 实测 T2 为 3.2 ms。"
+        for n,(quote,kept) in enumerate(((said,1),("T2 实测 3.2 ms, 是 CPMG 测的(10⁸ 个原子)",1),("T2 实测 3.3 ms",0),("，，，，",0))):
+            with self.subTest(quote):
+                before=self.count();self.read(self.item(f"u{n}",said),quote,title=f"T2 {n}",body=body);self.assertEqual(self.count()-before,kept)
 
     def test_both_readers_have_to_agree(self):
         said="换掉保险丝以后射频输出恢复、示波器看过"
@@ -107,6 +117,10 @@ class Learning(unittest.TestCase):
         self.assertEqual(([r[1] for r in self.rows()],[r[1] for r in self.rows("pending")]),(["主题 保险丝断"],["主题 保险丝规"]))
         shown=L.context("保险丝");self.assertIn(L.HEARD+"主题 保险丝规",shown);self.assertNotIn(L.HEARD+"主题 保险丝断",shown)
         self.assertTrue(L.reference(self.rows("pending")[0][0]).startswith(L.HEARD))
+        # What was said before that is shown, and is no evidence either.
+        with patch.object(L.threading,"Thread"):L.overheard("oc_1",lines[1:2],lambda:0,[("[2026-12-22 09:59] 张三","下面说的\n先别外传"),("[2026-12-22 09:59] 王五","")])
+        item,seen=L.INBOX.get_nowait()[0],[];L.process(item,lambda rule,data:seen.append(data) or {"items":[dict(known="",kind="memory",title="不该有",body="张三说下面说的先别外传，所以不记。",quote="先别外传",source="human",evidence="verified")]})
+        self.assertEqual((len(seen),seen[0]["around"]),(1,"[2026-12-22 09:59] 张三：下面说的\n    先别外传"))
         # Nothing but questions to the robot: they have been read with their answers.
         with patch.object(L.threading,"Thread"):L.overheard("oc_1",lines[2:4],lambda:done.append(2))
         self.assertEqual((done,L.INBOX.empty()),([1,2],True))
@@ -204,8 +218,49 @@ class Learning(unittest.TestCase):
         with L.notebook() as db:db.execute("INSERT OR REPLACE INTO entries VALUES(?,?,?,?,?,?,?,?)",old)  # What that version writes still fits.
 
     def test_a_word_of_thanks_is_not_read(self):
-        with patch.object(L.threading,"Thread"):L.enqueue("om_1","ou_1","dm","谢谢")
-        self.assertTrue(L.INBOX.empty())
+        """As short a word can also be a wish, if the same person has said something just now."""
+        def asked(who,text):
+            seen=[];L.process(self.item(who,text),lambda rule,data:seen.append(data) or {"items":[]});return len(seen)
+        self.assertEqual(asked("a","谢谢"),0)
+        self.read(self.item("a",self.SAID),self.SAID)
+        self.assertEqual((asked("a","先别记"),asked("b","好的")),(1,0))
+        with L.notebook() as db:db.execute("UPDATE entries SET updated=updated-7200")
+        self.assertEqual(asked("a","多谢"),0)
+
+    def test_a_question_is_read_with_what_was_said_around_it(self):
+        place,at=("oc_1",""),time.time()-90
+        wish=self.item("a","下面说的先别外传。",person="张三",answer="好的。",at=at,place=place);self.item("b","另一段对话里的话",place=("oc_2",""))
+        fact=self.item("a","T2 实测 3.2 ms",person="张三",at=at+60,place=place);seen=[]
+        for item in (fact,wish):L.process(item,lambda rule,data:seen.append(data.get("around")) or {"items":[]})
+        self.assertEqual(seen,[f"[{L.stamp(at)}] 张三：下面说的先别外传。\n你：好的。",f"[{L.stamp(at+60)}] 张三：T2 实测 3.2 ms"])
+        for n in range(20):self.item("a",f"{n} "+"长"*1400,place=place)
+        self.assertTrue(4000<len(L.beside(place,""))<8000 and "张三" not in L.beside(place,"") and len(L.TALKS)==2)
+
+    def test_who_said_it_can_have_it_taken_out_again(self):
+        """In a message of its own, also in a group and also later."""
+        def wish(item,entry,quote):
+            seen=[];L.process(item,lambda rule,data:seen.append([e["id"] for e in data["known"]]) or {"items":[],"withdraw":[{"known":entry,"quote":quote}]});return seen[0]
+        said="刚才那个先别记";line=lambda who:[("om_"+who,who,"human","[10:00] "+who,said)]
+        def group(who):
+            with patch.object(L.threading,"Thread"):L.overheard("oc_1",line(who),lambda:0)
+            return L.INBOX.get_nowait()[0]
+        for n,(item,gone) in enumerate(((lambda:self.item("a",said),True),(lambda:group("a"),True),(lambda:self.item("b",said),False),(lambda:group("b"),False),(lambda:self.item("a","谢谢你的说明"),False))):
+            with self.subTest(n):
+                self.read(self.item("a",f"{self.SAID} {n}"),self.SAID,title=f"主题 {n}",body=f"保险丝断开会让第 {n} 路没有射频。");entry=self.rows()[-1]
+                self.assertEqual(entry[0] in wish(item(),entry[0],said),n not in(2,3))  # It has no word in common with the entry.
+                self.assertEqual((entry in self.rows(),bool(self.witnesses(entry[0]))),(not gone,not gone))
+        # What others had said about it before stands again, also when somebody else has added to his words since.
+        for added in (False,True):
+            title=f"镜架 {added}";self.read(self.item("b",self.SAID+title),self.SAID,title=title,body="镜架松了会让耦合效率下降。");first=self.rows()[-1]
+            self.read(self.item("a",self.SAID+title),self.SAID,title=title,body="镜架松了会让耦合效率下降，三号镜最常见。",known=first[0]);now=self.rows()[-1]
+            if added:self.read(self.item("c",self.SAID+title),self.SAID,title=title,body="镜架松了会让耦合效率下降，三号镜最常见，每周一查。",known=now[0]);now=self.rows()[-1]
+            self.assertNotEqual(now[0],first[0]);self.assertIn(now[0],wish(self.item("a",said+"，"+title),now[0],said+","))
+            self.assertEqual((self.rows()[-1][:3],self.witnesses(first[0]),self.witnesses(now[0])),(first[:3],{L.digest("b")},set()))
+            with L.notebook() as db:self.assertEqual(db.execute("SELECT count(*) FROM entries WHERE body LIKE '%三号镜%'").fetchone()[0],0)
+        # The answer to a broken list is no loss of an entry.
+        entry=self.rows()[-1]
+        for bad in ({"known":entry[0]},{"known":[entry[0]],"quote":said},"x",None):
+            L.process(self.item("b",f"{said} {bad}"),lambda rule,data:{"items":[],"withdraw":[bad]});self.assertIn(entry,self.rows())
 
     def test_a_preference_stays_with_its_owner(self):
         a,b="a"*64,"b"*64

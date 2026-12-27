@@ -228,7 +228,7 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
             line.put_nowait.assert_called_once()
         # A line for the program is no experience of the lab. A path is.
         with patch.dict(sys.modules,{"hermes_cli.commands":N(is_command_on_input=lambda name:name=="help")}),patch.object(inbox,"BOX",None),patch.object(inbox.learning,"enqueue") as kept:
-            for text in ("/help","!run ls","/data/run3.csv 里有什么"):d.note(self.t,N(mid="om_1",text=text,event=None),"好")
+            for text in ("/help","!run ls","/data/run3.csv 里有什么"):d.note(self.t,N(mid="om_1",chat="oc_1",ctx={},text=text,event=None),"好")
         self.assertEqual([c.args[3] for c in kept.call_args_list],["/data/run3.csv 里有什么"])
 
     async def asyncSetUp(self):

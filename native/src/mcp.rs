@@ -34,7 +34,7 @@ const WAS_UP:&str="It was up already, and Codex does not start such a one again.
 const OTHERS:Duration=Duration::from_secs(4);
 
 impl Line{
-    /// Ends the call that nobody waits for any more. That only goes together with the connection, which lets the servers close
+    /// Ends the call that nobody waits for any more. That only goes together with the connection and its servers, which lets go of
     /// their devices. If other calls still go through it, it stays open until they are over. `force`: whatever calls. Returns
     /// what runs all the same.
     fn end(&mut self,force:bool)->Vec<String>{
@@ -291,8 +291,7 @@ pub(super) fn serve(order:&Order,place:&Place,work:&Work,exit:&mut Value)->Res<V
         }
     };
     if !server.is_empty()&&(!v["error"].is_null()||!hold(&line.desk).up(server)){held(&mut v,&order.scope,&[server],Some(&line.desk))}
-    let mut asked=Vec::new();
-    hold(&line.desk).questions.retain(|(of,q)|{let own=of==server;if own{asked.push(q.clone())}!own});
+    let asked=hold(&line.desk).asked_by(Some(server));
     if !asked.is_empty(){v["server_asked"]=json!(asked)}
     let mut more=if v["result"].is_null()&&hold(&line.desk).brief.get(server)==Some(&true){BRIEF.to_owned()}else{String::new()};
     if line.fresh{v["new_connection"]=json!(true)}else if what=="list"{

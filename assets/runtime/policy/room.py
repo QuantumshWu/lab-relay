@@ -395,18 +395,21 @@ class Room:
             self.unread=0
             talk,known=self.box.talks.get(self.ident),mark()
             since=max(known or ((talk[3]-1)/1000 if talk else 0),time.time()-7*DAY)
-            try:lines=[l for l in await self.lines(since,pages=200) if l.at>since]
+            # What was said in the hour before goes along. A wish that something stays here can stand ahead of it.
+            try:lines=await self.lines(since-3600,pages=200)
             except Exception as e:
                 log.warning("What was said in a group is read later: %s",type(e).__name__)
                 self.unread=1
                 continue
+            before,lines=[l for l in lines if l.at<=since],[l for l in lines if l.at>since]
             answered={l.to for l in lines if l.me}
+            def said(l):return f"[{stamp(l.at)}] {l.name}",names(l.text,l.calls)
             while lines:
                 piece=some(lines,len(lines),learning.PIECE,2000)
                 lines=lines[len(piece):]
                 # The mark moves on piece by piece. One that could not be read stays before it.
                 def done(known=known,until=piece[-1].at):
                     if mark()==known:self.box.fact(key,until)
-                learning.overheard(self.ident,[(l.mid,l.who,"" if l.me or l.named or l.mid in answered else "bot" if l.robot else "human",
-                    f"[{stamp(l.at)}] {l.name}",names(l.text,l.calls)) for l in piece],done)
-                known=piece[-1].at
+                learning.overheard(self.ident,[(l.mid,l.who,"" if l.me or l.named or l.mid in answered else "bot" if l.robot else "human",*said(l)) for l in piece],done,
+                    [said(l) for l in last(before)])
+                known,before=piece[-1].at,before+piece
