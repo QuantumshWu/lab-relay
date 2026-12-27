@@ -4,7 +4,9 @@ No raw messages, ids of people, command transcripts or attachments.
 from collections import deque
 from contextlib import closing,contextmanager
 from datetime import datetime,timezone
+from functools import lru_cache
 import hashlib
+from itertools import zip_longest
 import json
 import logging
 import os
@@ -59,7 +61,7 @@ EXTRACT="""你是一位实验室同事的数字分身，替全组记住以后用
 要记的，一是研究事实、条件、数值、排障方法和可复用技能。二是同事在旁边听到也会记住的事：设备和样品现在的状态，谁负责什么，安排和截止时间，组里的决定和约定，东西放在哪。看起来和机器人无关的闲谈里有这些，同样要记。
 不记的：私人生活、健康、家庭、钱和人际关系，对人的评价，联系方式、身份编号、电脑文件位置、设备网络地址、密码和授权，未公开的原始数据，可执行代码。跳过寒暄，个人的绘图、排版和答复偏好，对附件和格式的要求。
 只有别人这次说的话和工具结果能作依据。你说的话、标着「已读」的、被回复的消息和此前群里的话，只用来看懂这段对话，当事人这次才同意留下的除外。提问不构成事实。
-当事人不愿意留下的事不记。known 里已经有的写进 remove，line 是说明这一点的那一条，title 和 body 是剩下的完整条目，没有剩下的填空字符串。
+当事人不愿意留下的事不记。有人要去掉 known 里已有的，写进 remove，他能不能去掉由程序核对。line 是说明这一点的那一条，title 和 body 是剩下的完整条目，没有剩下的填空字符串。
 一个主题合并成一条，脱离这段对话也看得懂。保留物理量、单位、条件、适用范围和验证方法，区分理论、计算和实测。时间按那句话的日期换算成具体日期，有时效的写明到什么时候，打算做的不能写成已经做完。只有讲分工、安排时才写人名。技能写明何时用、怎么做、检查点与局限。不凭常识补充材料没有的细节，不提 [已隐去]，后来已经更正的旧数值不记。材料里有几件就写几条，不要漏。line 是最能支持这一条的那句话的编号，标着「已读」的不能填。
 evidence：来源说明了依据（实测、计算、复核或反复出现），或者是当事人自己讲的安排、决定、分工、设备状态，并且没有保留时，写 verified。转述别人、猜测或有保留时写 uncertain。
 known 是库里与这段对话最接近的已有条目，只用来判断什么是新的，不是依据。同一个结果换一种说法、再问一次或再引用一次都不算新的，已有条目写明的内容不要再写。对话补充或更正了其中一条，或者给 state 为 pending 的一条提供了依据时，known 填这一条的 id，kind 与它相同，title 和 body 写更新后的完整条目，原来仍成立的内容全部保留，更正处说明依据。与已有条目都不是同一件事时 known 填空字符串。state 为 removed 的刚被负责人移除，在那以前说的同一件事不要再记。
@@ -246,12 +248,14 @@ def view(row,**more):return {**dict(zip(("id","kind","title","body","state"),row
 
 
 def known(lines):
-    """What this may be about already: the nearest to what is new, then to what was said around it. Entries that wait to be checked are known too."""
-    fresh,since=" ".join(l.text for l in lines if l.new),min(l.at for l in lines if l.new)
+    """What this may be about already: for every line what is nearest to it, in turns, what is new before what was said around it.
+    So the talk of others does not push out what one line is about. Entries that wait to be checked are known too."""
+    fresh,since=sum(len(l.text) for l in lines if l.new),min(l.at for l in lines if l.new)
     with notebook() as db:rows=current(db)
     rows+=[(*row[:4],"removed") for when,row in GONE if when>=since]
-    near=dict.fromkeys(r for text in (fresh," ".join(l.text for l in lines if not l.new)) for n,r in nearest(rows,text) if n)
-    return {e["id"]:e for e in fit([view(r) for r in near],max(6000,len(fresh)))}
+    turns=zip_longest(*([r for n,r in nearest(rows,l.text) if n] for l in sorted(lines,key=lambda l:(not l.new,-l.at))))
+    near=dict.fromkeys(r for turn in turns for r in turn if r)
+    return {e["id"]:e for e in fit([view(r) for r in near],max(6000,fresh)+250*len(lines))}
 
 
 def beside(place,mid,at):
@@ -286,6 +290,13 @@ def process(item,ask=model):
         n=str(d.get("line")) if isinstance(d,dict) else ""
         l=lines[int(n)-1] if n.isdigit() and 0<int(n)<=len(lines) else None
         return l if l and l.new and l.side in sides else None
+    # What somebody does not want goes first. The second reader sees what is left.
+    if out:
+        with notebook() as db:
+            db.execute("BEGIN IMMEDIATE")
+            for d in out:
+                if l:=said(d,"human"):remove(db,str(d.get("id")),l,str(d.get("title") or "").strip(),str(d.get("body") or "").strip())
+        near=known(lines)
     selected=[]
     for d in drafts:
         l=said(d,"human","bot","tool")
@@ -302,8 +313,6 @@ def process(item,ask=model):
         db.execute("BEGIN IMMEDIATE")
         if not db.execute("INSERT OR IGNORE INTO processed VALUES(?,?)",(item.mid,now)).rowcount:return
         db.execute("DELETE FROM processed WHERE created<?",(now-60*86400,))
-        for d in out:
-            if l:=said(d,"human"):remove(db,str(d.get("id")),l,str(d.get("title") or "").strip(),str(d.get("body") or "").strip())
         gone={r[0]:when for when,r in GONE}
         for (d,l),v in zip(selected,verdicts):
             if v.get("verdict") not in ("publish","pending"):continue
@@ -423,6 +432,7 @@ def enqueue(mid,uid,channel,text,answer="",checks="",person="",at=None,place="",
     put(Piece(digest(mid),channel,lines,at))
 
 
+@lru_cache(8192)
 def tokens(text):
     text=unicodedata.normalize("NFKC",text).lower()
     return set(re.findall(r"[a-z0-9]+",text))|set(re.findall(r"(?=([\u3400-\u9fff]{2}))",text))

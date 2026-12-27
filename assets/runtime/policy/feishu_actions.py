@@ -604,7 +604,8 @@ def request(a,ctx):
         raise Problem("给当前提问者的文件不用单独发送。把路径写进最后那条回答的 files，就会随回答发出。")
     result=execute(a,ctx)
     # The receipt also names the chat. For a private message that is the recipient's own chat.
-    return {"sent":True,"message_id":result.get("message_id")} if a["op"] in ("send","card","reply","file_send") else result
+    if a["op"] in ("send","card","reply","file_send"):return {"sent":True,"message_id":result.get("message_id")}
+    return result or {"done":True}  # Feishu has nothing to say about a deletion that went well.
 
 
 WHOLE=90_000  # Characters. Of a longer result Hermes only keeps the beginning.

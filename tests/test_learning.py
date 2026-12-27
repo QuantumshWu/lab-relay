@@ -275,6 +275,25 @@ class Learning(unittest.TestCase):
         self.read(self.item("a",self.SAID,place="oc_1"),self.SAID);seen=[]
         L.process(self.item("a","刚才那个先别记",place="oc_1"),lambda rule,data:seen.append([e["title"] for e in data["known"]]) or {"items":[]})
         self.assertEqual(seen,[["AOM 驱动"]])
+        # Also in a large notebook, while the others talk about things of which much is known.
+        with L.notebook() as db:
+            for n in range(300):db.execute("INSERT INTO entries VALUES(?,?,?,?,?,?,?,?)",(f"{n:016x}","memory",f"真空泵 {n}",f"第 {n} 台真空泵的换油安排和负责人，已经记在值班表里。"*4,f"memory:{n}","published","dm/human",n))
+        before=[L.line("om_said","a","human","张",time.time()-600,self.SAID,new=False)]
+        for others in (1,20):
+            talk=[("b","李",f"真空泵 {n} 的换油安排和负责人写在值班表里了") for n in range(others)]
+            L.process(self.talk(*talk,("a","张",f"刚才那个先别记 {others}"),*[(w,m,t+"，对吧") for w,m,t in talk],before=before),lambda rule,data:seen.append([e["title"] for e in data["known"]]) or {"items":[]})
+            self.assertIn("AOM 驱动",seen[-1])
+
+    def test_what_goes_is_gone_before_the_second_reader_looks(self):
+        """Somebody else says the other half of it again in the same talk. It does not bring back what was taken out."""
+        self.read(self.item("a",self.SAID+"，功率 35 mW"),self.SAID,title="主题",body="保险丝断开会让这一路没有射频，功率 35 mW。");(uid,*_),=self.rows();seen=[]
+        def ask(rule,data):
+            if "drafts" not in data:
+                return {"items":[dict(line=number(data,"我也看到"),known="",kind="memory",title="射频",body="保险丝断开会让这一路没有射频。",evidence="verified")],
+                        "remove":[{"id":uid,"line":number(data,"先别记"),"title":"主题","body":"保险丝断开会让这一路没有射频。"}]}
+            seen.extend(e["body"] for e in data["known"]);return {"decisions":[{"verdict":"publish","same":data["known"][0]["id"]}]}
+        L.process(self.talk(("a","张","功率先别记"),("b","李","保险丝断开就没有射频，我也看到了")),ask)
+        self.assertEqual((seen,[r[2] for r in self.rows()+self.rows("pending")]),(["保险丝断开会让这一路没有射频。"],["保险丝断开会让这一路没有射频。"]))
 
     def test_all_that_is_in_the_minutes_is_kept(self):
         facts=[f"第 {n} 路的上限是 {n+1} W" for n in range(11)]

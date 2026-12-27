@@ -67,7 +67,9 @@ class TestOffice(unittest.TestCase):
                     for more in ({},{"text":"ho"}):f.request({**action,**more},self.ctx)
                     f.request(action,{**self.ctx,"message_id":"om_next"})
                     one,two,three,four=(c.args[3]["uuid"] for c in api.call_args_list);self.assertEqual((one,len({one,three,four})),(two,3))
-                if op=="delete":self.assertEqual(api.call_args.args[0],"DELETE")
+                if op=="delete":
+                    self.assertEqual(api.call_args.args[0],"DELETE")
+                    with patch.object(f,"api",return_value={}):self.assertEqual(f.request(action,self.ctx),{"done":True})
     def test_identity_people_and_group_separation(self):
         self.assertEqual(f.request({"op":"identity"},self.ctx)["user_name"],"林")
         with patch.object(f,"api",side_effect=[
