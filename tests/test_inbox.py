@@ -378,12 +378,13 @@ class Inbox(unittest.IsolatedAsyncioTestCase):
         class Feishu:
             async def _process_inbound_message(self,**kw):self.got=kw["message"].content
             _handle_message_event_data=_is_duplicate=_dispatch_inbound_event=_ws_link_up=get_chat_info=_lookup_sender_name=None
-        inbox.install(Feishu);adapter=Feishu();adapter._parent_message_cache,adapter._message_text_cache={"om_0":"old","om_9":"other"},{"om_0":"old"};ask=mock.AsyncMock(return_value={"items":[{"body":{"content":"all of it"}}]})
+            def _on_reaction_event(self,kind,data):raise AssertionError("An emoji is no question")
+        inbox.install(Feishu);adapter=Feishu();adapter._on_reaction_event("im.message.reaction.created_v1",N());adapter._parent_message_cache={"om_0":"old","om_9":"other"};ask=mock.AsyncMock(return_value={"items":[{"body":{"content":"all of it"}}]})
         with mock.patch.object(inbox,"box",lambda _:N(ask=ask)):
             await adapter._process_inbound_message(message=N(message_type="interactive",content="{}",mentions=None,parent_id="om_0"),message_id="om_1",sender_id=None)
         self.assertEqual((ask.await_args[0],adapter.got),(("messages/om_1",),"all of it"))
-        # What it quotes can have changed as well since somebody quoted it first.
-        self.assertEqual((adapter._parent_message_cache,adapter._message_text_cache),({"om_9":"other"},{}))
+        # The pictures of what it quotes can have changed as well since somebody quoted it first.
+        self.assertEqual(adapter._parent_message_cache,{"om_9":"other"})
 
     async def test_a_stop_is_also_for_what_works_beside_the_waiting_messages(self):
         """The file of a new question is still on its way from Feishu. A script of an earlier answer works on, or none does."""

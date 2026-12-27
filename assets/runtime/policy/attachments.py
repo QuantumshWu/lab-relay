@@ -184,9 +184,10 @@ def save(ctx,name,data):
             if attempt==2:raise
 
 
-def held(file,data):
-    """What is still needed of a file that is stored now: its size, and the bytes of a picture."""
-    return len(data),data if Path(file).suffix.lower() in PICTURES else None
+def held(name,file,data):
+    """What is still needed of a file that is stored now: the name it came with, its size, and the bytes of a picture. Another
+    file of this name can be in the workspace already. Then it is stored under a new one."""
+    return simple(name),len(data),data if Path(file).suffix.lower() in PICTURES else None
 
 
 def size(n):
@@ -249,14 +250,14 @@ def view(ctx,files,pages="",region=None,known=None):
         try:rows=inspect(ctx,others,pages)
         except Exception:log.warning("A file could not be opened for a Feishu turn")
     for f in files:
-        name=Path(f).name
+        name,_,kept=known.get(f) or (Path(f).name,0,None)
         try:
             if f in others:
                 row=rows.get(f) or {"note":"没有打开。请用 shell 处理这个文件，或如实说明"}
                 label="文件 "+name+(f"（{row['facts']}）" if row.get("facts") else "")
                 text="\n".join(x for x in (*[m["title"]+" "+m["mark"] for m in row.get("media",[])],row.get("note")) if x)
                 entries.append((label,f,text));continue
-            data=known.get(f,(0,None))[1] or work_file(f,ctx=ctx)
+            data=kept or work_file(f,ctx=ctx)
             if region:
                 from PIL import Image,ImageOps
                 with DRAWING,ImageOps.exif_transpose(picture(data)) as im:
@@ -312,11 +313,12 @@ def named(name,data):
     return (name or time.strftime("%m%d-%H%M%S-")+secrets.token_hex(2))+ext
 
 
-def from_message(ctx,mid):
-    """All files of one message, or of the messages in a merged forward. Checked by the caller."""
+def from_message(ctx,mid,skip=0):
+    """The files of one message, or of the messages in a merged forward, without the first ones. Checked by the caller."""
     from .feishu_actions import api,cli,ident,Problem
     items=api("GET","im/v1/messages/"+ident(mid,"om_")).get("items") or []
-    wanted=[r for item in items for r in resources(item.get("msg_type"),(item.get("body") or {}).get("content"))]
+    skip=skip if isinstance(skip,int) and skip>0 else 0
+    wanted=[r for item in items for r in resources(item.get("msg_type"),(item.get("body") or {}).get("content"))][skip:]
     def fetch(resource):
         key,kind,name=resource
         try:
@@ -324,14 +326,15 @@ def from_message(ctx,mid):
                 # A child of a merged forward is only served under the id of the forward itself.
                 cli(["im","+messages-resources-download","--message-id",mid,"--file-key",ident(key),"--type",kind,"--output","./item","--as","bot"],cwd=temp)
                 data=next(p for p in Path(temp).iterdir() if p.is_file() and not p.is_symlink()).read_bytes()
-            file=save(ctx,named(name,data),data)
-            return file,held(file,data)
+            name=named(name,data)
+            file=save(ctx,name,data)
+            return file,held(name,file,data)
         except Exception as e:return None,(simple(name,"图片"),"",("没有取到："+str(e)) if isinstance(e,Problem) else "没有取到")
     # Every download starts a program and waits for Feishu. One after the other, six pictures took half a minute.
     with ThreadPoolExecutor(AT_ONCE) as pool:got=list(pool.map(fetch,wanted[:MANY]))
     files=[file for file,_ in got if file]
     entries=[row for file,row in got if not file]
-    if len(wanted)>MANY:entries.append((f"另有 {len(wanted)-MANY} 个附件","",f"一次最多取 {MANY} 个"))
+    if len(wanted)>MANY:entries.append((f"另有 {len(wanted)-MANY} 个附件","",f"一次最多取 {MANY} 个，attachment 带上 skip={skip+MANY} 接着取"))
     return files,{file:row for file,row in got if file},entries
 
 
@@ -339,7 +342,7 @@ def gathered(ctx,files,known,entries):
     """Pictures and recordings go straight to the agent. It opens every other file itself."""
     direct=[f for f in files if Path(f).suffix.lower() in PICTURES|SOUNDS][:MANY]
     shown=dict(zip(direct,view(ctx,direct,known=known))) if direct else {}
-    return [shown.get(f) or (f"文件 {Path(f).name}（{size(known[f][0])}）",f,"") for f in files]+entries
+    return [shown.get(f) or (f"文件 {known[f][0]}（{size(known[f][1])}）",f,"") for f in files]+entries
 
 
 def joined(ctx,files,known,entries):
@@ -363,7 +366,7 @@ def receive(ctx,event):
         try:
             data=Path(path).read_bytes()
             file=save(ctx,Path(path).name,data)
-            files.append(file);known[file]=held(file,data)
+            files.append(file);known[file]=held(Path(path).name,file,data)
         except Exception as e:entries.append((simple(Path(path).name),"","没有存入工作区："+(str(e) if isinstance(e,Problem) else "请稍后重发")))
         finally:
             if Path(path).parent.name.startswith("labtwin-in-"):shutil.rmtree(Path(path).parent,ignore_errors=True)

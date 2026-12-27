@@ -47,6 +47,10 @@ class TestOffice(unittest.TestCase):
         with patch.object(f,"api",return_value={"node":{"obj_type":"docx","obj_token":"d1"}}),patch.object(f,"cli",return_value={"content":"ok"}) as call:
             self.assertEqual(f.request({"op":"read","doc":"https://q.feishu.cn/wiki/T1"},self.ctx)["content"],"ok")
             self.assertIn("d1",call.call_args.args[0])
+            # What the tool cannot read is read as plain text, unless only a part of it was wanted.
+            call.side_effect=f.Problem("no")
+            f.request({"op":"read","doc":"https://q.feishu.cn/docx/d1"},self.ctx);self.assertEqual(f.api.call_args.args[1],"docx/v1/documents/d1/raw_content")
+            with self.assertRaises(f.Problem):f.request({"op":"read","doc":"https://q.feishu.cn/docx/d1","keyword":"x"},self.ctx)
             for bad in ("https://q.feishu.cn.other.invalid/wiki/T","file:///opt/data/.env","@/etc/hosts"):
                 with self.assertRaises(f.Problem):f.doc_id(bad)
     def test_deletion_sharing_and_send_are_scoped_and_single_use(self):
@@ -79,6 +83,8 @@ class TestOffice(unittest.TestCase):
             for flags in [{"as":"user"},{"input":"secret"},{"json":"@/opt/data/.env"},{"output-path":"x"}]:
                 with self.assertRaises(f.Problem):f.shortcut({"command":"base +record-upsert","flags":flags})
             run.assert_not_called()
+            # A folder of Feishu is none of this computer.
+            f.shortcut({"command":"base +record-upsert","flags":{"folder-token":"fld1"}});self.assertIn("--folder-token=fld1",run.call_args[0][0])
         f.SCOPE_FILE=ROOT/"assets/runtime/policy/feishu-scopes.json"
         manifest=json.loads(f.SCOPE_FILE.read_text())["scopes"]
         self.assertEqual(manifest["user"],[])

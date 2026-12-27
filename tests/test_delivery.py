@@ -220,7 +220,7 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
         for message,text in ((said,said),(r"C:\Users\me 不可用，请重试。","子 agent 当前不可用，请核对登录与额度。")):
             with self.assertRaises(p.CodingError) as e:ask({"action":"error","message":message},**coder)
             self.assertEqual(str(e.exception),text+"不要重复有副作用的任务。")
-        with patch.dict(os.environ,LABRELAY_GATEWAY="1"),patch.object(learning,"INBOX") as line,patch.object(learning,"chiefs"),patch.object(learning.threading,"Thread"):
+        with patch.dict(os.environ,LABRELAY_GATEWAY="1"),patch.object(learning,"INBOX") as line,patch.object(learning,"chief"),patch.object(learning.threading,"Thread"):
             question="实测 780 nm 激光的失谐为 2 MHz，记录下来。"
             for text in (said+hint,ask({"action":"error","code":"slow","message":"本机助手等待超时。"})[0]["content"]):learning.enqueue("om_1","ou_1","dm",question,text)
             line.put_nowait.assert_not_called()
@@ -243,7 +243,7 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
         async def asked(row):
             before,row.asked=row.asked,1
             return bool(before)
-        self.box=N(open=Rows(),go=AsyncMock(),finished=AsyncMock(),close=Mock(),carded=Mock(),waits=Mock(),rest=Mock(),ask_card=asked,renew=AsyncMock())
+        self.box=N(open=Rows(),go=AsyncMock(),finished=AsyncMock(),close=Mock(),carded=Mock(),waits=Mock(),rest=Mock(),ask_card=asked,renew=AsyncMock(),look_at=AsyncMock())
         base=type(sys)("gateway.platforms.base")
         class SendResult(N):
             def __init__(self,success,message_id=None,error=None):super().__init__(success=success,message_id=message_id,error=error)
@@ -484,6 +484,26 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
         with patch.object(d,"create_card",side_effect=[busy]*4+[N(success=False)]*3) as send:
             for n in range(9):other.retry_at=0;await d.status(self.bot,other,str(n))
             self.assertEqual((send.await_count,other.disabled),(7,True))
+
+    async def test_progress_stands_below_its_message_or_nowhere(self):
+        """Feishu refuses a reply to a message that was taken back. Hermes then puts it loosely into the chat."""
+        sent=[]
+        class Feishu:
+            send_final_ledgered=send=None;_app_id="cli_1"
+            async def _send_raw_message(self,*,chat_id,reply_to,uuid_value=None,**kw):
+                sent.append(reply_to)
+                return N(success=not reply_to,message_id="card",code=0 if not reply_to else 230011)
+            async def _feishu_send_with_retry(self,*,chat_id,msg_type,payload,reply_to,metadata):
+                r=await self._send_raw_message(chat_id=chat_id,reply_to=reply_to)
+                return r if r.success else await self._send_raw_message(chat_id=chat_id,reply_to=None)
+            def _finalize_send_result(self,r,_):return r
+        d.install(Feishu);bot=self.box.adapter=Feishu()
+        async def look(row):self.m.gone=True
+        self.box.look_at=look
+        for n in range(3):self.m.retry_at=0;await d.status(bot,self.m,str(n))
+        self.assertEqual((sent,self.m.card_id),(["incoming"],""))
+        self.assertIs(await d.say(bot,self.m,"",[]),True);self.assertEqual(sent,["incoming"])
+        await d.say(bot,self.m,"已设为 3 mW",[]);self.assertEqual(sent,["incoming"]*2+[None])  # The model has done something, and says so.
 
     async def test_image_only_no_progress_one_card(self):
         with patch.object(d,"upload",side_effect=key),patch.object(d,"create_card",return_value=success()) as send:

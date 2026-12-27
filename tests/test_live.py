@@ -179,6 +179,9 @@ class OnThePC(unittest.TestCase):
         self.assertEqual((said["report"],[f[-5:] for f in said["files"]],said["not_received"]),("扫完了",["a.csv"],["b.csv"]))
         job.result=said
         self.assertIn("这些文件没有收下，还在这台电脑的 D:/out：b.csv",job.view()["output"])
+        # What goes on there is told to everybody. What the PC explains to the model about its words is not for the chat.
+        job.result={"report":"扫完了","left_running":["watch.ps1"],"note":"left_running names what goes on"}
+        self.assertEqual([job.view(chat)["output"] for chat in (True,False)],["扫完了\n留在后台的这些还在运行：watch.ps1。","扫完了\nleft_running names what goes on\n留在后台的这些还在运行：watch.ps1。"])
 
     def notes(self):return [json.loads(r[0]) for r in self.store.do("select note from tasks").result()]
 
@@ -444,6 +447,14 @@ class Added(unittest.IsolatedAsyncioTestCase):
         live.hand_over(turn,request)
         return request["messages"][3:]
 
+    async def test_what_a_status_gives_rise_to_has_its_own_time(self):
+        """A card that finds its message gone lets a file go in, which takes longer than a status may."""
+        seen=[]
+        async def goes_on():seen.append((live.feishu_link.BRIEF.get(),live.delivery.BELOW.get()))
+        with live.feishu_link.brief(),live.delivery.below():
+            task=live.spawn(goes_on());self.assertTrue(live.feishu_link.BRIEF.get() and live.delivery.BELOW.get())
+        await task;self.assertEqual(seen,[(False,None)])
+
     async def test_any_wording_reaches_the_running_answer_once_under_a_number(self):
         runs,waits=self.turn("om_1"),self.turn("om_2",began=False,waits=True)
         said=["发图","谢谢","为什么用 RK4？","另一个任务：查文献","先别画了，改成 88 kHz","停在 88 kHz","停","停止。","stop","算了，不用算了",
@@ -690,7 +701,7 @@ class Added(unittest.IsolatedAsyncioTestCase):
         gate=threading.Event();self.addCleanup(gate.set);out=[]
         async def render(adapter,m,text,files):out.append((m.mid,text))
         earlier=self.turn("om_1",adapter="closed")
-        jobs=[live.Job(ASK,kind,lambda job:gate.wait(9) and '{"stopped":true,"still_running":["scan.exe (PID 7)"]}',earlier,m=earlier.first,slots=slots)
+        jobs=[live.Job(ASK,kind,lambda job:gate.wait(9) and '{"stopped":true,"still_running":["scan.exe (PID 7)"],"connection_closed":true,"ended_with_it":["log.ps1"]}',earlier,m=earlier.first,slots=slots)
               for kind,slots in (("lab_delegate",None),("lab_shell",None),("lab_mcp",None),("background",threading.BoundedSemaphore(1)),("lab_shell",N(acquire=lambda timeout:False)))]
         for j in jobs:j.start()
         await asyncio.sleep(.1)
@@ -701,7 +712,7 @@ class Added(unittest.IsolatedAsyncioTestCase):
             await delivery.deliver(self.bot,runs,"")
         self.assertTrue(all(j.done.is_set() for j in jobs) and jobs[4].result=={"error":"已结束，没有执行。"})
         self.assertEqual(len(out),2)  # Below the question and below the command.
-        self.assertTrue(all(t.startswith("已停止。已经完成的操作不会撤销。任务启动的这些程序还在运行：scan.exe (PID 7)。") for _,t in out),out)
+        self.assertTrue(all(t.startswith("已停止。已经完成的操作不会撤销。任务启动的这些程序还在运行：scan.exe (PID 7)。所用的 MCP 连接也关了，跟着结束的有：log.ps1。") for _,t in out),out)
         self.assertFalse((await self.write("/stop"))[0])
 
     async def test_a_card_only_shows_the_work_on_its_own_message(self):

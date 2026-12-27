@@ -44,7 +44,11 @@ WORK=contextvars.ContextVar("labtwin_work",default=None)  # The job that a threa
 
 
 def spawn(coro):
-    task=asyncio.create_task(coro)
+    """It goes on for itself. The short time limit of a status that has only given rise to it is not its own."""
+    free=contextvars.copy_context()
+    free.run(feishu_link.BRIEF.set,False)
+    free.run(delivery.BELOW.set,None)
+    task=free.run(asyncio.create_task,coro)
     BACKGROUND.add(task)
     def complete(f):
         BACKGROUND.discard(f)
@@ -447,7 +451,7 @@ class Job:
         if self.m and self.m.quiet and self.m.result is None:return forget(self)  # The robot has said nothing there.
         r,until=self.result,time.time()+inbox.KEPT
         with contextlib.suppress(Exception):remember(self)
-        text="任务 "+self.id+" · "+self.state+(" · 退出码 "+str(r["status"]) if "status" in r else "")+"\n"+str(self.view()["output"])
+        text="任务 "+self.id+" · "+self.state+(" · 退出码 "+str(r["status"]) if "status" in r else "")+"\n"+str(self.view(True)["output"])
         for n,seconds in enumerate(itertools.chain((5,15),itertools.repeat(60))):
             if self.taken:return  # The model has asked for it.
             if not office.authorized(self.ctx) or time.time()>until:return forget(self)
@@ -466,9 +470,12 @@ class Job:
         if said:forget(self)
         else:log.warning("Feishu does not take the result of a finished task. It stays in the list of tasks")
 
-    def view(self):
+    def view(self,chat=False):
+        """chat: for a person, who does not need what the PC explains to the model about its own words."""
         r=self.result or {}
-        said="\n".join(str(r[k]) for k in ("result","report","output","stderr","error","note") if r.get(k))
+        said="\n".join(str(r[k]) for k in ("result","report","output","stderr","error") if r.get(k))
+        if r.get("note") and not (chat and self.kind in ("lab_computer","lab_mcp")):said+="\n"+str(r["note"])
+        if beside:=besides([r]):said+="\n"+beside
         if left:=r.get("left_on_this_pc"):said+=f"\n还有 {left['files']} 个文件没有发过来，在这台电脑的 {r.get('folder')}"
         if r.get("not_received"):said+="\n这些文件没有收下，还在这台电脑的 "+str(r.get("folder"))+"："+"、".join(r["not_received"])
         if self.kind=="lab_computer" and self.state=="运行中":
@@ -493,6 +500,14 @@ def at_work(ctx):
     return [j for j in here(ctx) if j.state in ("排队中","运行中") and not j.done.is_set()]
 
 
+def besides(results):
+    """What else a person has to know of work on the PC: what still runs there, and what has ended with a connection."""
+    def named(key):return "、".join(list(dict.fromkeys(str(p) for r in results for p in r.get(key) or []))[:8])
+    runs,left,ended=named("still_running"),named("left_running"),named("ended_with_it")
+    return (("任务启动的这些程序还在运行："+runs+"。" if runs else "")+("留在后台的这些还在运行："+left+"。" if left else "")+
+        ("所用的 MCP 连接也关了"+("，跟着结束的有："+ended if ended else "")+"。仪器的输出可能随之关掉，也可能还开着，请核对。" if any(r.get("connection_closed") for r in results) else ""))
+
+
 async def stopped(jobs):
     """What is certain after a stop. The PC has a few seconds to confirm it. It ends what the robot itself does there. What was
     begun in another program, for example a scan of an instrument, belongs to that program."""
@@ -500,8 +515,7 @@ async def stopped(jobs):
     while not all(j.done.is_set() for j in jobs) and time.monotonic()<until:await asyncio.sleep(.1)
     if not all(j.done.is_set() for j in jobs):return "已经要求停止，但电脑还没有确认，上面的任务可能还在运行。请到电脑前核对。"
     outside=[j for j in jobs if j.kind in OUTSIDE]
-    runs=list(dict.fromkeys(str(p) for j in outside for p in (j.result or {}).get("still_running") or []))
-    return ("已停止。已经完成的操作不会撤销。"+("任务启动的这些程序还在运行："+"、".join(runs[:8])+"。" if runs else "")+
+    return ("已停止。已经完成的操作不会撤销。"+besides([j.result or {} for j in outside])+
         ("已经在别的程序里开始的事，例如仪器正在做的扫描，可能还在继续，要停它请直接说。" if outside else ""))
 
 

@@ -267,6 +267,9 @@ def install():
     install_gateway()
     from .inbox import install_recovery
     install_recovery()
+    from agent import repetition_guard
+    # Hermes takes a long answer that repeats itself for the loop of a weak model, and throws it away. It can be a table that somebody wants.
+    repetition_guard.is_repetition_dominated=lambda text:False
     from lark_oapi.core.http import transport
     from lark_oapi.ws import client
     install_feedback()

@@ -16,12 +16,14 @@ from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 import contextvars
 from dataclasses import dataclass, field
+import importlib
 import itertools
 import json
 import logging
 import os
 from pathlib import Path
 import sqlite3
+import sys
 import time
 from . import attachments,delivery,feishu_link,learning,live,room
 
@@ -194,6 +196,7 @@ class Box:
         self.asking={}
         self.back=None
         self.voices=OrderedDict()  # Which robot has sent a message.
+        self.records=OrderedDict()  # Forwarded records in words. They never change.
         self.gates={};self.judged={}  # When it was decided last who is to speak in a group.
         self.lines={}
         self.sending=set()
@@ -702,6 +705,20 @@ class Box:
         if code:raise (Deleted if code==230110 else ValueError)(f"Feishu answered {code}")
         return answer.get("data") or {}
 
+    async def says(self,mid):
+        """The words of one message, wherever it is asked for."""
+        return await room.told(self,(await self.ask("messages/"+mid,card_msg_content_type="user_card_content"))["items"])
+
+    async def record(self,mid):
+        """The words of a forwarded record. The talk of a group is read again and again."""
+        if mid not in self.records:
+            try:self.records[mid]=await self.says(mid)
+            except Exception as exc:
+                log.warning("A forwarded record cannot be read: %s",type(exc).__name__)
+                return f"[{room.KINDS['merge_forward']} {mid}]"
+            while len(self.records)>64:self.records.popitem(last=False)
+        return self.records[mid]
+
     async def rebuild(self,item,kind):
         """The event as which a message of the history would have come."""
         who=(item.get("sender") or {}).get("id") or ""
@@ -885,6 +902,9 @@ def install(cls):
     duplicate,process,dispatch,up=cls._is_duplicate,cls._process_inbound_message,cls._dispatch_inbound_event,cls._ws_link_up
     info,lookup=cls.get_chat_info,cls._lookup_sender_name
 
+    # An emoji below an answer is no message. Hermes would make a question of it, and one more of taking it away.
+    cls._on_reaction_event=lambda self,kind,data:None
+
     async def chat(self,chat_id):
         async def ask():
             self._chat_info_cache.pop(chat_id,None)
@@ -912,9 +932,8 @@ def install(cls):
     async def take(self,**kw):
         place=HERE.get()
         room.bare(kw["message"])
-        # A card changes while its answer is written. Hermes would go on quoting what it said when somebody quoted it first.
-        for kept in (self._parent_message_cache,self._message_text_cache):
-            for k in ("parent_id","upper_message_id","root_id"):kept.pop(getattr(kw["message"],k,None),None)
+        # A card changes while its answer is written. Hermes would go on taking the pictures it had when somebody quoted it first.
+        for k in ("parent_id","upper_message_id","root_id"):self._parent_message_cache.pop(getattr(kw["message"],k,None),None)
         if place:
             place.row.calls=tuple(x.name for x in getattr(kw["message"],"mentions",None) or [] if getattr(x,"name",None))
             box(self).meant(place,kw["message"],kw["sender_id"],kw.get("is_bot",False))
@@ -925,6 +944,13 @@ def install(cls):
                 kw["message"].content=item["body"]["content"] or kw["message"].content
             except Exception:log.warning("A forwarded card is only known in short")
         await process(self,**kw)
+
+    async def quote(self,mid):
+        """What a message answers is read like everything else that was said, and as it stands now."""
+        try:return await box(self).says(mid) or None
+        except Exception as exc:
+            log.warning("A quoted message cannot be read: %s",type(exc).__name__)
+            return None
 
     async def on(self,event):
         place=HERE.get()
@@ -939,6 +965,9 @@ def install(cls):
     cls._handle_message_event_data=arrive
     cls._is_duplicate=known
     cls._process_inbound_message=take
+    cls._fetch_message_text=quote
+    forwarded=getattr(sys.modules.get(cls.__module__),"__package__",None)
+    if forwarded:importlib.import_module(".adapter_merge_forward",forwarded).fetch_merge_forward_text=lambda adapter,mid:box(adapter).record(mid)
     cls._dispatch_inbound_event=on
     cls._ws_link_up=link_up
     cls.get_chat_info=chat

@@ -7,6 +7,7 @@ to have arrived. The progress and the final render of a message share a lock and
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import contextvars
 from dataclasses import dataclass, field
 import hashlib
@@ -24,6 +25,7 @@ from typing import Any
 log = logging.getLogger(__name__)
 FINAL = contextvars.ContextVar("labtwin_final_delivery", default=None)
 ONCE = contextvars.ContextVar("labtwin_once", default="")  # Names what is being sent. Feishu takes it only once an hour.
+BELOW = contextvars.ContextVar("labtwin_below", default=None)  # Set by below(): what Feishu has said last.
 GUARD = threading.RLock()
 # Same process as the adapter; the provider and work container have no handle.
 TURNS: dict[tuple[str, str], "Turn"] = {}
@@ -363,6 +365,15 @@ async def drawn(adapter,m,text):
     return m.formulas
 
 
+@contextlib.contextmanager
+def below():
+    """A card that shows progress stands below its message or not at all. When that is gone, Hermes would put it loosely into the
+    chat. Only what the model still has to say then may stand alone."""
+    cookie=BELOW.set([None])
+    try:yield
+    finally:BELOW.reset(cookie)
+
+
 async def create_card(adapter,m,payload,name="card"):
     adapter=link(adapter)
     cookie=ONCE.set(m.name(name))
@@ -402,7 +413,9 @@ async def show(adapter,m,payload):
     row=inbox.BOX.open.get(m.mid) if m.own and inbox.BOX else None
     found=row is not None and await inbox.BOX.ask_card(row)
     result=await create_card(adapter,m,payload)
-    if not result.success or not result.message_id:return result
+    if not result.success or not result.message_id:
+        if row is not None and not passing(result):await inbox.BOX.look_at(row)  # Often this is the first news that it was taken back.
+        return result
     m.card_id=result.message_id
     if row is not None:inbox.BOX.carded(m.mid,m.card_id)
     # Under its name Feishu gives back a card that was made before, with what it said then.
@@ -433,17 +446,18 @@ async def status(adapter,m,text,line=""):
     """What the card says until the answer is there. line stands in for a text that Feishu does not take."""
     from . import cards,feishu_link
     async with m.lock:
-        if m.quiet or m.finishing or m.disabled or m.shown==text or time.monotonic()<m.retry_at:return
+        if m.quiet or m.finishing or m.disabled or m.gone and not m.card_id or m.shown==text or time.monotonic()<m.retry_at:return
         known=True
         for words in dict.fromkeys((text,line or text)):
             try:
                 body=(cards.sheets(words,m.formulas)[0] if words==text else cards.bare(words))
-                with feishu_link.brief():result=await show(adapter,m,cards.card(body,cards.brief(words),open=True))
+                with feishu_link.brief(),below():result=await show(adapter,m,cards.card(body,cards.brief(words),open=True))
             except Exception:known=False;break
             if result.success:
                 m.shown,m.failures,m.refused=text,0,0
                 return
             if passing(result):known=False;break
+            if m.gone:return
         # Later again. Only a card that Feishu refuses is given up.
         m.failures+=1
         m.retry_at=time.monotonic()+min(30,2**m.failures)
@@ -543,7 +557,7 @@ def note(turn,m,answer):
         question,row=attachments.words(m.text),getattr(m.event,"_labtwin_row",None)
         channel="bot" if inbox.BOX and inbox.BOX.robot(turn.actor) else turn.channel
         if question and not live.command(question):learning.enqueue(m.mid,turn.actor,channel,room.names(question,row.calls) if row else question,answer,turn.checks,turn.person,row.created/1000 if row else None,m.ctx.get("thread_id") or m.chat,
-            attachments.tagged(m.text,"quoted"),attachments.tagged(m.text,"room note"))
+            attachments.tagged(m.text,"quoted"),getattr(m.event,"reply_to_message_id",None) or "",attachments.tagged(m.text,"room note"))
     except Exception:log.warning("Twin review unavailable for this turn")
 
 
@@ -815,7 +829,11 @@ def install(cls):
         if name:=ONCE.get():
             part=kw.get("payload") if name.endswith("#text") else ""
             uuid_value=hashlib.sha256(f"{self._app_id}|{name}|{reply_to}{part}".encode()).hexdigest()[:40]
-        return await raw(self,chat_id=chat_id,reply_to=reply_to,uuid_value=uuid_value,**kw)
+        said=BELOW.get()
+        if said and said[0] and not reply_to:return said[0]
+        response=await raw(self,chat_id=chat_id,reply_to=reply_to,uuid_value=uuid_value,**kw)
+        if said:said[0]=response
+        return response
 
     async def down(self):
         if inbox.stopping(self):
