@@ -21,47 +21,36 @@ def docker(args):
     assert args[:2] == ["--host", "npipe:////./pipe/docker_engine"]
     args = args[2:]
     if args[0] == "info":
-        print("linux|Docker Desktop")
+        print("linux|Docker Desktop|29.1.0")
+    elif args[0] == "version":
+        print("amd64")
     elif args[:2] == ["compose", "version"]:
         print("2.35.1")
-    elif args[:2]==["image","inspect"]:
-        label=(HOME/"assets/image/Dockerfile").read_text(encoding="utf8").split('io.labrelay.runtime="')[1].split('"')[0]
-        release=json.loads((HOME/"assets/image/channel.json").read_text(encoding="utf8"))
-        print(f"linux|amd64|{label}|bundled-v1|[/opt/hermes/docker/entrypoint-dispatch.sh]|1.0.4-2.0.1-r13|{release['digest']}")
-    elif args[0] == "ps":
-        assert "label=com.docker.compose.project=labrelay-journey-film" in args
+    elif args[:2] == ["image", "inspect"]:
+        print(json.loads((HOME/"assets/image/channel.json").read_text(encoding="utf8"))["digest"]+"|amd64")
+    elif args[0] == "ps" and "label=com.docker.compose.project=labrelay-journey-film" in args:
         if (HOME / "running").exists():
-            print(f"{'a'*64}|running|hermes|False|{TARGET}|{TARGET/'compose.yaml'}")
+            print(f"{'a'*64}|running|robot|False|{TARGET}|{TARGET/'compose.yaml'}")
+    elif args[0] == "ps":
+        assert "label=io.labtwin.job=labrelay-journey-film" in args
+    elif args[0] == "inspect":
+        print("2030-01-01T00:00:00Z")
     elif args[0] == "logs":
-        print("[Feishu] Connected in websocket mode")
-        print("inbound message: platform=feishu user=placeholder")
-        print("[Feishu] message sent")
+        print("Feishu: connected")
     else:
         assert Path.cwd() == TARGET and args[0] == "compose"
         assert "labrelay-journey-film" in args
-        if args[-2:] == ["pull", "hermes"]:
-            mark("docker:pull")
-        elif args[-3:] == ["hermes", "setup", "model"]:
-            mark("docker:setup")
-        elif "plugins" in args:
-            plugin = TARGET / "state/plugins/feishu"
-            plugin.mkdir(parents=True, exist_ok=True)
-            (plugin / "plugin.yaml").write_text("name: feishu\nversion: 2.0.1\n")
-            mark("docker:plugin")
-        elif args[-1] == "/opt/lab/policy/bind_feishu.py":
+        if args[-1] == "/opt/lab/policy/bind_feishu.py":
             with (TARGET / "state/.env").open("a", encoding="utf8") as f:
                 f.write("\nFEISHU_APP_ID=fake-application\nFEISHU_APP_SECRET=fixture-placeholder\n")
             mark("docker:feishu")
-        elif args[-1] == "--check":
-            assert "ou_fixture" in (TARGET / "state/.env").read_text()
-            print("LABRELAY_OK")
+        elif args[-2:] == ["/opt/lab/policy/robot.py", "--check"]:
             mark("docker:check")
         elif "up" in args:
             (HOME / "running").touch()
             mark("docker:start")
         else:
             raise AssertionError("Unsupported fixture request")
-
 
 
 def cli(args):
@@ -89,10 +78,10 @@ def cli(args):
     response(req,{"thread":{"id":"test"},"model":"fixture","approvalPolicy":"on-request","sandbox":{"type":"workspaceWrite"}})
     req=receive();assert req["method"]=="turn/start"
     prompt=req["params"]["input"][0]["text"]
-    assert "docker" in prompt and "guard.py --check" in prompt and "LABRELAY_OK" in prompt
+    assert "docker" in prompt and "robot.py --check" in prompt
     assert all(item in prompt for item in ["--instance-status", "--prepare-image --confirmed", "--check-host", "instance_dialog", "inspect_instance"])
-    for token in ["{{ROOT}}","{{ARCHIVE}}","{{LAUNCHER}}","{{ID}}","{{IMAGE}}","{{REGISTRY}}"]:assert token not in prompt
-    assert "journey-film" in prompt and "ghcr.io/quantumshwu/labrelay-hermes-feishu:" in prompt
+    for token in ["{{ROOT}}","{{ARCHIVE}}","{{LAUNCHER}}","{{ID}}","{{PROJECT}}","{{IMAGE}}","{{REGISTRY}}"]:assert token not in prompt
+    assert "journey-film" in prompt and "ghcr.io/quantumshwu/labrelay-hermes-feishu@sha256:" in prompt
     assert "run_action" not in prompt and "SKILL.md" not in prompt[:50]
     mark("prompt:ready")
     resumed=(HOME/"paused").exists()
@@ -110,7 +99,7 @@ def cli(args):
         return r["result"]
     def gui(name,/,**a):
         r=server("item/tool/call",tool="labrelay_"+name,arguments=a,callId=name)
-        assert r["success"],name
+        assert r["success"],(name,r)
         mark("ui:"+name)
         return json.loads(r["contentItems"][0]["text"])
     def text(t):
@@ -142,9 +131,9 @@ def cli(args):
         raise AssertionError("Expected cancellation")
     (HOME/"docker_install").touch();(HOME/"docker_start").touch()
     text("我已核对断点，将继续准备 Docker。")
-    end(command("docker image inspect ghcr.io/quantumshwu/labrelay-hermes-feishu:1.0.4-2.0.1-r13"))
-    cfg=gui("configure_robot",name="本地配置测试",domain="光学测量",effort="medium")
-    assert cfg["domain"]=="光学测量" and cfg["settings"]["effort"]=="medium"
+    end(command("docker image inspect labtwin"))
+    cfg=gui("configure_robot",name="本地配置测试",effort="medium")
+    assert cfg["name"]=="本地配置测试" and cfg["settings"]["effort"]=="medium"
     for op in ("setup","feishu","access"):
         assert gui("instance_dialog",action=op)["approved"];mark("dialog:"+op)
     assert gui("instance_dialog",action="publish",notes="本地试点样品测量值 37 Ω。")["version"]==3
@@ -152,8 +141,8 @@ def cli(args):
     assert "单位换算" in (TARGET/"published/SOUL.md").read_text(encoding="utf8")
     assert json.loads((TARGET/"assistant.json").read_text(encoding="utf8"))["settings"]["effort"]=="medium"
     mark("knowledge:two-reviews")
-    end(command("docker compose run --rm hermes /opt/hermes/.venv/bin/python /opt/lab/policy/guard.py --check"))
-    end(command("docker compose up -d hermes"))
+    end(command("docker compose run --rm robot /opt/lab/policy/robot.py --check"))
+    end(command("docker compose up -d robot"))
     assert gui("confirm_delivery")["approved"]
     gui("show_report",text="隔离测试报告。已核对模拟消息与资料，真实收发仍需在飞书端确认。")
     gui("update_step",index=1,state="done",detail="隔离验证完成")
@@ -169,5 +158,5 @@ if __name__=='__main__':
         else:raise AssertionError("unknown binary")
     except Exception as e:
         import traceback
-        mark("error:"+str(type(e).__name__)+":"+str(traceback.extract_tb(e.__traceback__)[-1].lineno))
+        mark(f"error: {e!r} in line {traceback.extract_tb(e.__traceback__)[-1].lineno}, asked with {sys.argv[1:]} in {Path.cwd()}"[:900])
         raise

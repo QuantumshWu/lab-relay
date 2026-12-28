@@ -73,12 +73,14 @@ RECEIVER = r'''
 '''
 
 
-def build(tmp, pilot=False, study_all=False, review_size=0, team=False):
+def build(tmp, pilot="", study_all=False):
+    """`pilot` names another test that uses this build with the real programs of the PC: chooser, study, study-claude, study-live."""
     win.require(tmp.is_dir() and not any(tmp.iterdir()), "Need a fresh temporary directory")
     project = ROOT
     tools = Path(os.getenv("ZLC_V3_TOOLS", project.parent / "Zou_lab_control_v3" / ".tools"))
     cache = Path(os.getenv("CARGO_TARGET_DIR") or Path(os.environ["LOCALAPPDATA"]) / "LabRelay-build/target")
-    release = cache / "x86_64-pc-windows-msvc/release"
+    # The latest build of cargo gives the packages. A trial build is a debug one, because a release needs the published image.
+    release = max(cache.glob("x86_64-pc-windows-msvc/*/deps"), key=lambda x: x.stat().st_mtime).parent
     deps = release / "deps"
     src = tmp / "native/src"
     shutil.copytree(project / "native/src", src)
@@ -133,9 +135,7 @@ pub fn candidates(kind: Kind) -> Vec<PathBuf> {
 }
 ''' + text[tail:]
     path.write_text(text, encoding="utf8")
-    # For the opt-in pilot use the real adapters with an isolated home. The
-    # local agent's model is a deterministic loopback server and the gateway
-    # has no external network. The installer code is unreachable in both.
+    # The others use the real adapters with an isolated home. The installer code is unreachable in both.
     if pilot:
         for module in ("windows/docker.rs", "windows/clients.rs"):
             shutil.copyfile(project / "native/src" / module, src / module)
@@ -150,14 +150,13 @@ pub fn assert_fixture(){
     }
 }
 """
-        if pilot in ("live","study-live"):
+        if pilot=="study-live":
             # CLI authentication can come from the installed profile in an opt-in
             # live probe. Its Memory/Skills are never part of the fixture library.
             conversations=src/"conversations.rs"
-            if pilot=="study-live":
-                # Never enumerate the operator's own local session directories.
-                body=conversations.read_text(encoding="utf8")
-                conversations.write_text(body.replace('if args["local"]==true{local(&mut skipped)}','if false{local(&mut skipped)}'),encoding="utf8")
+            # Never enumerate the operator's own local session directories.
+            body=conversations.read_text(encoding="utf8")
+            conversations.write_text(body.replace('if args["local"]==true{local(&mut skipped)}','if false{local(&mut skipped)}'),encoding="utf8")
             scanner=src/"materials.rs"
             scanner.write_text(scanner.read_text(encoding="utf8").replace('("CODEX_HOME",".codex")','("LABTWIN_EMPTY_TEST_HOME",".codex")'),encoding="utf8")
             code=code.replace('["LABRELAY_HOME", "CODEX_HOME", "USERPROFILE"]','["LABRELAY_HOME", "USERPROFILE"]')
@@ -188,20 +187,17 @@ fn open_portal(url:&str)->bool{
     # The driver clicks real controls. Only a one-way trace is added to IPC.
     if pilot:
         core=(ROOT/"tests/journey.js").read_text(encoding="utf8").split("  try{\n    if(resumed)")[0]
-        script = "tests/study_live.js" if pilot=="study-live" else "tests/study.js" if pilot in ("study","study-claude") else "tests/chooser.js" if pilot=="chooser" else "tests/quick.js" if pilot in ("quick","live","quick-claude") else "tests/pilot.js"
+        script = "tests/study_live.js" if pilot=="study-live" else "tests/chooser.js" if pilot=="chooser" else "tests/study.js"
         if pilot in ("study","study-claude"):core+="  const includeChats="+("false" if study_all else "true")+";\n"
         if pilot=="study-live":core+="  const chatProof="+("true" if study_all else "false")+";\n"
-        if review_size:
-            assert pilot=="live" and type(review_size) is int and 0<review_size<=1500
-            core+="  const reviewCount="+str(review_size)+";\n"
-        (src/"journey.js").write_text(core+("  const fullTest=true\n" if pilot=="full" else "")+(ROOT/script).read_text(encoding="utf8").replace("PILOT_ID","pilot-"+tmp.name[-12:]).replace("PILOT_ASSISTANT","Claude Code" if pilot in ("quick-claude","study-claude") else "Codex"),encoding="utf8")
+        (src/"journey.js").write_text(core+(ROOT/script).read_text(encoding="utf8").replace("PILOT_ID","pilot-"+tmp.name[-12:]).replace("PILOT_ASSISTANT","Claude Code" if pilot=="study-claude" else "Codex"),encoding="utf8")
     else:
         shutil.copyfile(ROOT / "tests/journey.js", src / "journey.js")
     path = src / "main.rs"
     text = path.read_text(encoding="utf8")
     # Fix the otherwise random ID and seed the same synthetic notes as before.
-    testid="pilot-"+tmp.name[-12:] if pilot else "journey-film"
-    seed={"name":"" if pilot=="quick" and team else "林同学的实验助手","id":testid,
+    testid="pilot-"+tmp.name[-12:] if pilot else INSTANCE
+    seed={"name":"林同学的实验助手","id":testid,
           "notes":"Sample R81 measured 37 ohm." if pilot else ""}
     text=text[:text.index("fn draft()->Value")]+"fn draft()->Value{json!("+json.dumps(seed,ensure_ascii=False)+")}\n"+text[text.index("fn run(op:"):]
     needle = ".with_ipc_handler(move|msg|{"
@@ -214,7 +210,7 @@ fn open_portal(url:&str)->bool{
         body=system.read_text(encoding="utf8")
         win.require(body.count(old)==1,"Review the test data directory")
         system.write_text(body.replace(old,'PathBuf::from(env!("JOURNEY_ROOT")).join("LOCALAPPDATA/LabTwin")'),encoding="utf8")
-    if pilot is True or pilot is False or pilot=="full":
+    else:
         # Operator fixtures start from their own pre-existing synthetic instance.
         # Ordinary chat no longer creates an instance as a side effect.
         text=text.replace("fn boot()->Result<(),String>{",'''fn boot()->Result<(),String>{
@@ -236,8 +232,8 @@ fn open_portal(url:&str)->bool{
         return Err("QA: deployed locally".into())
     }
 """),encoding="utf8")
-    init = r'''.with_initialization_script(&format!("const journeyFixture=true,resumed={},postpone={};\n{}",
-            std::env::var_os("JOURNEY_RESUME").is_some(),std::env::var_os("JOURNEY_POSTPONE").is_some(),include_str!("journey.js")))'''
+    init = r'''.with_initialization_script(&format!("const journeyFixture=true,resumed={};\n{}",
+            std::env::var_os("JOURNEY_RESUME").is_some(),include_str!("journey.js")))'''
     path.write_text(text.replace(needle, init + needle + RECEIVER), encoding="utf8")
     fixture = tmp / "journey_fixture.py"
     shutil.copyfile(ROOT / "tests/journey_fixture.py", fixture)
@@ -247,84 +243,14 @@ fn open_portal(url:&str)->bool{
             "x86_64-pc-windows-msvc", "-C", "target-feature=+crt-static",
             "-C", "link-arg=/ignore:4099", "-C", "link-arg=/debug:none", "-C",
             f"linker={tools/'lld-link-1.99.1/lld-link.exe'}", "-L", f"dependency={deps}",
-            "-L", f"dependency={cache/'release/deps'}"]
+            "-L", f"dependency={cache/release.name/'deps'}"]
     for name in ["serde_json", "serde", "windows_sys", "base64", "sha2", "ruzstd", "wry", "tao"]:
         dep = max(deps.glob(f"lib{name}-*.rlib"), key=lambda x: x.stat().st_mtime)
         args.extend(["--extern", f"{name}={dep}"])
     compiler_env = os.environ.copy()
     compiler_env.pop("LABTWIN_TEAM_FILE",None)
-    if team:
-        assert pilot=="quick"
-        # Synthetic invitation only. No screenshots of a real invitation.
-        profile=tmp/"synthetic-invitation.json"
-        profile.write_text(json.dumps({"format":"LT.TeamInvite.v1","name":"DemoLab",
-            "url":"https://example.feishu.cn/invite/Example123456?join=1&team_name=DemoLab",
-            "expires":"2099-02-01","phone":"+86"}),encoding="utf8")
-        args.extend(["--cfg","labtwin_team"])
-        compiler_env["LABTWIN_TEAM_FILE"]=str(profile)
     compiler_env["OUT_DIR"] = str(max((release / "build").glob("lab-relay-*/out/assets.rs"),
                                       key=lambda x: x.stat().st_mtime).parent)
-    if pilot in ("quick","live","quick-claude"):
-        # Compile a network-disabled QA pack with synthetic Feishu transport. No internet transport,
-        # external auth or persistent restart policy exists in this test build.
-        folder=Path(compiler_env["OUT_DIR"])
-        config=(folder/"assets.rs").read_text(encoding="utf8").splitlines()
-        for rel in ["compose.yaml","policy/bind_feishu.py","policy/feishu_link.py","policy/permission_batch.py"]:
-            data=(project/"assets/runtime"/rel).read_text(encoding="utf8")
-            dest=tmp/Path(rel).name
-            if rel=="compose.yaml":
-                assert data.count("    restart: unless-stopped")==2
-                data=data.replace("    restart: unless-stopped","    restart: 'no'\n    network_mode: none")
-            elif rel=="policy/permission_batch.py":
-                data=data[:data.index("def main():")]+"""
-def main():
-    import guard
-    app=guard.read_env(ROOT/'.env',20)['FEISHU_APP_ID']
-    assert app.startswith('cli_fixture')
-    plan=manifest()
-    state=ROOT/'qa-declared'
-    applied=ROOT/'qa-applied'
-    def api(method,path):
-        if method=='POST':
-            assert path=='/application/v6/scopes/apply' and state.exists()
-            applied.open("x").close()
-            return {"code":0}
-        active=plan if applied.exists() else plan[:28]
-        if 'docx:document:create' in active and not applied.exists():raise AssertionError
-        rows=[dict(scope_type="tenant",scope_name=x,grant_status=1) for x in active]
-        if state.exists() and not applied.exists():
-            rows.extend(dict(scope_type="tenant",scope_name=x,grant_status=2) for x in plan[28:])
-        return dict(code=0,data=dict(scopes=rows))
-    result=audit(api,plan,app,'feishu',sys.argv[1]=='apply')
-    if sys.argv[1]=='check' and not state.exists():state.touch()
-    print('LABTWIN_SCOPE '+json.dumps(result),flush=True)
-    return 0
-if __name__=='__main__':raise SystemExit(main())
-"""
-            elif rel=="policy/feishu_link.py":
-                # This source is embedded in the sealed test copy only. It
-                # exercises the SDK event filter with failed -> ready events.
-                assert "logger.addFilter(LinkFilter())" in data
-                data=data.replace("logger.addFilter(LinkFilter())", """probe=LinkFilter()
-        probe.filter(logging.LogRecord("Lark",40,"",0,"connect failed, err: test",(),None))
-        publish(name="Local QA bot")
-        probe.filter(logging.LogRecord("Lark",20,"",0,"connected to wss://test.invalid/socket",(),None))""")
-            else:
-                data=data.replace("            from plugins.feishu import adapter","""            from plugins.feishu import adapter
-            adapter.probe_bot = lambda app,key,domain: app.startswith("cli_fixture") and key=="qa_synthetic_only"
-            adapter._init_registration = lambda domain: None
-            adapter._begin_registration = lambda domain: dict(device_code="test-only", qr_url="https://accounts.feishu.cn/accounts/test",interval=1,expire_in=20)
-            def fixture_poll(**args):
-                import time
-                time.sleep(2)
-                return dict(app_id="cli_fixture_qr",app_secret="qa_synthetic_only",domain="feishu",open_id="ou_permitted_fixture")
-            adapter._poll_registration=fixture_poll""")
-            dest.write_text(data,encoding="utf8",newline="\n")
-            index=next(i for i,line in enumerate(config) if line.startswith('("'+rel+'",'))
-            config[index]='("'+rel+'", include_bytes!(r#"'+str(dest)+'"#)),'
-        (tmp/"assets.rs").write_text("\n".join(config),encoding="utf8")
-        shutil.copyfile(folder/"icon.res",tmp/"icon.res")
-        compiler_env["OUT_DIR"]=str(tmp)
     compiler_env["LIB"] = ";".join(str(tools / "msvc-sdk" / x) for x in
                                    ("crt/lib/x86_64", "sdk/lib/um/x86_64", "sdk/lib/ucrt/x86_64"))
     compiler_env["CARGO_PKG_VERSION"] = json.loads((project / "package.json").read_text(encoding="utf8"))["version"]
@@ -365,7 +291,6 @@ def launch(copy, home, desktop, phase, pilot=None):
         ),
     )
     if phase==2: env["JOURNEY_RESUME"]="1"
-    if phase==3: env["JOURNEY_POSTPONE"]="1"
     if pilot:env.update(pilot)
     block = c.create_unicode_buffer("".join(f"{k}={v}\0" for k, v in sorted(
         env.items(), key=lambda pair: pair[0].upper())) + "\0")
@@ -386,7 +311,7 @@ def entries(path):
 
 def exercise(desktop, name, exe, home, phase, pilot=None):
     prefix=os.getenv("LABRELAY_QA_PREFIX","")
-    win.require(prefix in ("","manual-","qr-","upgrade-","draft-","claude-","full-","study-","study-claude-","study-all-codex-","study-all-claude-","live-study-"),"Unexpected QA prefix")
+    win.require(prefix in ("","study-","study-claude-","study-all-codex-","study-all-claude-","live-study-"),"Unexpected QA prefix")
     events = home / "events"
     before = len(entries(events))
     proc = launch(exe, home, name, phase, pilot)
@@ -398,8 +323,6 @@ def exercise(desktop, name, exe, home, phase, pilot=None):
             for entry in history[before:]:
                 print("UI",entry,flush=True)
                 win.require(entry.isascii() and entry.replace("-","").isalnum() and not entry.startswith("failure"), "Unexpected step " + entry)
-                if entry=="quickdelivery" and (home/"ready-for-test").is_file():
-                    (home/"execute-qa").touch()
                 if entry == "pass":
                     probe.button(win.CLOSE)
                     win.require(win.wait_process(proc.process,6000)==0, "Window did not close")

@@ -42,7 +42,7 @@ pub fn render(c:&Value)->Res<String>{
     if c["new"]==true{selected["新建说明"]=json!("窗口已负责初次建档及发布本人核对过的初始材料，请先验证实际文件。")}
     let mut guide=String::new();
     if task!="knowledge"{
-        let env=image::describe(&crate::docker::arch()?)?;
+        let env=image::describe(&crate::docker::processor())?;
         let launcher=std::env::current_exe().map_err(|_|"无法确定当前程序位置。")?;
         let launcher=quoted(launcher.to_str().ok_or("程序路径不可用")?);
         let root=quoted(work.to_str().ok_or("实例目录不可用")?);

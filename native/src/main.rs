@@ -464,11 +464,12 @@ fn main(){
     // generic shell. The OS still requests elevation and any required consent.
     if let Some(op)=env::args().nth(1)
         && matches!(op.as_str(),"--check-host"|"--prepare-host"|"--image-info"|"--verify-image"|"--prepare-image"){
-        let result=if op=="--image-info"{docker::arch().and_then(|a|image::describe(&a))}
-            else if op=="--verify-image"{docker::arch().and_then(|a|{
+        let result=if op=="--image-info"{image::describe(&docker::processor())}
+            else if op=="--verify-image"{(||{
+                let a=docker::processor();
                 image::verify_file(&image::archive(&a).ok_or("没有找到对应的本机离线镜像。")?,&a)?;
                 Ok(json!({"verified":true,"tag":image::TAG}))
-            })}
+            })()}
             else if op=="--prepare-image"{
                 if env::args().nth(2).as_deref()==Some("--confirmed"){brains::prepare(|_|Ok(())).and_then(|_|brains::status())}
                 else{Err("请先确认准备运行环境。".into())}

@@ -145,7 +145,7 @@ enabled=false
             server.send_study=send_study
         def respond(body,answers):
             prompt=json.dumps(body,ensure_ascii=False)
-            if 'Twin.md' not in prompt:return None
+            if 'Twin' not in prompt:return None
             assert all(v not in prompt for v in ("study_next","study_catalog","mcp__labrelay__","artifact-template-operating-calendar","INSTALLED_ONLY","RAW_CHAT_SHOULD_NOT_ENTER","synthetic@example","镜子小角扰动"))
             assert not any(n in prompt for n in ("past.jsonl","claude-history.jsonl","synthetic-chat.zip","不选的聊天","归档中的接线图","探测器标定","UNSELECTED_QUESTION","read_thread","DesktopChats","CHATGPT_VERSION_"))
             if not all_scope and not claude and server.turn:

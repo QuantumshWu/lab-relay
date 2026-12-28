@@ -19,7 +19,7 @@ window.threads=[chat("t1","上周的对话")];window.link={connected:false,cache
 window.fresh=()=>{link.catalog+=60000;threads.push(chat("t"+threads.length,"今天的对话"))}
 window.job={run:"r1",rev:1,kind:"codex",task:"distill",id:"library",active:false,status:"completed",events:[],steps:[],notice:"本轮资料没有变化。",started:0,updated:0,report:""}
 const run={
-  list:()=>[robot],agentDiscover:()=>[{kind:"codex",version:"1",available:true,path:"codex",detail:""}],models:()=>[],draft:()=>({id:"bot-9",name:"",notes:""}),
+  list:()=>[robot],agentDiscover:()=>[{kind:"codex",version:"1",available:true,path:"codex",detail:""}],agentLocate:({kind})=>run.agentDiscover().find(x=>x.kind===kind),models:()=>[],draft:()=>({id:"bot-9",name:"",notes:""}),
   discoverMaterials:()=>({items:[],skipped:0,available:{memory:4,skill:2,limited:0}}),materials:()=>deployed,knowledgeOpen:()=>book,chatImports:()=>chats,
   knowledgeEdit:a=>{
     if(a.revision!==book.revision)throw Error("本机笔记已有变化。请复制这段文字，重新打开后再改。")
@@ -264,7 +264,7 @@ def claude_names_its_models_and_signs_in(new):
     w.click("登录 Claude Code");w.p.wait_for_timeout(100);assert "请在浏览器里确认授权" in w.dialog() and not w.has("登录 Claude Code")
     w.p.evaluate("sign.open=false");w.p.wait_for_timeout(2700);assert "登录没有完成" in w.dialog() and "网络和代理" in w.dialog()
     w.click("登录 Claude Code");w.p.evaluate("()=>{sign.open=false;sign.ready=true}");w.p.wait_for_timeout(3200)
-    assert "Claude Code 已就绪" in w.dialog() and "Opus 5.7" in shown("模型") and "分开登录" not in w.dialog() and w.calls("models")[-1]["fresh"]
+    assert "已登录" in w.dialog() and "Opus 5.7" in shown("模型") and "分开登录" not in w.dialog() and w.calls("models")[-1]["fresh"]
     w.click("保存");w.p.wait_for_timeout(80);assert w.calls("saveAssistant")[0]["settings"]["model"]=="opus" and w.calls("saveAssistant")[0]["settings"]["effort"]=="max"
 
 if __name__=="__main__":

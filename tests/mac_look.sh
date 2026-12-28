@@ -26,7 +26,7 @@ PATH="$LABTWIN_TEST_PATH:$PATH" "$own/bin/codex" --version; "$own/bin/claude" --
 say "the program by itself"; bin="$app/Contents/MacOS/LabTwin"; cd "$here/.."
 try "page, its connection to the program, two robots' files, going back, backup" within 60 "$bin" --self-test
 try "pipe between the assistant and the window" within 100 python3 -B tests/bridge_e2e.py --exe "$bin"
-try "Codex and Claude Code answer as the robot's model" env LABRELAY_CLAUDE_TEST="$own/bin/claude" perl -e 'alarm shift; exec @ARGV' 170 python3 -B tests/model_client.py "$bin"
+try "Codex and Claude Code answer as the robot's model" env LABRELAY_CLAUDE_TEST="$own/bin/claude" perl -e 'alarm shift; exec @ARGV' 170 python3 -B tests/scripted.py "$bin"
 try "Codex as the assistant: plan, command, question, report" within 100 python3 -B tests/local_codex.py "$bin"
 try "Claude Code as the assistant, from the folder of the desktop app" within 130 python3 -B tests/local_claude.py "$bin" "$own/bin/claude"
 

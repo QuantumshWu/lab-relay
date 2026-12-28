@@ -206,6 +206,8 @@ pub(crate) fn arch()->Res<String>{
     let out=hidden(cli(&program()?).args(["version","--format","{{.Server.Arch}}"]),30)?;
     if out.success(){Ok(out.out.trim().to_owned())}else{Err(NO_ENGINE.into())}
 }
+/// For which processor the image has to be. As long as no engine can say it, that is the one of this computer.
+pub(crate) fn processor()->String{arch().unwrap_or_else(|_|if cfg!(target_arch="aarch64"){"arm64"}else{"amd64"}.into())}
 fn image_state(exe:&Path,tag:&str)->Res<bool>{Ok(inspect_runtime(exe,tag)?.is_some())}
 
 #[derive(Default)]
