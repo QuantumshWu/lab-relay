@@ -70,16 +70,18 @@ async def brain():
         finally:job.cancel()
 
 
-async def spoken(x,p,n,text="你好"):
-    """Words for the brain, as they come to Claude Code."""
-    asyncio.create_task(x.b.say([n] if n else [],text,["a.png"] if n==1 else []));return await p.stdin.next(type="user")
+async def spoken(x,p,n,text="你好",server="connected"):
+    """Words for the brain, as they come to Claude Code. At rest it is asked about the servers of the PC first, and one that is not there is tried again."""
+    asyncio.create_task(x.b.say([n] if n else [],text,["a.png"] if n==1 else []));there={"name":"zlc","status":server}|({"tools":["scan"]} if server=="connected" else {});p.tried=[]
+    while (l:=await p.stdin.next())["type"]!="user":p.tried.append(l["request"]);p.yes(l,mcpServers=[there,{"name":"labtwin","status":"failed"}])
+    return l
 
 
 @case
 async def turn():
     """Words begin a turn. What comes in the middle joins it, what is written and done is told at once, and the answer is what stands after the last step."""
     async with brain() as x:
-        p=await x.program();await x.up.next(on="ready",resumed=False);assert "--session-id" in p.argv and "你是机器人。" in claude.ABOUT.read_text() and "mcp.json" in claude.ABOUT.read_text();l=await spoken(x,p,1);same([c["type"] for c in l["message"]["content"]],["image","text"])
+        p=await x.program();await x.up.next(on="ready",resumed=False);assert "--session-id" in p.argv and "你是机器人。" in claude.ABOUT.read_text() and "mcp.json" in claude.ABOUT.read_text();l=await spoken(x,p,1,server="failed");same([list(q.values()) for q in p.tried],[["mcp_status"],["mcp_reconnect","zlc"]]);same([c["type"] for c in l["message"]["content"]],["image","text"])
         p.asks(l);await x.up.next(on="begun",n=[1]);await p.writes("我看","一下。");await x.up.next(on="text",text="我看");await x.up.next(on="text",text="我看一下。");p.uses("Bash",command="ls -l",description="看文件夹");await x.up.next(on="step",tool="Bash",about="看文件夹");k=await spoken(x,p,2,"还有");p.got("a.csv");await x.up.next(on="step",over=True,out="a.csv")
         p.asks(k);await x.up.next(on="read",n=[2]);p.says("system","background_tasks_changed",tasks=[{"task_id":"b1"},{"task_id":"b2","ambient":True}]);p.says("assistant",parent_tool_use_id="t9",message={"content":[{"type":"text","text":"子 agent"}]});await p.writes("有一个文件。");await x.up.next(on="text",text="有一个文件。")
         p.says("result","success",is_error=False);await x.up.next(on="done",text="有一个文件。",stopped=False,why=None,open=1);assert x.up.lines.empty()
