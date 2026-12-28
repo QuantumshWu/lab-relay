@@ -20,15 +20,21 @@ use docker::tex;
 mod cleanup;
 mod update;
 mod bridge;
+mod brains;
 mod cli;
+mod clients;
 mod jobs;
 mod output;
 mod image;
-mod model;
+mod broker;
+mod pc;
+mod servers;
+mod source;
 mod guidance;
 
 fn data()->Result<PathBuf,String>{
-    let p=os::data().ok_or("缺少本机应用目录")?;
+    // Tests have one of their own.
+    let p=if cfg!(test){os::temp().join("labtwin-test-data")}else{os::data().ok_or("缺少本机应用目录")?};
     fs::create_dir_all(&p).map_err(|_|"无法建立本机应用目录。")?;
     Ok(p)
 }
@@ -44,7 +50,7 @@ fn run(op:&str,a:&Value)->Result<Value,String>{
     match op {
       "claudeStatus"=>{
           let open=cli::login_open();
-          Ok(json!({"ready":model::ready("claude",a["custom"].as_str().unwrap_or("")).is_ok(),"open":open}))
+          Ok(json!({"ready":clients::ready("claude",a["custom"].as_str().unwrap_or("")).is_ok(),"open":open}))
       }
       "claudeLogin"=>cli::login_claude(a["custom"].as_str().unwrap_or("")),
       "draft"=>workspace::allocate_draft(a),
@@ -78,6 +84,9 @@ fn run(op:&str,a:&Value)->Result<Value,String>{
       },
       "environment"=>Ok(prereqs::inspect()),
       "prepareEnvironment"=>prereqs::perform(a["action"].as_str().unwrap_or("")),
+      "brains.status"=>brains::status(),
+      "brains.install"=>{brains::prepare(|_|Ok(()))?;brains::status()}
+      "servers.list"|"servers.set"|"servers.remove"|"servers.check"=>servers::handle(op,a),
       "list"|"issues"|"create"|"publish"|"rollback"|"backup"|"skills"|"skill"|"materials"|"saveMaterials"|"restore"=> workspace::handle(op,a),
       "access"|"upgrade"=>{
         let probe=docker::handle("probe",&json!({}))?;
@@ -115,7 +124,6 @@ fn run(op:&str,a:&Value)->Result<Value,String>{
         "feishu"=>"https://open.feishu.cn/app",
         "adminApps"=>"https://www.feishu.cn/admin/appCenter/manage",
         "review"=>"https://open.feishu.cn/document/best-practices/intro-to-custom-app-review",
-        "hermes"=>"https://hermesagent.com/docs/user-guide/messaging/feishu",
         _=>return Err("未知的文档链接。".into())}),
       _=>Err("不支持该操作。".into())
     }
@@ -168,11 +176,23 @@ fn resource(_:wry::WebViewId, req:Request<Vec<u8>>)->Response<Cow<'static,[u8]>>
       .header("Content-Security-Policy","default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
       .body(Cow::Borrowed(content.map(|e|e.1).unwrap_or_default())).unwrap()
 }
+/// The yes to an update of all robots holds until every one of them has it, also when this PC goes off in between.
+/// It is one for this version: a program that is older than the robots has to ask.
+fn agreed(now:bool)->bool{
+    let Ok(note)=data().map(|d|d.join("updating"))else{return false};
+    if now{let _=fs::write(&note,update::VERSION);}
+    if !fs::read_to_string(&note).is_ok_and(|v|v==update::VERSION){return false}
+    let late=workspace::handle("list",&json!({})).is_ok_and(|all|all.as_array().is_some_and(|all|all.iter().any(|b|b["appReady"]==true&&b["behind"]==true)));
+    if !late{let _=fs::remove_file(note);}
+    late
+}
 enum Signal { Reply(String), Exit(i32), Caption(Value), PageReady, Attention }
 fn boot()->Result<(),String>{
     let smoke=env::args().nth(1).as_deref()==Some("--self-test");
-    let page=match env::args().nth(1).as_deref(){Some("--self-test")=>"#self-test",Some("--updated")=>"#updated",Some("--updated-all")=>"#updated-all",_=>""};
-    if !smoke{os::leave_terminal();os::install::clean(page.starts_with("#updated"));model::restore();conversations::connection::start()}
+    let page=match env::args().nth(1).as_deref(){Some("--self-test")=>"#self-test",Some("--updated")=>"#updated",
+        Some("--updated-all")=>{agreed(true);"#updated-all"}
+        _ if agreed(false)=>"#updated-all",_=>""};
+    if !smoke{os::leave_terminal();os::install::clean(page.starts_with("#updated"));broker::restore();conversations::connection::start()}
     let app_dir=if smoke {
       let p=os::temp().join(format!("labrelay-smoke-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos()));
       fs::create_dir(&p).map_err(|_|"无法创建隔离测试目录。")?;
@@ -199,8 +219,9 @@ fn boot()->Result<(),String>{
         }
         if smoke && !matches!(req["op"].as_str(),Some("manual"|"create"|"list"|"skills"|"publish"|"rollback"|"skill"|"backup"|"restore"|"access")){continue}
         if matches!(req["op"].as_str(),Some("chatCatalog"|"chatSync"|"standing"|"status"|"probe"|"start"|"stop"|"setup"|"checkUpdate"|"installUpdate"|"updateRobot"|"permissions"|"models"|"claudeStatus"
+          |"brains.status"|"brains.install"|"servers.list"|"servers.set"|"servers.remove"|"servers.check"
           |"agentDiscover"|"agentLocate"|"agentVerifyEntry"|"agentTest")){
-          // ZIP indexing, Docker, GitHub and the clients can take time. Keep window messages responsive.
+          // ZIP indexing, Docker, GitHub, the clients and an MCP server that starts can take time. Keep window messages responsive.
           let dest=proxy.clone();
           std::thread::spawn(move||{tell(&dest,Signal::Reply(answer(&req)));});
           continue
@@ -278,14 +299,14 @@ fn boot()->Result<(),String>{
 fn inspect_instance(id:&str)->Result<Value,String>{
     let mut state=workspace::indicators(id)?;
     let args=json!({"id":id});
-    state["modelOnline"]=json!(model::online(id));
+    state["modelOnline"]=json!(broker::online(id));
     state["sandbox"]=json!(!workspace::machine_enabled(&workspace::path_for(id)?));
     let host=docker::handle("probe",&args)?;
     state["engine"]=host["engine"].clone();
     state["permissionDenied"]=json!(host["permissionDenied"]==true);
     state["host"]=host;
     if state["engine"]==true{
-        match docker::image_ready(){
+        match brains::installed(){
             Ok(ok)=>state["imageReady"]=json!(ok),
             Err(e)=>state["imageProblem"]=json!(e),
         }
@@ -304,8 +325,7 @@ fn inspect_instance(id:&str)->Result<Value,String>{
 fn renew(id:&str,idle:bool)->Result<Value,String>{
     let _lock=jobs::operation_lock()?;
     let state=workspace::indicators(id)?;
-    if state["legacyPlugin"]==true{return Err("检测到独立旧插件，本版仅支持全新环境。请选择新建机器人。".into())}
-    let args=json!({"id":id,"version":state["knowledgeVersion"],"idle":idle});
+    let args=json!({"id":id,"version":state["knowledgeVersion"],"idle":idle,"remove":true});
     let mut runs=false;
     if state["runtimeCurrent"]!=true||workspace::starts_after(id)?{
         // Nothing is interrupted before everything that the start needs is at hand.
@@ -314,22 +334,20 @@ fn renew(id:&str,idle:bool)->Result<Value,String>{
         if idle&&before["busy"]==true{return Err(docker::BUSY.into())}
         if runs{
             workspace::assistant(id)?.ok_or("此实例尚未选择模型。")?;
-            if !docker::image_ready()?{docker::prepare_public_image()?;}
+            brains::prepare(|_|Ok(()))?;
             workspace::start_after(id,true)?;
         }
-        if before["stopped"]!=true||before["workRunning"]==true{
-            docker::handle("stop",&args)?;
-            let now=docker::handle("status",&args)?;
-            if now["stopped"]!=true||now["workRunning"]==true{return Err("未能核对停机状态，未替换运行模板。".into())}
-        }
+        docker::handle("stop",&args)?;
         let since=Instant::now();
-        while model::online(id)&&since.elapsed()<Duration::from_secs(30){std::thread::sleep(Duration::from_millis(250))}
-        if model::online(id){return Err("旧模型通道尚未关闭，请稍后再试。".into())}
+        while broker::online(id)&&since.elapsed()<Duration::from_secs(30){std::thread::sleep(Duration::from_millis(250))}
+        if broker::online(id){return Err("旧模型通道尚未关闭，请稍后再试。".into())}
     }
     let reach=workspace::handle("upgrade",&args)?["reach"].clone();
     workspace::verify_runtime(id)?;
     if runs{docker::handle("launch",&args).map_err(|e|format!("新版已就位，还没有启动。{e}"))?;}
-    Ok(json!({"changed":state["behind"],"id":id,"image":image::TAG,"version":state["knowledgeVersion"],"running":runs,"reach":reach}))
+    agreed(false);
+    let freed=docker::image_cleanup::tidy();
+    Ok(json!({"changed":state["behind"],"id":id,"image":image::TAG,"version":state["knowledgeVersion"],"running":runs,"reach":reach,"freed":freed}))
 }
 
 fn main(){
@@ -362,7 +380,7 @@ fn main(){
         std::process::exit(1)
     }
     if env::args().nth(1).as_deref()==Some("--model-host"){
-        std::process::exit(if model::broker(&env::args().nth(2).unwrap_or_default()).is_ok(){0}else{1})
+        std::process::exit(if broker::broker(&env::args().nth(2).unwrap_or_default()).is_ok(){0}else{1})
     }
     if env::args().nth(1).as_deref()==Some("--distill-all"){
         let args=env::args().collect::<Vec<_>>();
@@ -426,7 +444,7 @@ fn main(){
         println!("{}",cli::discover());return
     }
     if env::args().nth(1).as_deref()==Some("--check-model"){
-        let result=model::check(&env::args().nth(2).unwrap_or_default(),&env::args().nth(3).unwrap_or_default(),&Value::Null);
+        let result=source::check(&env::args().nth(2).unwrap_or_default(),&env::args().nth(3).unwrap_or_default(),&Value::Null);
         match result{
             Ok(v)=>{println!("{v}");std::process::exit(0)}
             Err(e)=>{println!("{}",json!({"error":e}));std::process::exit(1)}
@@ -446,15 +464,14 @@ fn main(){
     // generic shell. The OS still requests elevation and any required consent.
     if let Some(op)=env::args().nth(1)
         && matches!(op.as_str(),"--check-host"|"--prepare-host"|"--image-info"|"--verify-image"|"--prepare-image"){
-        let result=if op=="--image-info"{image::describe()}
-            else if op=="--verify-image"{
-                image::archive().ok_or_else(||"没有找到对应的本机离线镜像。".to_owned())
-                    .and_then(|p|image::verify_file(&p))
-                    .and_then(|_|Ok(json!({"verified":true,"sha256":image::channel()?.archive_hash,"tag":image::TAG})))
-            }
+        let result=if op=="--image-info"{docker::arch().and_then(|a|image::describe(&a))}
+            else if op=="--verify-image"{docker::arch().and_then(|a|{
+                image::verify_file(&image::archive(&a).ok_or("没有找到对应的本机离线镜像。")?,&a)?;
+                Ok(json!({"verified":true,"tag":image::TAG}))
+            })}
             else if op=="--prepare-image"{
-                if env::args().nth(2).as_deref()==Some("--confirmed"){docker::prepare_public_image()}
-                else{Err("请先确认准备公共镜像。".into())}
+                if env::args().nth(2).as_deref()==Some("--confirmed"){brains::prepare(|_|Ok(())).and_then(|_|brains::status())}
+                else{Err("请先确认准备运行环境。".into())}
             }
             else if op=="--check-host"{Ok(prereqs::inspect())}
             else if env::args().nth(3).as_deref()==Some("--confirmed"){

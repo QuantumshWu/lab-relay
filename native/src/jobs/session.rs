@@ -296,7 +296,7 @@ impl Job{
             if let Some((_,desc))=[
                 ("--prepare-image","准备并复核运行镜像"),("--verify-image","校验离线镜像"),
                 ("--instance-status","核对实例、名单和容器归属"),("--check-host","检查运行环境"),
-                ("guard.py --check","运行 Hermes 启动前检查"),("compose version","核对 Compose 版本"),
+                ("robot.py --check","运行启动前自检"),("compose version","核对 Compose 版本"),
                 ("--force-recreate","重建所选服务"),("docker","执行本机 Docker 命令")
             ].iter().find(|(tag,_)|name.contains(tag)){
                 short=desc.to_string();

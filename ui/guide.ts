@@ -1,7 +1,9 @@
 import {api} from "./api.js"
 import {el,fail,line,link,note,row,space,words,wrap} from "./view.js"
 import {ComboBox} from "./zlc/fluent/index.js"
-const pages:Record<string,string>={"start.md":"快速入门","agent.md":"Agent 任务","knowledge.md":"经验提炼","runtime.md":"接入与边界","acceptance.md":"飞书实测","prereqs.md":"准备 Docker","docker.md":"Docker 排障","workspace.md":"本地数据","image.md":"镜像发行","releases.md":"发布与更新","verification.md":"分层验收"}
+// The headings of the documents.
+const pages:Record<string,string>={"start.md":"快速入门","research.md":"使用机器人","agent.md":"机器人和配置助手","knowledge.md":"整理个人研究经验","runtime.md":"接入与边界",
+  "workspace.md":"数据在哪里","acceptance.md":"飞书实测","prereqs.md":"准备 Docker","mac.md":"在 Mac 上使用","docker.md":"排查问题","image.md":"运行镜像","releases.md":"发布与更新","verification.md":"维护者的检查"}
 function plain(t:string){return t.replace(/\[([^\]]+)\]\([^)]+\)/g,"$1").replace(/\*\*/g,"").replaceAll(String.fromCharCode(96),"")}
 export function guide(host:HTMLElement){
   const box=el("article","manual")

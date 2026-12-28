@@ -1,7 +1,7 @@
 //! One explicit deployment request. Deterministic local steps never depend on
 //! model round trips. Requests that really need human input return to the GUI.
 use super::*;
-use crate::{docker,model,prereqs};
+use crate::{brains,broker,clients,docker,prereqs};
 use std::io::{BufRead,BufReader};
 use std::sync::mpsc;
 
@@ -10,9 +10,6 @@ fn progress(job:&Session,i:u64,state:&str,detail:&str)->Res<()>{
     Ok(())
 }
 
-fn image_progress(job:&Session,stage:&str,size:f64)->Res<()>{
-    if stage.contains("秒"){tick(job,format!("{stage} · 首次下载约 {size:.2} GB"))}else{tick(job,stage.to_owned())}
-}
 // Update the current line without generating hundreds of history entries or
 // rewriting the same recovery checkpoint every second during a long wait.
 fn tick(job:&Session,detail:String)->Res<()>{
@@ -32,14 +29,14 @@ fn long_pull_updates_one_line_and_still_cancels(){
     let job=Job::new(json!({"task":"deploy","quick":true}));
     job.lock().ui["steps"]=json!([{"title":"检查本机环境","state":"running"}]);
     for n in 1..=400{
-        image_progress(&job,&format!("正在下载 · 已用 {n} 秒"),1.805).unwrap();
+        tick(&job,format!("正在下载 · 已用 {n} 秒")).unwrap();
     }
     let state=job.snapshot();
     assert_eq!(state["steps"][0]["detail"],state["notice"]);
     assert!(state["notice"].as_str().unwrap().contains("400 秒"));
     assert_eq!(state["events"].as_array().unwrap().len(),0);
     job.lock().cancel=true;
-    assert!(image_progress(&job,"正在下载",1.805).is_err());
+    assert!(tick(&job,"正在下载".into()).is_err());
 }
 
 /// Docker Desktop is open. Its engine may need minutes, and the first time also
@@ -240,37 +237,31 @@ pub(super) fn run(job:&Session)->Res<()>{
     progress(job,1,"running","正在本机检查 Docker、运行镜像和实例。")?;
     let check=thread::spawn({
         let k=kind.clone();let path=custom.clone();
-        move||model::ready(&k,&path)
+        move||clients::ready(&k,&path)
     });
     host(job)?;
     let info=workspace::indicators(&id)?;
     let replace=info["runtimeCurrent"]!=true;
-    if info["legacyPlugin"]==true{return Err("检测到独立旧插件，本版仅支持全新环境。请选择新建机器人。".into())}
     if replace&&c["replaceRuntime"]!=true{return Err("这台机器人还在用旧版。请先点「全部更新」。".into())}
     if info["configReadable"]!=true{return Err("此实例的配置无法解析，请核对重复字段。".into())}
-    let cached=docker::image_ready()?;
+    let cached=brains::installed()?;
     if !cached{
-        if c["prepare"]!=true{return Err("当前镜像缺失。请勾选自动准备运行环境后继续。".into())}
-        let size=crate::image::channel()?.bytes as f64/1_000_000_000.;
-        progress(job,1,"running",&format!("正在准备统一镜像，含中文排版环境。首次下载约 {size:.2} GB。"))?;
-        docker::prepare_with_progress(|stage|image_progress(job,stage,size))?;
+        if c["prepare"]!=true{return Err("运行环境还不完整。请勾选自动准备运行环境后继续。".into())}
+        progress(job,1,"running","正在准备镜像和 Claude Code。")?;
+        brains::prepare(|stage|tick(job,stage.to_owned()))?;
     }
-    progress(job,1,"done",if cached{"已复用本机统一镜像。"}else{"Hermes、飞书及中文排版环境已就绪。"})?;
+    progress(job,1,"done",if cached{"已复用本机的运行环境。"}else{"运行环境已就绪。"})?;
     progress(job,2,"running",&format!("正在核对 {name} 的登录状态。"))?;
     check.join().map_err(|_|"无法检查本机助手。")??;
     job.lock().ready()?;
     if replace{
         // Prepare and check the new image and client before interrupting the
         // selected service. Stop uses container IDs, never the old Compose.
-        let target=json!({"id":id,"version":job.lock().knowledge_version,"idle":true});
+        let target=json!({"id":id,"version":job.lock().knowledge_version,"idle":true,"remove":true});
         let status=docker::handle("status",&target)?;
         if status["busy"]==true{return Err(docker::BUSY.into())}
         progress(job,2,"running","正在备份并替换当前机器人的运行文件，保留个人知识和飞书配置。")?;
-        if status["stopped"]!=true||status["workRunning"]==true{
-            docker::handle("stop",&target)?;
-            let status=docker::handle("status",&target)?;
-            if status["stopped"]!=true||status["workRunning"]==true{return Err("未能确认当前机器人已停止，未更改运行文件。".into())}
-        }
+        docker::handle("stop",&target)?;
         workspace::handle("upgrade",&target)?;
         workspace::verify_runtime(&id)?;
         job.lock().acts.insert("upgrade".into());
@@ -298,8 +289,8 @@ pub(super) fn run(job:&Session)->Res<()>{
         progress(job,scopes,"done","全部标配应用权限已生效。")
     };
     if back{job.dispatch("set_plan",plan(&title,true))?;}else{permit()?}
-    // The QR flow owns the name. Resolve it before the first gateway
-    // starts so its profile, welcome prompt and picker all agree.
+    // The QR flow owns the name. Resolve it before the robot starts for the
+    // first time, so its profile, welcome prompt and picker all agree.
     if field(c,"name").starts_with("待绑定飞书 · ")&&let Ok(bot)=docker::standing(&id){
         let ver=job.lock().knowledge_version;
         if bot["name"].as_str().is_some_and(|s|s.encode_utf16().count()<=80){
@@ -317,14 +308,14 @@ pub(super) fn run(job:&Session)->Res<()>{
     }else{
         progress(job,people,"done","沿用已确认的成员范围，可在「管理」中修改。")?;
     }
-    progress(job,start,"running","正在启动 Hermes 网关和独立 Linux 工作容器。")?;
+    progress(job,start,"running","正在启动机器人和它的工作容器。")?;
     let v=docker::handle("status",&json!({"id":id}))?;
     if v["running"]!=true{
         docker::handle("launch",&json!({"id":id}))?;
     }else if job.lock().ui["materialsApplied"]==true{
         docker::handle("start",&json!({"id":id}))?;
     }else if v["workRunning"]==true{
-        model::attach(&id)?;
+        broker::attach(&id)?;
     }else{return Err("工作容器没有启动。请在「管理」中重新启动这台机器人，再点「续办」。".into())}
     let clock=Instant::now();
     let mut previous=None;

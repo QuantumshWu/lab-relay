@@ -27,7 +27,7 @@ const agentName=(kind:string)=>kind==="claude"?"Claude Code":"Codex"
 const textButton=(s:string,fn:()=>unknown)=>action(s,fn)
 const types:Record<string,string>={
   ...installInfo,
-  publish:'将完整正文提供给本实例全部获准提问者。',skill:'保存为文字技能并启用。同名技能会被覆盖。',rollback:'恢复上一版身份、正文和技能。已发出的消息不会撤回。',backup:'个人资料、知识历史和停用技能会在本机实例目录的 backups 子目录保存。',feishu:'请在独立终端按 1 复用已有应用，或按 2 扫码新建。请先核对机构，避免重复创建。',setup:'在独立终端设置这台机器人的 Hermes 模型，凭据不会进入本次对话。',start:'自检后重建容器并连接飞书，可能中断在途问答。',stop:'目标服务将停止，未完成的问答可能中断。',upgrade:'替换公共模板并备份原模板。'}
+  publish:'将完整正文提供给本实例全部获准提问者。',skill:'保存为文字技能并启用。同名技能会被覆盖。',rollback:'恢复上一版身份、正文和技能。已发出的消息不会撤回。',backup:'个人资料、知识历史和停用技能会在本机实例目录的 backups 子目录保存。',feishu:'请在独立终端按 1 复用已有应用，或按 2 扫码新建。请先核对机构，避免重复创建。',start:'自检后重建容器并连接飞书，可能中断在途问答。',stop:'目标服务将停止，未完成的问答可能中断。',upgrade:'替换公共模板并备份原模板。'}
 
 
 
@@ -303,7 +303,7 @@ export class AgentPanel{
       review.size?"已生效 "+review.size+" 项":"本机 "+memory+" 条记忆 · "+skill+" 项技能"
   }
   // 「管理」 names a problem of the selected robot. One look per occasion, no polling.
-  private manager=action("管理",()=>this.manage(),"quiet","查看运行状态，管理成员、本机机器人和镜像")
+  private manager=action("管理",()=>this.manage(),"quiet","查看运行状态，管理成员、本机机器人、MCP 和镜像")
   private fault=""
   private seen=""
   private looked=0
@@ -447,7 +447,7 @@ export class AgentPanel{
     clients.setChoices([["codex","Codex"],["claude","Claude Code"]])
     const line=form("narrow")
     line.append(setting("客户端",clients.root))
-    dlg.content.append(note(isGui?"负责这个窗口里的对话和本机操作。":"负责飞书里的回答，由 Hermes 调用。"),line,program,login,probe,controls)
+    dlg.content.append(note(isGui?"负责这个窗口里的对话和本机操作。":"负责飞书里的回答，用这台电脑上 Codex 或 Claude Code 的订阅。"),line,program,login,probe,controls)
     dlg.addAction("取消","no")
     const save=dlg.addAction("保存","save","primary")
     let round=0  // Only the last look at the programs counts.

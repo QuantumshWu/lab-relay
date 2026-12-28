@@ -1,4 +1,4 @@
-"""Entry point for one root job. The only protocol is a single JSON stdin/stdout frame, and on stderr the output so far."""
+"""Entry point for one root job. The only protocol is a single JSON stdin/stdout frame."""
 import base64
 import fcntl
 import json
@@ -10,7 +10,6 @@ import signal
 import subprocess
 import sys
 import tempfile
-import time
 sys.path.insert(0,str(Path(__file__).parent))
 import layer
 
@@ -18,7 +17,6 @@ WORK=Path("/workspace")
 HOME=Path("/root")
 SERVICE=Path("/.labtwin-source")
 LIMIT=64*1024
-SO_FAR=4000  # Characters of a running script that are shown on the way, as for one on the PC (machine.rs).
 SOURCE_LIMIT=12*1024*1024
 
 
@@ -88,28 +86,6 @@ def both_ends(output):
     return first.decode("utf8","replace")+f"\n〔这里省略了约 {(size-LIMIT)//1024+1} KB。需要全部时让命令写进工作文件〕\n"+output.read().decode("utf8","replace")
 
 
-def ending(output):
-    """The last that a running script has printed. The place in the file belongs to the script, so it is not moved."""
-    most=4*SO_FAR
-    return os.pread(output.fileno(),most,max(0,os.fstat(output.fileno()).st_size-most)).decode("utf8","replace")[-SO_FAR:]
-
-
-def attend(proc,output,seconds,shows):
-    """Whether it has ended in time. Meanwhile the PC hears once a second what is new, if it wants to."""
-    until=time.monotonic()+seconds
-    said=""
-    while True:
-        try:
-            proc.wait(timeout=max(0,min(1,until-time.monotonic())))
-            return True
-        except subprocess.TimeoutExpired:
-            if time.monotonic()>=until:return False
-        if shows and (now:=ending(output))!=said:
-            said=now
-            sys.stderr.buffer.write(json.dumps({"shown":{"output":now}}).encode()+b"\n")
-            sys.stderr.buffer.flush()
-
-
 def execute(task,venv,ticket):
     command=task["command"]
     if not isinstance(command,str) or not command.strip() or len(command.encode())>256*1024 or "\0" in command:
@@ -138,7 +114,9 @@ def execute(task,venv,ticket):
         script.seek(0)
         proc=subprocess.Popen(["/bin/bash","--noprofile","--norc","-s"],stdin=script,
             stdout=output,stderr=subprocess.STDOUT,cwd=WORK,env=env,start_new_session=True)
-        try:expired=not attend(proc,output,max(1,min(int(task.get("timeout",180)),3600)),task.get("shows"))
+        expired=False
+        try:proc.wait(timeout=max(1,min(int(task.get("timeout",180)),3600)))
+        except subprocess.TimeoutExpired:expired=True
         finally:
             try:os.killpg(proc.pid,signal.SIGKILL)
             except ProcessLookupError:pass

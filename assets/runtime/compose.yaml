@@ -1,37 +1,21 @@
 # One project directory per expert. Started by LabRelay with the local Docker engine.
 services:
-  hermes:
-    image: ghcr.io/quantumshwu/labrelay-hermes-feishu:1.0.4-2.0.1-r13
+  # Holds the connection to Feishu. Its work is done in the desks, which the desktop program starts.
+  robot:
+    image: ghcr.io/quantumshwu/labrelay-hermes-feishu:2.0.0-r1
     pull_policy: never
     depends_on:
       work:
         condition: service_healthy
-    # The official entrypoint's --init path still seeds data and drops to hermes.
-    # It skips s6's persisted autostart so our check runs before any gateway.
     init: true
-    entrypoint: ["/usr/bin/python3", "-IBS", "/opt/labrelay/root/boot.py"]
-    command: ["/opt/hermes/.venv/bin/python", "/opt/lab/policy/guard.py"]
+    user: "10000:10000"
+    entrypoint: ["/usr/local/bin/python3", "-I", "-B", "-u", "/opt/lab/policy/robot.py"]
+    command: []
+    working_dir: /opt/data
     environment:
-      HERMES_HOME: /opt/data
       LABTWIN_OWNER_KEY: "${LABTWIN_OWNER_KEY:-}"
       # The time zone of this PC. The log stays in UTC, like the times of Docker.
-      HERMES_TIMEZONE: "${LABTWIN_ZONE:-}"
-      # Only the gateway needs the Feishu account. Work has its own storage.
-      GATEWAY_ALLOW_ALL_USERS: "false"
-      FEISHU_ALLOW_ALL_USERS: "false"
-      FEISHU_GROUP_POLICY: "allowlist"
-      FEISHU_REQUIRE_MENTION: "true"
-      FEISHU_ALLOW_BOTS: "none"
-      FEISHU_REACTIONS: "true"
-      HERMES_FEISHU_TEXT_BATCH_MAX_MESSAGES: "1"
-      HERMES_FEISHU_TEXT_BATCH_DELAY_SECONDS: "0.15"
-      HERMES_FEISHU_TEXT_BATCH_SPLIT_DELAY_SECONDS: "0.15"
-      HERMES_GATEWAY_BUSY_INPUT_MODE: queue
-      HERMES_GATEWAY_BUSY_TEXT_MODE: queue
-      FEISHU_CONNECTION_MODE: "websocket"
-      HERMES_GATEWAY_NO_SUPERVISE: "1"
-      HERMES_DASHBOARD: "0"
-      PYTHONDONTWRITEBYTECODE: "1"
+      LABTWIN_ZONE: "${LABTWIN_ZONE:-}"
     volumes:
       - type: bind
         source: ./access
@@ -48,143 +32,50 @@ services:
         read_only: true
         bind: {create_host_path: false}
       - type: bind
-        source: ./policy/guard.py
-        target: /opt/lab/policy/guard.py
+        source: ./policy
+        target: /opt/lab/policy
         read_only: true
         bind: {create_host_path: false}
-      - type: bind
-        source: ./policy/permission_batch.py
-        target: /opt/lab/policy/permission_batch.py
-        read_only: true
-        bind: {create_host_path: false}
-      - type: bind
-        source: ./policy/feishu-scopes.json
-        target: /opt/lab/policy/feishu-scopes.json
-        read_only: true
-        bind: {create_host_path: false}
-      - type: bind
-        source: ./policy/bind_feishu.py
-        target: /opt/lab/policy/bind_feishu.py
-        read_only: true
-        bind: {create_host_path: false}
-      - type: bind
-        source: ./policy/provider.py
-        target: /opt/lab/policy/provider.py
-        read_only: true
-        bind: {create_host_path: false}
-      # The image holds a copy of every plugin module. A mount that is missing here runs that old copy.
-      - type: bind
-        source: ./policy/lab_shell.py
-        target: /opt/hermes/plugins/lab_shell/__init__.py
-        read_only: true
-        bind: {create_host_path: false}
-      - type: bind
-        source: ./policy/feishu_link.py
-        target: /opt/hermes/plugins/lab_shell/feishu_link.py
-        read_only: true
-        bind: {create_host_path: false}
-      # The image holds an older copy of every module. Without a mount that copy would run.
-      - type: bind
-        source: ./policy/attachments.py
-        target: /opt/hermes/plugins/lab_shell/attachments.py
-        read_only: true
-        bind: {create_host_path: false}
-      - type: bind
-        source: ./policy/delivery.py
-        target: /opt/hermes/plugins/lab_shell/delivery.py
-        read_only: true
-        bind: {create_host_path: false}
-      - type: bind
-        source: ./policy/inbox.py
-        target: /opt/hermes/plugins/lab_shell/inbox.py
-        read_only: true
-        bind: {create_host_path: false}
-      - type: bind
-        source: ./policy/room.py
-        target: /opt/hermes/plugins/lab_shell/room.py
-        read_only: true
-        bind: {create_host_path: false}
-      - type: bind
-        source: ./policy/cards.py
-        target: /opt/hermes/plugins/lab_shell/cards.py
-        read_only: true
-        bind: {create_host_path: false}
-      - type: bind
-        source: ./policy/feishu_actions.py
-        target: /opt/hermes/plugins/lab_shell/feishu_actions.py
-        read_only: true
-        bind: {create_host_path: false}
-      - type: bind
-        source: ./policy/live.py
-        target: /opt/hermes/plugins/lab_shell/live.py
-        read_only: true
-        bind: {create_host_path: false}
-      - type: bind
-        source: ./policy/compile.sh
-        target: /opt/hermes/plugins/lab_shell/compile.sh
-        read_only: true
-        bind: {create_host_path: false}
-      - type: bind
-        source: ./policy/research.py
-        target: /opt/hermes/plugins/lab_shell/research.py
-        read_only: true
-        bind: {create_host_path: false}
-      - type: bind
-        source: ./policy/learning.py
-        target: /opt/hermes/plugins/lab_shell/learning.py
-        read_only: true
-        bind: {create_host_path: false}
-      - type: bind
-        source: ./policy/audience.py
-        target: /opt/hermes/plugins/lab_shell/audience.py
-        read_only: true
-        bind: {create_host_path: false}
-      - type: bind
-        source: ./policy/lab_shell.yaml
-        target: /opt/hermes/plugins/lab_shell/plugin.yaml
-        read_only: true
-        bind: {create_host_path: false}
+      # The way to `work`, and the shared experience as files.
       - type: volume
         source: work-link
         target: /run/lab-work
-        read_only: true
-      - type: bind
-        source: ./policy/config.yaml
-        target: /opt/lab/managed/config.yaml
-        read_only: true
-        bind: {create_host_path: false}
-      - type: bind
-        source: ./policy/managed.env
-        target: /opt/lab/managed/.env
-        read_only: true
-        bind: {create_host_path: false}
+    # The socket for the desktop program (pipe.py), and the sign of life.
+    tmpfs:
+      - /run/labtwin:uid=10000,gid=10000,mode=0700,size=1m
+      - /tmp:uid=10000,gid=10000,mode=0700,size=256m
+    healthcheck:
+      test: ["CMD-SHELL", "test -n \"$$(find /run/labtwin/alive -mmin -0.5)\""]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+      start_interval: 1s
     # No published ports, host networking, Docker socket or user profile.
     security_opt:
       - no-new-privileges:true
+    cap_drop: [ALL]
     mem_limit: 2g
     cpus: 2.0
     pids_limit: 256
-    stop_grace_period: 60s
+    stop_grace_period: 30s
     restart: unless-stopped
     logging:
       driver: json-file
       options: {max-size: "5m", max-file: "2"}
+  # Keeps the folders of all conversations. The only one here that is root.
   work:
-    image: ghcr.io/quantumshwu/labrelay-hermes-feishu:1.0.4-2.0.1-r13
+    image: ghcr.io/quantumshwu/labrelay-hermes-feishu:2.0.0-r1
     pull_policy: never
     init: true
-    entrypoint: ["/opt/hermes/.venv/bin/python", "-I", "-B", "-u", "/opt/lab/worker.py"]
+    entrypoint: ["/usr/local/bin/python3", "-I", "-B", "-u", "/opt/lab/policy/worker.py"]
     command: []
     working_dir: /workspace
+    network_mode: none
     volumes:
       - type: bind
-        source: ./resources
-        target: /references
-        read_only: true
-        bind: {create_host_path: false}
-      - type: bind
-        source: ./policy/worker.py
-        target: /opt/lab/worker.py
+        source: ./policy
+        target: /opt/lab/policy
         read_only: true
         bind: {create_host_path: false}
       - type: volume
@@ -195,9 +86,11 @@ services:
         target: /run/lab-work
     healthcheck:
       test: ["CMD", "/bin/sh", "-c", "test -S /run/lab-work/command.sock"]
-      interval: 3s
+      interval: 30s
       timeout: 2s
-      retries: 12
+      retries: 3
+      start_period: 30s
+      start_interval: 1s
     security_opt:
       - no-new-privileges:true
     mem_limit: 2g

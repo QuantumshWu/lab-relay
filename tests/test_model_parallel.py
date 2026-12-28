@@ -115,9 +115,9 @@ class Multiplex(unittest.TestCase):
         body=message("",["lab_host"]);body["messages"]=[{"role":"system","content":"规则"},{"role":"user","content":"<sent>周六 17:47</sent>\n那你测一下延迟"},
             {"role":"assistant","content":"先读一次。","tool_calls":[{"function":{"name":"lab_host","arguments":'{"command":"python laser.py\\nlab_x"}'}}]},
             {"role":"tool","content":"80 MHz"},{"role":"assistant","content":"测完了，12 ms。\n\n<delivery>{\"files\":[],\"to\":0}</delivery>"},{"role":"user","content":"另一台呢？"}]
-        with patch.object(p,"exchange",return_value={"action":"host","value":"Get-Date"}) as asked:step=p.completion(body)[0]
+        with patch.object(p,"exchange",return_value={"action":"host","value":"Get-Date","seconds":30}) as asked:step=p.completion(body)[0]
         self.assertEqual([asked.call_args.args[0][k] for k in ("scope","patient")],["b"*64,True])
-        self.assertEqual(json.loads(step["tool_calls"][0]["function"]["arguments"]),{"command":"Get-Date"})
+        self.assertEqual(json.loads(step["tool_calls"][0]["function"]["arguments"]),{"command":"Get-Date","seconds":30})
         with patch.dict(p.ROUTES,{"0"*32:live}):self.assertEqual(p.flow("0"*32,"chat"),{"chat":"person: 那你测一下延迟\n\nrobot: 先读一次。\n\nrobot: 测完了，12 ms。\n\nperson: 另一台呢？"})
         self.assertEqual(p.flow("1"*32,"chat"),{"chat":""})
 
@@ -135,7 +135,7 @@ class Multiplex(unittest.TestCase):
     def test_two_sub_agents_side_by_side_do_not_speak_for_each_other(self):
         token="a"*32;self.addCleanup(p.ROUTES.pop,token,None)
         def step(task,says):
-            body={**message("算",["lab_shell","lab_task"]),"labtwin_research":True,"labtwin_coder":"codex","labtwin_task":task}
+            body={**message("算",["lab_shell"]),"labtwin_research":True,"labtwin_coder":"codex","labtwin_task":task}
             with patch.object(p,"exchange",return_value={"action":"shell","value":"python a.py","say":says}):return p.routed_completion(body,token)
         step("a1","我先读谱。");step("b2","我先算磁场。")
         self.assertEqual({k:v["say"] for k,v in p.flow(token)["helpers"].items()},{"a1":{"0":"我先读谱。"},"b2":{"0":"我先算磁场。"}})
@@ -161,8 +161,8 @@ class Multiplex(unittest.TestCase):
         for waiting,ends in (([0,1],"tool_calls"),([0],"stop")):
             live.open=waiting
             with patch.object(p,"exchange",return_value={"action":"answer","value":"测完了","to":0,"files":[]}):self.assertEqual(p.completion(message("x",["lab_answer","lab_shell"]))[1],ends)
-        with patch.object(p,"exchange",return_value={"action":"shell","value":"python a.py","limit":1200}):step=p.completion(message("x",["lab_answer","lab_shell"]))[0]
-        self.assertEqual(json.loads(step["tool_calls"][0]["function"]["arguments"]),{"command":"python a.py","timeout":1200})
+        with patch.object(p,"exchange",return_value={"action":"shell","value":"python a.py","limit":1200,"seconds":5}):step=p.completion(message("x",["lab_answer","lab_shell"]))[0]
+        self.assertEqual(json.loads(step["tool_calls"][0]["function"]["arguments"]),{"command":"python a.py","seconds":5,"timeout":1200})
 
     def test_a_turn_waits_for_the_way_to_the_model_for_a_day(self):
         live = p.Live()
@@ -227,16 +227,6 @@ class Multiplex(unittest.TestCase):
             self.assertEqual((third["op"],third["live"],list(bridge.tasks.values())),("wait",True,["a"*12]))
             bridge.accept({"request_id":third["request_id"],"report":"fertig"})
             self.assertEqual(again.result(2)["report"],"fertig")
-            # A script in the container shows what it has printed in the same way.
-            bridge.pending.clear();here,there=socket.socketpair();self.addCleanup(here.close);self.addCleanup(there.close)
-            def script():
-                p.ACTIVE.caller=here
-                return bridge.exchange({"type":"job","timeout":60,"command":"x","task":"b"*12})
-            runs=pool.submit(script);frame=bridge.outgoing.get(timeout=2)
-            bridge.accept({"request_id":frame["request_id"],"event":"preview","shown":{"output":"第 1 点"}})
-            with patch.object(p,"bridge",bridge,create=True):self.assertEqual(p.flow("0"*32,"pc")["pc"],{"b"*12:{"output":"第 1 点"}})
-            bridge.accept({"request_id":frame["request_id"],"status":0,"output":"2 点"})
-            self.assertEqual((runs.result(2)["output"],bridge.tasks,bridge.shown),("2 点",{},{}))
 
     def test_selected_tool_is_preserved_and_a_child_cannot_delegate(self):
         for agent in ("codex","claude"):
@@ -249,16 +239,10 @@ class Multiplex(unittest.TestCase):
                 self.assertEqual(json.loads(call["arguments"]),{"task":"check","agent":agent})
                 body.update(labtwin_coder=agent,labtwin_research=True)
                 with self.assertRaises(ValueError):p.convert(body)
-                child=message("child",["lab_shell","lab_task"])
+                child=message("child",["lab_shell"])
                 child.update(labtwin_coder=agent,labtwin_research=True)
-                self.assertEqual([p.convert(child)[1][k] for k in ("coder","shell","task","feishu")],[agent,True,True,""])
+                self.assertEqual(p.convert(child)[1]["coder"],agent)
                 with self.assertRaises(ValueError):p.completion(child)
-            # A sub-agent looks after its own scripts. For the main agent the same step is one in Feishu.
-            for body,name in ((child,"lab_task"),(message("test",["lab_feishu"]),"lab_feishu")):
-                body["tools"][-1]["function"]["description"]="手册"
-                with patch.object(p,"exchange",return_value={"action":"feishu","value":'{"op":"wait","task":"a1"}'}):
-                    call=p.completion(body)[0]["tool_calls"][0]["function"]
-                self.assertEqual((call["name"],json.loads(call["arguments"])),(name,{"request":'{"op":"wait","task":"a1"}'}))
             with patch.object(p,"exchange",return_value={"action":agent,"value":'{"chat":false,"task":"check"}'}):
                 call=p.completion(message("test",["lab_delegate"]))[0]["tool_calls"][0]["function"]
                 self.assertEqual(json.loads(call["arguments"]),{"task":"check","agent":agent,"chat":False})

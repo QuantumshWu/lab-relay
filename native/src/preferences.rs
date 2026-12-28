@@ -34,7 +34,7 @@ fn claude_models(custom:&str,fresh:bool)->Vec<Value>{
     static SEEN:Mutex<Option<(String,Instant,Vec<Value>)>>=Mutex::new(None);
     let mut seen=SEEN.lock().unwrap_or_else(|e|e.into_inner());
     if !fresh && let Some((path,at,list))=seen.as_ref() && path==custom && at.elapsed()<Duration::from_secs(600){return list.clone()}
-    let list=crate::model::claude_catalog(custom).map(|v|claude_list(&v)).unwrap_or_default();
+    let list=crate::clients::claude_catalog(custom).map(|v|claude_list(&v)).unwrap_or_default();
     if !list.is_empty(){*seen=Some((custom.to_owned(),Instant::now(),list.clone()));}
     list
 }
@@ -58,8 +58,8 @@ fn codex_models()->Vec<Value>{
     let data=crate::materials::home("codex").and_then(|home|fs::File::open(home.join("models_cache.json")).ok())
         .and_then(|file|serde_json::from_reader::<_,Value>(file.take(8*1024*1024)).ok())
         .filter(|v|v["models"].as_array().is_some_and(|a|a.iter().any(|m|m["visibility"]=="list")))
-        .or_else(crate::model::bundled_catalog).unwrap_or(Value::Null);
-    codex_list(&data,crate::model::own_model().as_deref())
+        .or_else(crate::clients::bundled_catalog).unwrap_or(Value::Null);
+    codex_list(&data,crate::clients::own_model().as_deref())
 }
 /// `own` is the model in the settings of this PC. Without one Codex takes the model it puts first. That entry has no name here.
 fn codex_list(data:&Value,own:Option<&str>)->Vec<Value>{

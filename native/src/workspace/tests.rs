@@ -130,9 +130,9 @@ fn access_is_preserved_locally_and_never_exported() {
     let p = t.0.join("test");
     fs::write(p.join(SECRET),concat!(
         "# keep\nFEISHU_APP_ID=cli_example\nFEISHU_APP_SECRET='test-credential'\n",
-        "FEISHU_ALLOW_ALL_USERS=true\nFEISHU_GROUP_POLICY=open\n",
-        "GATEWAY_ALLOW_ALL_USERS=true\nexport FEISHU_ALLOWED_USERS=*\n")).unwrap();
-    assert_eq!(t.run("list",json!({}))[0]["appReady"],false);
+        "FEISHU_ALLOW_ALL_USERS=true\nexport FEISHU_ALLOWED_USERS=*\n")).unwrap();
+    // Nobody is on the list, whatever stands beside it.
+    assert_eq!(t.run("list",json!({}))[0]["users"],json!([]));
     for id in ["*","@test","ou_a\nKEY=any","user:100","ou_","ou_user,ou_two"] {
         t.fail("access",json!({"id":"test","users":[id]}));
     }
@@ -145,9 +145,7 @@ fn access_is_preserved_locally_and_never_exported() {
     assert_eq!(read(&p.join(SECRET)).unwrap(),file);
     assert_eq!(file.matches("FEISHU_ALLOWED_USERS=").count(),1);
     assert!(file.contains("FEISHU_ALLOWED_USERS=ou_demo\n"));
-    assert!(file.contains("FEISHU_GROUP_POLICY=allowlist\n"));
     assert!(file.contains("FEISHU_APP_SECRET='test-credential'"));
-    assert!(!file.contains("=true"));
     let backup = t.run("backup",json!({"id":"test"}));
     let encoded = read(Path::new(backup["path"].as_str().unwrap())).unwrap();
     for value in ["test-credential","ou_demo","cli_example","ignored-IPC-unknown"] {
@@ -326,6 +324,43 @@ fn an_update_brings_everything_and_forgets_no_robot_that_ran() {
 }
 
 #[test]
+fn a_robot_of_1_7_13_becomes_one_of_this_version() {
+    let t = TestHome::new();
+    t.create("a");
+    let p = t.0.join("a");
+    let look = || t.run("list",json!({}))[0].clone();
+    let fresh = read(&p.join(SOUL)).unwrap();
+    let words = fresh.replace("你是实验室的助手，","你是实验室的专业助手。说明依据。");
+    assert_ne!(words,fresh);
+    let old = || {
+        fs::write(p.join(SOUL),&words).unwrap();
+        fs::write(p.join("compose.yaml"),"previous").unwrap();
+        fs::write(p.join("policy/guard.py"),"previous").unwrap();
+        set_mark(&p,"from",json!("1.7.13")).unwrap();
+    };
+    old();
+    assert!(look()["behind"]==true && look()["name"]=="测试助手");
+    // Only the text has been written when the update breaks off. It goes on where it was.
+    let backups = p.join("runtime-backups");
+    fs::write(&backups,"in the way").unwrap();
+    t.fail("upgrade",json!({"id":"a"}));
+    assert!(read(&p.join(SOUL)).unwrap()==fresh && look()["behind"]==true);
+    fs::remove_file(backups).unwrap();
+    old();
+    assert_eq!(t.run("upgrade",json!({"id":"a"}))["behind"],false);
+    assert_eq!(read(&p.join(SOUL)).unwrap(),fresh);
+    // Exactly the files of this version, also those in folders of their own.
+    fn files(dir:&Path) -> usize {
+        fs::read_dir(dir).unwrap().map(|e|e.unwrap().path()).map(|e|if e.is_dir(){files(&e)}else{1}).sum()
+    }
+    assert_eq!(files(&p.join("policy")),RUNTIME.len()-1);
+    // From then on the text has to be the one that LabTwin has published.
+    verify(&p,"a").unwrap();
+    fs::write(p.join(SOUL),&words).unwrap();
+    assert!(verify(&p,"a").is_err());
+}
+
+#[test]
 fn large_history_exports_a_bounded_portable_chain() {
     let t = TestHome::new();
     t.create("source");
@@ -346,7 +381,7 @@ fn large_history_exports_a_bounded_portable_chain() {
 }
 
 #[test]
-fn approved_hermes_files_follow_revision_and_rollback() {
+fn approved_texts_follow_revision_and_rollback() {
     let t=TestHome::new();
     let dir=t.0.join("demo");
     let item=json!({"key":"c".repeat(64),"hash":"a".repeat(64),"kind":"skill","title":"R81",
@@ -355,17 +390,17 @@ fn approved_hermes_files_follow_revision_and_rollback() {
     assert_eq!(p["skillCount"],1);
     assert!(!p.to_string().contains("PRIVATE_DETAIL"));
     stage_at(&dir,"demo").unwrap();
-    let file=dir.join(format!("state/labrelay/skills/{}/SKILL.md","c".repeat(64)));
-    assert!(read(&file).unwrap().contains("PRIVATE_DETAIL"));
+    let text=|n:u8|dir.join(format!("resources/library/v{n}-1.md"));
+    assert!(read(&text(1)).unwrap().contains("PRIVATE_DETAIL"));
     assert!(!read(&dir.join(SOUL)).unwrap().contains("PRIVATE_DETAIL"));
     t.fail("saveMaterials",json!({"id":"demo","version":0,"materials":[]}));
     t.run("saveMaterials",json!({"id":"demo","version":1,"materials":[]}));
     stage_at(&dir,"demo").unwrap();
-    assert!(!file.exists());
+    assert!(!text(1).exists());
     let p=t.run("rollback",json!({"id":"demo","version":2}));
     assert_eq!(p["skillCount"],1);
     stage_at(&dir,"demo").unwrap();
-    assert!(file.exists());
+    assert!(text(3).exists());
     let result=t.run("backup",json!({"id":"demo"}));
     let raw=read(Path::new(result["path"].as_str().unwrap())).unwrap();
     assert!(!raw.contains("never/export"));
@@ -393,14 +428,13 @@ fn a_robot_knows_which_texts_the_owner_has_edited(){
 fn every_catalogue_number_opens_without_a_restart(){
     let t=TestHome::new();
     let dir=t.0.join("demo");
-    let library=dir.join("state/labrelay");
+    let library=dir.join("resources/library");
     let row=|c:&str,section:&str,body:&str|json!({"source":"AI 蒸馏","title":"成像","domain":"冷原子","hash":"b".repeat(64),
         "section":section,"key":c.repeat(64),"kind":if section=="SKILL"{"skill"}else{"memory"},"body":body,"queries":["怎样标定？"]});
-    // What the robot's lab_reference does with a number from its catalogue.
+    // What the robot does with a number from its catalogue.
     let open=|soul:&str|soul.lines().filter_map(|l|l.strip_prefix("- v")).map(|l|{
-        let number=format!("v{}",l.split(' ').next().unwrap());
-        let index:Value=serde_json::from_str(&read(&library.join("index.json")).unwrap()).unwrap();
-        read(&library.join(index[&number].as_str().unwrap_or_else(||panic!("{number} is not listed")))).unwrap()
+        let number=l.split(' ').next().unwrap();
+        read(&library.join(format!("v{number}.md"))).unwrap_or_else(|e|panic!("v{number}: {e}"))
     }).collect::<Vec<_>>();
     let soul=||read(&dir.join(SOUL)).unwrap();
     t.run("create",json!({"id":"demo","name":"demo","materials":[row("a","MEMORY","含同学姓名"),row("c","SKILL","先测背景")]}));
@@ -412,24 +446,22 @@ fn every_catalogue_number_opens_without_a_restart(){
         ("rollback",json!({}),"一次实测"),
         ("rollback",json!({}),"先测背景"),
         ("skill",json!({"title":"方法","body":"先核对","enabled":true}),"先测背景")]{
-        // The robot is started for the first time after the first change.
+        // The robot is started for the first time after the first change. Until then nobody has the numbers of the first text.
+        let before=op!="saveMaterials";
         if op=="publish"{stage_at(&dir,"demo").unwrap()}
         let version=t.run("list",json!({}))[0]["version"].clone();
         let mut args=args;args["id"]=json!("demo");args["version"]=version;
         t.run(op,args);
         assert_ne!(soul(),last,"{op}");
         assert!(open(&soul()).iter().any(|body|body.contains(text)),"{op}");
-        assert!(!open(&last).is_empty(),"{op}");
+        assert!(!before||!open(&last).is_empty(),"{op}");
         last=soul();
     }
     // Only what is published now survives the next start.
     t.run("saveMaterials",json!({"id":"demo","version":6,"materials":[row("a","MEMORY","已删去姓名")]}));
     stage_at(&dir,"demo").unwrap();
     assert_eq!(open(&soul()),["已删去姓名"]);
-    let index:Value=serde_json::from_str(&read(&library.join("index.json")).unwrap()).unwrap();
-    assert_eq!(index.as_object().unwrap().len(),1);
-    let files=["memories","skills"].iter().flat_map(|d|fs::read_dir(library.join(d)).unwrap()).filter(|d|fs::read_dir(d.as_ref().unwrap().path()).unwrap().count()>0).count();
-    assert_eq!(files,1);
+    assert_eq!(fs::read_dir(&library).unwrap().count(),1);
 }
 
 #[test]
@@ -441,24 +473,21 @@ fn checked_topics_join_selected_chapters_and_forget_revoked_text(){
     let case=json!({"source":"AI 蒸馏","title":"Measurement","domain":"Testing","hash":"c".repeat(64),
         "section":"CASES","key":"d".repeat(64),"kind":"memory","body":"ONLY_APPROVED_EXAMPLE"});
     t.run("create",json!({"id":"demo","name":"demo","domain":"lab","scope":"demo","materials":[method,case]}));
+    // Where the texts were up to 1.7.13.
+    fs::create_dir_all(dir.join("state/labrelay/memories/one")).unwrap();
+    fs::write(dir.join("state/labrelay/memories/one/MEMORY.md"),"ONLY_APPROVED_EXAMPLE").unwrap();
     stage_at(&dir,"demo").unwrap();
-    let manifest=dir.join("state/labrelay/index.json");
-    let mut v:Value=serde_json::from_str(&read(&manifest).unwrap()).unwrap();
-    let written=dir.join("state/labrelay").join(v["v1-3"].as_str().unwrap());
-    let body=read(&written).unwrap();
+    assert!(!dir.join("state/labrelay").exists());
+    let library=dir.join("resources/library");
+    let body=read(&library.join("v1-3.md")).unwrap();
     assert!(body.contains("PUBLIC_APPROACH")&&body.contains("ONLY_APPROVED_EXAMPLE"));
-    // Left by an older version, which had the number of the version in the name of this file.
-    v["v1-3"]=json!(format!("memories/{}/MEMORY.md",crate::evidence::digest(format!("joined:1:{body}").as_bytes())));
-    let joined=dir.join("state/labrelay").join(v["v1-3"].as_str().unwrap());
-    fs::create_dir_all(joined.parent().unwrap()).unwrap();fs::rename(&written,&joined).unwrap();fs::write(&manifest,v.to_string()).unwrap();
     let soul=read(&dir.join(SOUL)).unwrap();
     assert!(soul.contains("v1-3")&&soul.contains("How can I calibrate?"));
     assert!(!soul.contains("ONLY_APPROVED_EXAMPLE"));
     method["body"]=json!("CURRENT_APPROACH");
     t.run("saveMaterials",json!({"id":"demo","version":1,"materials":[method]}));
     stage_at(&dir,"demo").unwrap();
-    assert!(!joined.exists());
-    let v:Value=serde_json::from_str(&read(&manifest).unwrap()).unwrap();
-    assert_eq!(v.as_object().unwrap().len(),1);
+    let left=fs::read_dir(&library).unwrap().map(|e|e.unwrap().file_name()).collect::<Vec<_>>();
+    assert_eq!(left,["v2-1.md"]);
     assert!(read(&dir.join(SOUL)).unwrap().contains("v2-1"));
 }

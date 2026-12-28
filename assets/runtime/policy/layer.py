@@ -1,8 +1,7 @@
-"""Persist a conversation's private filesystem delta on a Docker volume.
+"""Keeps what an owner-level person has changed in the system of the desks (`sudo`), on a Docker volume.
 
-Nothing here runs on Windows. The command container starts from a clean pinned
-image every time. Only its own storage is writable; no Docker API is required.
-No tar extraction, command history replay or shell interpolation on restore.
+A desk starts from the clean pinned image every time and gets these changes back, file by file. With a new image they are
+merged. No tar extraction, command history replay or shell interpolation on restore.
 """
 import base64
 import contextlib
@@ -24,28 +23,20 @@ import zlib
 
 STATE=Path("/.labtwin")
 STOCK=Path("/opt/labrelay/stock.db")
-CORE="/opt/hermes/"
 MAX_TEXT=2*1024*1024
 DPKG=("/var/lib/dpkg/status","/var/lib/apt/extended_states")
 SKIP=("/proc","/sys","/dev","/run","/tmp","/var/tmp","/var/run","/var/lock","/var/log",
-      "/var/cache/apt/archives","/workspace","/root","/.labtwin","/.labtwin-source",
-      "/opt/data","/opt/labrelay","/.labtwin-python","/references","/etc/hosts","/etc/hostname","/etc/resolv.conf",
+      "/var/cache/apt/archives","/workspace","/brain","/person","/knowledge","/references","/root","/.labtwin","/.labtwin-python",
+      "/opt/data","/opt/hermes","/opt/labrelay","/opt/brains","/opt/labtwin/bin","/opt/labtwin/policy","/etc/hosts","/etc/hostname","/etc/resolv.conf",
       "/.dockerenv","/etc/mtab","/etc/machine-id","/var/lib/dpkg/status-old",
       "/var/lib/dpkg/available-old","/var/lib/dpkg/lock","/var/lib/dpkg/lock-frontend",
       "/var/lib/apt/lists/lock","/var/lib/apt/lists/partial")
+ACCOUNTS=("/etc/passwd","/etc/group","/etc/shadow","/etc/gshadow")
 HEX=re.compile("[a-f0-9]{64}")
+
+
 def digest(data):
     return hashlib.sha256(data).hexdigest()
-
-
-def eligible_source(path):
-    """Only ordinary Hermes Python modules can be activated in the gateway."""
-    if not path.startswith(CORE) or not path.endswith(".py"):return False
-    parts=path[len(CORE):].split("/")
-    return (path.isprintable() and len(path)<512 and
-        all(re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*",p) for p in parts) and
-        not {"__pycache__","node_modules","uv-cache","docker"}.intersection(parts) and
-        not path.startswith((CORE+"tools/python-", CORE+"plugins/lab_shell/")))
 
 
 def valid(path):
@@ -97,7 +88,7 @@ def index(image_version):
         if kind==b"f":
             with regular(path) as src:
                 fingerprint=hashlib.file_digest(src,"sha256").hexdigest()
-                if (eligible_source(path) or path.startswith("/etc/") or path in DPKG) and src.tell()<=MAX_TEXT:
+                if (path.startswith("/etc/") or path in DPKG) and src.tell()<=MAX_TEXT:
                     src.seek(0)
                     contents=src.read()
                     if b"\0" not in contents:original=zlib.compress(contents,3)
@@ -215,6 +206,7 @@ class Changes:
         self.db=stock()
         self.release=self.db.execute("SELECT version FROM release").fetchone()[0]
         self.path=root/"current.json"
+        self.before=None
         self.load()
 
     @contextlib.contextmanager
@@ -229,8 +221,9 @@ class Changes:
         try:self.data=read_json(self.path)
         except FileNotFoundError:self.data={"format":1,"release":self.release,"tree":{},"conflicts":{}}
         if self.data.get("format")!=1:raise ValueError("Unsupported checkpoint")
-        self.tree=self.data["tree"]
-        self.conflicts=self.data["conflicts"]
+        # What an older image had and this one does not is left out, such as the changes of Hermes.
+        self.tree=self.data["tree"]={path:item for path,item in self.data["tree"].items() if valid(path)}
+        self.conflicts=self.data["conflicts"]={path:why for path,why in self.data["conflicts"].items() if path in self.tree}
         self.old=self.data["release"]
 
     def blob(self,key):
@@ -297,7 +290,6 @@ class Changes:
     def rebase(self):
         if self.old==self.release:return
         for path,item in list(self.tree.items()):
-            if not valid(path):raise ValueError("Invalid checkpoint path")
             upstream,text=origin(self.db,path)
             if upstream==item["base"]:continue
             mine=fingerprint(item)
@@ -307,7 +299,8 @@ class Changes:
                 self.conflicts.pop(path,None)
                 continue
             merged=None
-            reason="文件同时变更，保留本地版"
+            # Nobody edits what is no text of the image. The lists of the users, and their copies, get what they lack in restore.
+            reason="" if text is None or path.rstrip("-") in ACCOUNTS else "文件同时变更，保留本地版"
             previous=item.get("origin")
             if previous and text is not None and item["kind"]=="file" and self.blob(mine).stat().st_size<=MAX_TEXT:
                 base=self.blob(previous).read_bytes()
@@ -329,14 +322,9 @@ class Changes:
 
     def restore(self):
         self.rebase()
-        if self.readonly:
-            # A member uses the published gateway. Do not inject unpublished
-            # owner Python drafts into the member's separate calculation.
-            self.tree={k:v for k,v in self.tree.items() if not eligible_source(k)}
         # Tombstones are applied deepest first, directories shallowest first.
         gone=sorted((p for p,r in self.tree.items() if r["kind"]=="missing"),key=lambda p:-p.count("/"))
         for path in gone:
-            if not valid(path):raise ValueError("Invalid checkpoint path")
             if not check_parents(path):continue
             try:
                 if stat.S_ISDIR(os.lstat(path).st_mode):os.rmdir(path)
@@ -348,7 +336,6 @@ class Changes:
         for path,item in sorted(self.tree.items(),key=lambda x:x[0].count("/")):
             kind=item["kind"]
             if kind=="missing":continue
-            if not valid(path):raise ValueError("Invalid checkpoint entry")
             check_parents(path,True)
             try:directory=stat.S_ISDIR(os.lstat(path).st_mode)
             except FileNotFoundError:directory=False
@@ -363,19 +350,31 @@ class Changes:
                 with regular(self.blob(item["hash"])) as src,open(path,"xb") as dst:
                     shutil.copyfileobj(src,dst,1024*1024)
             else:raise ValueError("Unsupported checkpoint entry")
-            protect=self.readonly and (path=="/opt/hermes" or path.startswith(CORE))
-            os.chown(path,0 if protect else item["uid"],0 if protect else item["gid"],follow_symlinks=False)
+            os.chown(path,item["uid"],item["gid"],follow_symlinks=False)
             if kind!="link":
-                os.chmod(path,item["mode"] & ~0o022 if protect else item["mode"])
+                os.chmod(path,item["mode"])
                 for key,val in item.get("attrs",{}).items():
                     if key.startswith("user.") or key=="security.capability":
                         os.setxattr(path,key,base64.b64decode(val,validate=True))
             os.utime(path,ns=(item["mtime"],item["mtime"]),follow_symlinks=False)
+        # A package with a user of its own changes these lists. The users of this image are in them all the same.
+        for path in ACCOUNTS:
+            lines=Path(path).read_bytes().splitlines()
+            known={line.split(b":")[0] for line in lines}
+            missing=[line for line in origin(self.db,path)[1].splitlines() if line.split(b":")[0] not in known]
+            if missing:Path(path).write_bytes(b"\n".join(lines+missing)+b"\n")
+        # Which libraries and TeX files there are is in lists of their own. They are written anew, for this image with these changes.
+        if self.tree:
+            for program in ("ldconfig","mktexlsr"):subprocess.run([program],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=60)
 
-    def save(self,before):
-        """What this command has changed goes on top of what is stored by now. Another one may have saved in between."""
+    def look(self):
+        """How the system is now. What differs from it later is a change."""
+        self.before=catalog()
+
+    def save(self):
+        """What has been changed goes on top of what is stored by now. Another desk may have saved in between."""
         if self.readonly:raise PermissionError
-        after=catalog()
+        before,after=self.before,catalog()
         changed={p:self.capture(p) for p in before.keys()|after.keys() if before.get(p)!=after.get(p)}
         began,known=self.tree,self.conflicts
         with self.alone():
@@ -391,7 +390,7 @@ class Changes:
             if changed or self.old!=self.release or not self.path.exists():
                 if self.path.exists():atomic(self.root/"previous.json",self.path.read_bytes())
                 write_json(self.path,self.data)
-        return list(changed)
+        self.before=after
 
 
 if __name__=="__main__" and len(sys.argv)==3 and sys.argv[1]=="--index":

@@ -75,7 +75,7 @@ pub fn node(client: &Path) -> Option<PathBuf> {
     client.parent().map(Path::to_owned).into_iter().chain(roots()).map(|dir| dir.join("node.exe")).find(|p| is_pe(p))
 }
 /// What is said when there is no client.
-pub fn nowhere() -> &'static str { "没有找到。请先安装，或者填写它的完整路径。" }
+pub fn nowhere(kind: Kind) -> String { format!("没有找到 {}。请先安装，或者填写它的完整路径。", kind.title()) }
 
 fn roots() -> Vec<PathBuf> {
     let mut roots = Vec::new();

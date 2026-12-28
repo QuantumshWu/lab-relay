@@ -42,7 +42,7 @@ pub fn render(c:&Value)->Res<String>{
     if c["new"]==true{selected["新建说明"]=json!("窗口已负责初次建档及发布本人核对过的初始材料，请先验证实际文件。")}
     let mut guide=String::new();
     if task!="knowledge"{
-        let env=image::describe()?;
+        let env=image::describe(&crate::docker::arch()?)?;
         let launcher=std::env::current_exe().map_err(|_|"无法确定当前程序位置。")?;
         let launcher=quoted(launcher.to_str().ok_or("程序路径不可用")?);
         let root=quoted(work.to_str().ok_or("实例目录不可用")?);
@@ -53,8 +53,8 @@ pub fn render(c:&Value)->Res<String>{
         guide=reftext.replace("{{LAUNCHER}}",&launcher).replace("{{ID}}",&quoted(id)).replace("{{ROOT}}",&root).replace("{{PROJECT}}",&project)
             .replace("{{IMAGE}}",&shell(&env["tag"]))
             .replace("{{ARCHIVE}}",&shell(&env["archive"])).replace("{{ARCHIVEHASH}}",&shell(&env["archiveHash"]))
-            .replace("{{LABEL}}",&shell(&env["label"])).replace("{{REGISTRY}}",&shell(&env["registry"]));
-        selected["允许自动准备缺失的公共镜像"]=c["prepare"].clone();
+            .replace("{{REGISTRY}}",&shell(&env["registry"]));
+        selected["允许自动准备镜像和 Claude Code"]=c["prepare"].clone();
     }
     let summary=serde_json::to_string_pretty(&selected).map_err(|_|"无法准备交接参数。")?;
     Ok(format!("{}\n\n本次窗口工具前缀为 {prefix}。\n\n## 当前任务\n\n{}\n\n{}\n\n## 本人选择和任务数据\n\n{}\n",reference("operator.md")?,skill,guide,summary))
@@ -69,6 +69,14 @@ mod tests{
     #[test] fn packaged_skills_are_independent_of_old_dispatch(){
         assert_eq!(assets::SKILLS.len(),6);
         for (_,b) in assets::SKILLS{assert!(!String::from_utf8_lossy(b).contains("run_action"))}
-        for guide in ["windows.md",os::GUIDE]{assert!(reference(guide).unwrap().contains("guard.py --check"));}
+        // Every place in the commands is filled in, and the self-check is the one that docker.rs runs.
+        for guide in ["windows.md","macos.md"]{
+            let text=reference(guide).unwrap();
+            assert!(text.contains("robot.py --check")&&text.contains("
+## 2."));
+            for part in text.split("{{").skip(1){
+                assert!(matches!(part.split("}}").next(),Some("LAUNCHER"|"ID"|"ROOT"|"PROJECT"|"IMAGE"|"ARCHIVE"|"ARCHIVEHASH"|"REGISTRY")));
+            }
+        }
     }
 }

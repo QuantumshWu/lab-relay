@@ -1,0 +1,741 @@
+"""Conversations. One is one person in one chat or topic, with a folder and a desk of its own.
+
+1. A message goes to the brain under its number as soon as it has been read, also in the middle of its work. What it means there
+   is for the brain to judge. That its author has changed it or taken it back, the brain is told as a fact.
+2. Every message has its own card and its own answer. The last words of a turn answer the message that began it. With `reply` the
+   brain answers another one, says something in between, or adds files.
+3. A break of any kind loses nothing. What has no answer yet is given to the brain again, and it is told that there was a break.
+4. Without the PC or without the model everything waits, and its card says for what. It goes on by itself.
+"""
+import asyncio
+import logging
+from pathlib import Path
+import re
+import secrets
+import time
+import attachments
+from attachments import Problem,stamp
+import cards
+from desks import Broken,Desk,Refusal
+from feishu import Refused
+from inbox import CUT,either,spawn
+import permission_batch
+
+log=logging.getLogger(__name__)
+MOST=10  # Desks at once.
+REST=900  # Seconds after which a desk without anything to do is ended.
+GO=2.5  # What somebody writes within this time after a file belongs to it.
+LOOSE=("image","file","media")  # Kinds that cannot carry words.
+TRIES=3  # A message that was under way at so many breakdowns in a row may be the reason for them.
+EVERY=5  # Seconds between two looks at how an open message stands in Feishu.
+TYPED=re.compile(r"!(?:run|bg|jobs|job|get|share)(?:\s.*)?|!feishu|!(?:共享记忆|待核实|(?:采纳|遗忘)\s+[0-9a-f]{16})|/(?:new|help|whoami)",re.S|re.I)
+SOURCES={"codex":"Codex","claude":"Claude Code"}
+AWAY={"network":"现在连不上模型服务。请检查运行 LabTwin 的电脑的网络和代理，连上后会自动接着做","busy":"模型服务繁忙，稍后会自动接着做"}
+OFF="运行 LabTwin 的电脑没有连上。在那台电脑上打开 LabTwin，会自动接着做"
+DOING={"Bash":"正在运行命令","Read":"正在看文件","Glob":"正在找文件","Grep":"正在找文件","Edit":"正在改文件","Write":"正在写文件","NotebookEdit":"正在改文件",
+       "WebSearch":"正在上网查","WebFetch":"正在看网页","Agent":"子 agent 正在工作","Task":"子 agent 正在工作","Skill":"正在看操作说明","mcp__labtwin__reply":"正在答复"}
+STOPPED="已停止。已经完成的操作不会撤销。"
+ELSEWHERE="已经在别的程序里开始的事，例如仪器正在做的扫描，可能还在继续，要停它请直接说。"
+CROWDED="机器人的位置不够了，而这里很久没有动静，所以还在后台运行的任务已经结束。还需要的话请再说一次。"
+GONE="这条消息已撤回，没有继续。已经完成的操作不会撤销。"
+ABOVE="已在上面的回答里一并答复。"
+GIVEN_UP="处理这条消息时，机器人多次意外中断，所以没有继续。可以把任务拆小，再发一次。"
+HELP="""直接说要做什么就行，做的过程中也可以随时补充、修改。
+- `/stop` 立即停止这个对话里正在做的一切
+- `/new` 开始新的对话，文件夹里的文件都还在
+- `/whoami` 查看自己和当前会话的编号
+- `!run 命令` 在自己的工作文件夹里运行一条命令，`!bg 命令` 在后台运行，`!jobs` 和 `!job 编号` 查看
+- `!share 文件` 生成取件码，`!get 取件码 文件名` 取回别人分享的文件
+- `!共享记忆` 查看大家共享的经验，`!feishu` 核对飞书权限"""
+
+
+class Turn:
+    """What the brain is at, from its beginning to its last words."""
+    def __init__(self,last=None):
+        self.first=None  # Its last words answer this message.
+        self.last=last  # Or, if it goes on by itself, the one that was answered last.
+        self.fresh=None  # Came in the middle. What the brain writes next, before another step, is about this one.
+        self.text=""  # The answer so far,
+        self.said=""  # and what it said before the step it is at.
+        self.steps={}
+        self.stage=self.away=""
+        self.files=[]  # They go with the answer.
+        self.parts={}
+        self.outside=False  # It has used an MCP server of the PC. What that has begun in another program goes on without it.
+        self.out=""  # The last that its programs have printed, for the learner.
+
+
+class Talk:
+    def __init__(self,talks,m):
+        self.talks,self.robot=talks,talks.robot
+        self.who,self.chat,self.thread,self.scope,self.group=m.who,m.chat,m.thread,m.scope,m.group
+        self.line=[]  # What the brain does not have yet, in the order in which it was written.
+        self.open={}  # What it has and has not answered yet, by number.
+        self.known={}  # The last ones it has been given. Something can still be said to them.
+        self.quoted=set()  # What it was shown because somebody answered it. In a topic every message answers the first one.
+        self.typed=[]  # Commands under way.
+        self.jobs={}  # What a person has sent to the background.
+        self.desk=self.turn=self.last=self.leaving=None
+        self.opening=asyncio.Lock()
+        self.links=0  # The connection by which the desk was opened.
+        self.background=0  # What still runs in the desk after the last turn.
+        self.failures=0
+        self.trouble=""  # Why the desk cannot be opened.
+        self.stopping=False
+        self.halted=asyncio.Event()
+        self.more=asyncio.Event()  # Something has changed for feed().
+        self.feeder=self.ticker=None
+        self.used=self.heard_at=time.monotonic()
+
+    # --- To the brain ---
+
+    def take(self,m):
+        self.used=time.monotonic()
+        self.robot.delivery.mark(m)
+        word=self.robot.rooms.word(m)
+        if word.lower()=="/stop":spawn(self.stop(m))
+        elif TYPED.fullmatch(word):
+            if self.robot.rooms.is_robot(m.who):return self.robot.delivery.close(m)  # Another robot asks like any member, but it gives no commands.
+            spawn(self.carry_out(m,word))
+        else:self.enter(m)
+
+    def enter(self,m):
+        if m.ready:m.ready.cancel()
+        m.ready=spawn(self.reads(m))
+        self.queue(m)
+        self.wake()
+        if not self.there and not self.opening.locked():spawn(self.at_desk())  # It takes seconds. The message is read meanwhile.
+
+    def queue(self,m):self.line.insert(next((i for i,x in enumerate(self.line) if x.created>m.created),len(self.line)),m)
+
+    def unqueue(self,m):
+        if m in self.line:self.line.remove(m)
+
+    def wake(self):
+        self.more.set()
+        if self.talks.down:return
+        if self.line and (not self.feeder or self.feeder.done()):self.feeder=spawn(self.feed())
+        if (self.line or self.open or self.typed) and (not self.ticker or self.ticker.done()):self.ticker=spawn(self.tick())
+
+    async def reads(self,m):
+        """What was missed before it goes first (inbox.look)."""
+        inbox=self.robot.inbox
+        await asyncio.gather(*(either(10,inbox.looking[i]) for i in (m.chat,m.thread) if i in inbox.looking))
+        try:
+            while True:
+                linked=inbox.linked_up
+                try:
+                    await self.read(m)
+                    break
+                except OSError:await either(10,linked)
+        except Exception:
+            log.exception("A message could not be read")
+            self.unqueue(m)
+            await self.tell(m,"这条消息没有完整收到，请重发一次。",True)
+        self.more.set()
+
+    async def read(self,m):
+        """What it says, its files, what it answers and what was said before it, all at the same time."""
+        robot,raw,rooms=self.robot,m.raw,self.robot.rooms
+        kind,items=raw.get("message_type"),[{"msg_type":raw.get("message_type"),"body":{"content":raw.get("content")},"mentions":raw.get("mentions")}]
+        # The event has a card only in short, and nothing of a forwarded record.
+        if kind in ("interactive","merge_forward") or not raw.get("content"):items=await robot.inbox.items(m.mid) or items
+        async def quoted(mid):
+            if not mid:return "",[]
+            try:up=await robot.inbox.items(mid)
+            except Refused:up=[]
+            if not up:return f'<quoted id="{mid}">\n（没有取到内容）\n</quoted>\n',[]
+            again=mid in self.quoted
+            files=[] if again else await self.files(mid,up)
+            l=await rooms.line(up[0],await rooms.told(up))
+            self.quoted.add(mid)
+            return f'<quoted id="{mid}" from="{plain(l.name)}" at="{stamp(l.at)}">\n{attachments.short(l.text,300 if again else 4000 if l.me else 50_000)}{listed(files)}\n</quoted>\n',files
+        async def words():
+            if kind in ("text","post"):return rooms.strip(m) or "（只 @ 了你，没有写别的）"*m.group
+            if kind in ("interactive","merge_forward"):return await rooms.told(items)
+            if kind in LOOSE:return ""
+            if kind=="audio":return "[语音]"
+            return f"[{attachments.KINDS.get(kind,kind)}] {attachments.plain(str(raw.get('content') or ''))[:2000]}"
+        (m.quote,theirs),m.own,m.said,m.name,m.lines=await asyncio.gather(quoted(raw.get("parent_id")),self.files(m.mid,items),words(),rooms.name(m.who),
+            rooms.of(m).catch_up(m.who,m.created/1000) if m.group else nothing())
+        m.files=[*theirs,*m.own]
+        if kind=="audio" and m.own and m.own[0].said:m.said,m.own[0].said="[语音] "+m.own[0].said,""
+        if kind=="sticker" and not m.quote:
+            self.unqueue(m)
+            return self.robot.delivery.close(m)
+        others=[x for x in raw.get("mentions") or [] if (i:=(x.get("id") or {}).get("open_id")) and i!=robot.feishu.open_id]
+        m.calls="".join(f"\n<mentioned>@{plain(x.get('name') or '')} {x['id']['open_id']}</mentioned>" for x in others)
+
+    async def files(self,mid,items):
+        """With the words of a recording. The brain cannot hear."""
+        found=await attachments.files(self.robot.feishu,self.scope,mid,items)
+        for f in found:
+            if f.sound:await self.listen(f)
+        return found
+
+    async def listen(self,file):
+        await self.robot.program.up.wait()
+        if self.robot.program.source=="claude":file.note+="，"+attachments.DEAF
+        else:
+            try:await attachments.hear(self.talks,self.scope,file)
+            except Refusal:file.note+="，没有写下来"
+
+    def text(self,m):
+        """As the brain reads it."""
+        if m.lines is not None:m.before,m.after=self.robot.rooms.of(m).news(m)
+        facts=["刚才中断过。这条消息还没有得到回答，之前为它写的内容对方没有收到。"]*m.again+["发言人改过这条消息，现在是这样。照原来写的回答没有发出。"]*m.edited
+        first=next((x for x in (self.turn and self.turn.first,*self.open.values()) if x and not x.quiet),None)  # The brain's own words are on its card.
+        if m.quiet:facts.append("这句话在群里，没有人在等你的回答。你最后写的话不会发出去，用 reply 发的才会。")
+        elif first is not m:facts.append(f"消息 {first.n} 还没有答复完，你直接写的文字都显示在它的卡片上。这条消息有自己的卡片，上面只显示你用 reply（to={m.n}）发的内容。")
+        room=lambda text:f"<room>\n{text}\n</room>\n" if text else ""
+        return room(m.before)+f'<message n="{m.n}" from="{plain(m.name)}" at="{stamp(m.created/1000)}">\n'+"".join(f"<labtwin>{x}</labtwin>\n" for x in facts)+m.quote+\
+            (m.said or "（只发了附件，没有写文字）")+m.calls+listed([f for x in m.also for f in x.own]+m.own)+"\n</message>\n"+room(m.after)
+
+    async def feed(self):
+        """One message after the other goes to the brain, each as soon as it has been read."""
+        while self.line and not self.talks.down:
+            self.more.clear()
+            m,after=self.line[0],next(iter(self.line[1:]),None)
+            if not m.ready.done():await self.more.wait()
+            elif self.loose(m) and (after or time.monotonic()-m.started<GO):
+                # A file without a word goes along with the next message. Often that says what to do with it.
+                if after and after.ready.done():
+                    self.line.remove(m)
+                    after.also,m.also=[*m.also,m,*after.also],[]
+                else:await either(None if after else GO-time.monotonic()+m.started,self.more)
+            elif self.talks.trouble:await self.more.wait()
+            elif not self.there:await self.at_desk()
+            else:
+                self.line.remove(m)
+                self.open[m.n]=self.known[m.n]=m
+                if len(self.known)>200:del self.known[next(iter(self.known))]
+                m.seen=False
+                await self.robot.inbox.keep(m,tries=m.tries+1)
+                if self.open.get(m.n) is m:self.say(m)
+
+    def say(self,m):self.desk.say(do="say",n=[m.n],text=self.text(m),see=[f.see for x in (*m.also,m) for f in x.files if f.see])
+
+    def loose(self,m):return not self.group and not m.asked and m.raw.get("message_type") in LOOSE
+
+    def fact(self,text):
+        """No question. The brain reads it in the turn that is under way, or else with the next message."""
+        if self.there:self.desk.say(do="say",n=[],text=text,see=[])
+
+    # --- The desk ---
+
+    @property
+    def there(self):return bool(self.desk and self.desk.opened and not self.leaving)
+
+    @property
+    def busy(self):return bool(self.turn or self.open or self.typed or any(j["task"] for j in self.jobs.values()))
+
+    @property
+    def rests(self):return self.there and not (self.busy or self.line or self.opening.locked())
+
+    @property
+    def idle(self):return self.rests and not self.background
+
+    async def at_desk(self):
+        """Opens it. If that fails, the card says why, and the next attempt comes later, or with the next message."""
+        async with self.opening:
+            if self.leaving:await asyncio.wait([self.leaving])
+            if self.there:return
+            if self.failures:
+                self.more.clear()
+                await either(min(300,5*2**self.failures),self.more)
+            await self.talks.place(self)
+            self.desk=Desk(self.robot.program,self.heard,self.repeat,self.left)
+            try:
+                await self.robot.program.up.wait()
+                await attachments.work(prepare=True,scope=self.scope,actor=self.robot.actor(self.who))
+                self.links=self.robot.program.links
+                await self.desk.open(scope=self.scope,actor=self.robot.actor(self.who),about=await self.about())
+                self.trouble=""
+            except Broken:return
+            except (Refusal,OSError,Problem) as e:
+                self.failures+=1
+                if not isinstance(e,Refusal):log.warning("The folder of a conversation is not there: %s",type(e).__name__)
+                if not isinstance(e,Refusal) or not self.talks.lost(e.why,str(e)):self.trouble=str(e) if isinstance(e,Refusal) else "工作文件夹暂时打不开，稍后会自动接着做"
+                if self.desk:self.desk.over()
+
+    def left(self,why):
+        """The desk is gone, whatever the reason."""
+        mine,self.open=list(self.open.values()),{}
+        # What a break of the connection has ended, or the PC, is not the fault of a message.
+        fault=self.robot.program.up.is_set() and self.robot.program.links==self.links
+        self.desk=self.turn=self.leaving=None
+        self.background=0
+        self.talks.desks.discard(self)
+        if self.talks.down:return
+        if mine:log.warning("A desk has ended in the middle of its work")
+        for m in mine:
+            if self.stopping:spawn(self.tell(m,STOPPED))
+            else:self.back(m,fault)
+        self.halted.set()
+        self.wake()
+
+    def back(self,m,fault=False):
+        """It has to be given to the brain once more. `fault`: maybe it is the reason why that is so."""
+        if not fault:self.robot.inbox.keep(m,tries=max(1,m.tries-1))
+        elif m.tries>=TRIES:return spawn(self.tell(m,GIVEN_UP,True))
+        m.again=True
+        self.queue(m)
+
+    def repeat(self):
+        """After a break of the connection nobody knows whether the last words have reached the desk. What it had to say meanwhile
+        comes first."""
+        async def later(desk,mine):
+            await asyncio.sleep(5)
+            for m in mine:
+                if desk is self.desk and self.open.get(m.n) is m and not m.seen:self.say(m)
+        spawn(later(self.desk,list(self.open.values())))
+
+    async def leave(self):
+        self.leaving=asyncio.current_task()
+        if self.background and self.last and not self.last.quiet:self.beside(self.last,CROWDED,[],{})
+        await self.desk.leave()
+
+    async def about(self):
+        """With whom the brain talks here, and what the lab has given to it. The desk itself says what else is there (claude.py)."""
+        robot,rooms=self.robot,self.robot.rooms
+        name,where=await asyncio.gather(rooms.name(self.who),rooms.place(self.chat) if self.group else nothing())
+        chief="，是这台机器人的所有者或与所有者同级" if robot.chief(self.who) else ""
+        lines=[f"你是飞书机器人「{robot.feishu.name or '机器人'}」。",
+            f"和你说话的人：{name}（open_id {self.who}）{chief}。",
+            (f"你们在群{where}（chat_id {self.chat}）"+(f"的一个话题里（thread_id {self.thread}）" if self.thread else "里")+"。群里其他人说的话在 <room> 里。" if self.group else f"你们在单独聊天（chat_id {self.chat}）。"),
+            f"消息里的时间是当地时间（UTC{attachments.local(time.time()):%z}）。",
+            *["<room> 里名字后面带（你）的，是你自己说的。带 om_ 编号的图片、文件和转发记录没有下载，用 lark-cli 可以取。"]*self.group,
+            "你写的话显示为飞书卡片，能显示 Markdown 和表格。$$ 公式 $$ 显示成单独一行的图，行内的 $ 公式 $ 和表格里的公式只显示源码。![说明](路径) 在原处显示工作文件夹里的图片。",
+            "/knowledge 里每条经验一个文件，目录是 /knowledge/index.md。"+robot.learner.index(6000)]
+        try:soul=Path("/opt/data/SOUL.md").read_text("utf8").strip()
+        except OSError:soul=""
+        if soul:lines.append(f"下面是所有者对你的介绍，以及 /references 里资料的目录。编号对应 /references/library/<编号>.md。\n<soul>\n{soul}\n</soul>")
+        return "\n".join(lines)
+
+    # --- From the brain ---
+
+    def heard(self,line):
+        on=line.get("on")
+        if on=="failed":return self.failed(line)
+        if on=="begun":
+            self.failures,self.trouble=0,""
+            self.turn=Turn(self.last)
+        if on not in ("begun","read","text","step","compacting","away","call","done"):return
+        turn=self.turn=self.turn or Turn(self.last)
+        if on in ("begun","read"):
+            for m in [self.open[n] for n in line.get("n") or [] if n in self.open]:
+                m.seen,m.again,m.edited=True,False,False
+                if turn.first and turn.first.quiet and not m.quiet:turn.first,turn.said,turn.text=None,"",""  # So far it has written for nobody.
+                turn.first=turn.first or m
+                if m is not turn.first:turn.fresh=m
+            turn.said,turn.text=turn.text or turn.said,""
+        elif on=="text":turn.text=str(line.get("text") or "")
+        elif on=="step":
+            if line.get("over"):
+                turn.steps.pop(line.get("id"),None)
+                if line.get("out"):turn.out=(turn.out+"\n"+str(line["out"]))[-1200:]
+            else:
+                if turn.fresh:turn.fresh.aside,turn.fresh=turn.text,None
+                turn.said,turn.text=turn.text or turn.said,""
+                tool=str(line.get("tool") or "")
+                turn.steps[line.get("id")]=tool,str(line.get("about") or "")
+                turn.outside|=tool.startswith("mcp__") and not tool.startswith("mcp__labtwin__")
+        elif on=="compacting":turn.stage="" if line.get("over") else "正在整理较长的对话"
+        elif on=="away":turn.away=AWAY.get(line.get("why"),"")
+        elif on=="call":spawn(self.call(turn,self.desk,line))
+        elif on=="done":
+            self.turn=None
+            self.done(turn,line)
+
+    def failed(self,line):
+        """The brain cannot work in this desk. Another one is tried later. No message is the reason for that."""
+        self.failures+=1
+        self.links=0
+        if not self.talks.lost(line.get("why"),""):self.trouble=(str(line.get("text") or "") or "机器人的助手没有启动").rstrip("。")+"。稍后会自动再试"
+        self.desk.close()
+
+    def done(self,turn,line):
+        """The turn is over. Everything that the brain has read in it is answered now."""
+        self.used=time.monotonic()
+        self.background=line.get("open") or 0
+        text,why=str(line.get("text") or "").strip(),line.get("why")
+        if line.get("stopped"):
+            mine,self.open=list(self.open.values()),{}
+            for m in mine:spawn(self.tell(m,STOPPED))
+            self.halted.set()
+            return
+        mine=[self.open.pop(m.n) for m in list(self.open.values()) if m.seen]
+        if why and self.talks.lost(why,text):
+            for m in mine:self.back(m)
+            return self.wake()
+        first=turn.first if turn.first in mine else next((m for m in mine if not m.quiet),None)
+        for m in mine:
+            if m.quiet:self.robot.delivery.close(m)
+            elif m is first:
+                spawn(self.finish(m,text,turn.files,turn.parts,why is not None))
+                if text and not why:self.robot.learner.answered(m,text,turn.out)
+            else:spawn(self.finish(m,"" if m.told else m.aside or ABOVE))
+        if not turn.first and not first and turn.last and not turn.last.quiet and (text or turn.files):self.beside(turn.last,text,turn.files,turn.parts)
+        self.last=first or turn.first or self.last
+
+    async def finish(self,m,text,files=(),parts=None,failed=False):
+        """The answer to a message, unless that reads otherwise by now."""
+        inbox,delivery=self.robot.inbox,self.robot.delivery
+        try:
+            if await inbox.changed(m) and not m.gone:return self.changed(m)
+        except OSError:pass
+        if not text and not files:
+            if m.gone and not m.card:return delivery.close(m)
+            text=GONE if m.gone else "回答见下方。" if m.told else ""
+        m.parts=dict(parts or {})
+        await delivery.answer(m,text,files,failed)
+
+    def beside(self,m,text,files,parts):
+        """Something more below a message."""
+        more=self.robot.inbox.besides(m,{"text":text,"files":files})
+        more.parts=dict(parts)
+        spawn(self.robot.delivery.deliver(more))
+
+    async def tell(self,m,text,failed=False):
+        """What the program itself has to say to a message."""
+        if m.quiet:self.robot.delivery.close(m)
+        else:await self.robot.delivery.answer(m,text,failed=failed)
+
+    async def call(self,turn,desk,line):
+        """Something that only the robot can do for the brain."""
+        args=line.get("args") or {}
+        try:
+            if line.get("name")=="reply":said={"text":await self.reply(turn,args.get("to"),str(args.get("text") or "").strip(),[str(f) for f in args.get("files") or []])}
+            else:said=await self.robot.feishu_call(self,args)
+        except (Problem,Refused) as e:desk.answer(line["id"],error=str(e))
+        except OSError:desk.answer(line["id"],error="现在连不上飞书")
+        except Exception:
+            log.exception("A call of the brain failed")
+            desk.answer(line["id"],error="没有完成，机器人的程序出错了")
+        else:desk.answer(line["id"],ok=said)
+
+    async def reply(self,turn,to,text,files):
+        """Words or files for one message, at once. What the brain learns about it."""
+        m=turn.first or self.last if to is None else self.known.get(to)
+        if not m:raise Problem("没有这个编号的消息")
+        if not text and not files:raise Problem("没有写内容，也没有附文件")
+        if len(files)>8:raise Problem("一次最多 8 份文件")
+        if m.quiet and (said:=await self.robot.rooms.of(m).anew(m)):return said
+        parts=dict(zip(files,await asyncio.gather(*(self.robot.delivery.carry(self.scope,f) for f in files))))
+        if m is turn.first and self.open.get(m.n) is m and not m.quiet:
+            if not text:
+                turn.files+=files
+                turn.parts|=parts
+                return "会和这一轮的回答一起发出。"
+        elif self.open.get(m.n) is m:
+            del self.open[m.n]
+            await self.finish(m,text,files,parts)
+            self.robot.learner.answered(m,text,turn.out)
+            return "已发出。"
+        m.told=True
+        self.beside(m,text,files,parts)
+        return "已发出。"
+
+    # --- When its author changes a message or takes it back ---
+
+    async def look(self,m):
+        """Nobody tells the robot about a change (inbox.py)."""
+        m.looked=time.monotonic()
+        try:
+            for x in list(m.also):
+                if await self.robot.inbox.changed(x) and x.gone:
+                    m.also.remove(x)
+                    self.robot.delivery.close(x)
+                    self.changed(m)
+            if await self.robot.inbox.changed(m):self.taken_back(m) if m.gone else self.changed(m)
+        except OSError:pass
+
+    def changed(self,m):
+        """It goes to the brain again, as it reads now. What the brain has not had yet is only read anew."""
+        m.edited=m.edited or self.known.get(m.n) is m and m not in self.line
+        self.open.pop(m.n,None)
+        self.unqueue(m)
+        self.enter(m)
+
+    def taken_back(self,m):
+        """What the brain is at already it brings to an end as it thinks right."""
+        if self.known.get(m.n) is m:self.fact(f"<labtwin>发言人撤回了消息 {m.n}。</labtwin>")
+        if m in self.line:
+            self.line.remove(m)
+            spawn(self.finish(m,""))
+
+    async def overhear(self):
+        """What others say in the group while the brain works. So two who want different things of it are not served as if each
+        were alone."""
+        self.heard_at=time.monotonic()
+        try:said=await self.robot.rooms.at(self.chat,self.thread).meanwhile(self.who)
+        except OSError:return
+        if said:self.fact(f"<room>\n{said}\n</room>")
+
+    # --- What a person types for the program itself ---
+
+    async def halt(self):
+        """Ends the work of this conversation, with everything that it has begun."""
+        self.stopping=True
+        self.halted.clear()
+        for task in [*(j["task"] for j in self.jobs.values()),*(m.ready for m in self.typed)]:
+            if task:task.cancel()
+        if self.there:
+            self.desk.say(do="stop")
+            await either(10,self.halted)
+            if not self.halted.is_set():self.desk.close()
+        self.stopping=False
+
+    def drop(self):
+        """What the brain does not have yet is not done at all."""
+        before,self.line=self.line,[]
+        for x in before:
+            x.ready.cancel()
+            spawn(self.tell(x,STOPPED if self.known.get(x.n) is x else "已取消，没有执行。"))
+        return before
+
+    async def stop(self,m):
+        """/stop does not wait for the model."""
+        before,outside=self.drop(),self.turn and self.turn.outside
+        if self.busy or self.background:
+            await self.halt()
+            await self.tell(m,STOPPED+ELSEWHERE*bool(outside))
+        elif before:await self.tell(m,"已取消，前面的没有执行。")
+        else:
+            # Nothing is left here that could be ended. What the brain has begun elsewhere may go on, such as the scan of an
+            # instrument. So it gets this like any other word.
+            m.raw["content"]='{"text":"stop"}'
+            self.enter(m)
+
+    async def carry_out(self,m,word):
+        """At once, also while the brain is at work."""
+        self.robot.inbox.once(m)
+        m.ready=asyncio.current_task()
+        self.typed.append(m)
+        self.wake()
+        try:text=await self.command(m,word)
+        except asyncio.CancelledError:text=STOPPED
+        except (Problem,Refusal) as e:text=str(e)
+        except Broken:text=CUT if self.talks.down else "和工作环境的连接断了，不知道有没有执行完。请先核对已有的结果，需要的话再发一次。"
+        except OSError:text="暂时没有办成，请稍后再试。"
+        except Exception:
+            log.exception("A command could not be carried out")
+            text="没有完成，机器人的程序出错了。"
+        self.typed.remove(m)
+        await self.tell(m,text)
+
+    async def command(self,m,word):
+        name=word.split()[0]
+        name,rest=name.lower(),word[len(name):].strip()
+        if name=="/help":return HELP
+        if name=="/whoami":return "\n".join([f"你是 {await self.robot.rooms.name(self.who)}",f"open_id：`{self.who}`",f"chat_id：`{self.chat}`",*[f"thread_id：`{self.thread}`"]*bool(self.thread)])
+        if name=="/new":
+            self.drop()
+            self.typed.remove(m)  # It does not end itself.
+            if self.busy or self.background:await self.halt()
+            self.typed.append(m)
+            while not self.there:await self.at_desk()
+            self.desk.say(do="new")
+            return "已经开始新的对话，前面说过的不再带入。文件夹里的文件都还在。"
+        if name=="!run":
+            if not rest:return "在 !run 后面输入要执行的 Bash 命令。"
+            return shown(await self.run(rest,180))
+        if name=="!bg":
+            if not rest:return "在 !bg 后面输入要执行的 Bash 命令。"
+            ident=secrets.token_hex(6)
+            self.jobs[ident]={"state":"运行中","output":"","task":spawn(self.job(m,ident,rest))}
+            return f"已提交后台任务 {ident}，完成后会回复本条消息。查询进度：!job {ident}"
+        if name=="!jobs":return "\n".join(f"{i} · {j['state']}" for i,j in self.jobs.items()) or "当前会话暂无后台任务。"
+        if name=="!job":
+            job=self.jobs.get(rest)
+            return f"{rest} · {job['state']}\n{job['output']}".strip() if job else "当前会话查不到此任务。"
+        if name=="!share":
+            if not rest:return "用法：!share 文件"
+            token=(await attachments.work(scope=self.scope,file=rest,share=True))["token"]
+            return f"文件副本已生成，24 小时内持码的已授权成员可用下列命令取回。\n!get {token} {Path(rest).name}"
+        if name=="!get":
+            token,_,file=rest.partition(" ")
+            if not file.strip():return "用法：!get 取件码 文件名"
+            return "已保存到本会话："+(await attachments.work(scope=self.scope,file=file.strip(),token=token))["file"]
+        if name=="!feishu":return await permission_batch.words(self.robot.feishu)
+        if word!="!共享记忆" and not self.robot.chief(self.who):return "只有 Owner 级成员可核实和管理共享知识。"
+        return self.robot.learner.manage(word)
+
+    async def run(self,command,seconds):
+        while not self.there:await self.at_desk()
+        return await self.desk.run(command,seconds)
+
+    async def job(self,m,ident,command):
+        """Its result comes below the command, whenever that is."""
+        job=self.jobs[ident]
+        try:
+            job["output"]=shown(await self.run(command,3600))
+            job["state"]="已完成"
+        except asyncio.CancelledError:job["state"]="已停止"
+        except (Broken,OSError,Refusal,Problem) as e:job.update(state="失败",output=str(e) if isinstance(e,(Refusal,Problem)) else "和工作环境的连接断了。请先核对已有的结果。")
+        job["task"]=None
+        if job["state"]!="已停止":self.beside(m,f"任务 {ident} · {job['state']}\n{job['output']}",[],{})
+        while len(self.jobs)>20 and (old:=next((i for i,j in self.jobs.items() if not j["task"]),None)):del self.jobs[old]
+
+    # --- The cards ---
+
+    async def tick(self):
+        """The cards of everything that waits for an answer, as long as there is something."""
+        await asyncio.sleep(.15)
+        while (self.line or self.open or self.typed) and not self.talks.down:
+            now=time.monotonic()
+            every=max(EVERY,len(self.robot.inbox.open)/10)  # Feishu takes a thousand such questions a minute.
+            for m in [*self.line,*self.open.values()]:
+                if now-m.looked>every:spawn(self.look(m))
+            if not self.robot.may(self.who,self.chat,self.group) and not self.stopping:  # The owner has taken the right away meanwhile.
+                self.drop()
+                await self.halt()
+            if self.group and self.turn and self.there and now-self.heard_at>10 and self.robot.rooms.at(self.chat,self.thread).stirred>self.heard_at:spawn(self.overhear())
+            await asyncio.gather(*(self.robot.delivery.status(m,*self.view(m)) for m in [*self.line,*self.open.values(),*self.typed] if not (self.loose(m) and now-m.started<GO)))
+            await asyncio.sleep(.9)
+
+    def view(self,m):
+        """What the card of a message says as long as its answer is not there, and a plain line in case Feishu does not take that."""
+        turn=self.turn
+        if self.stopping:return "正在停止…",
+        if self.robot.program.away()>10:return OFF,
+        if wait:=self.talks.trouble or self.trouble:return wait,
+        if m.typed:return clock(m,"正在运行命令"),
+        if self in self.talks.waiting:return "前面还有别的任务，正在排队",
+        if not turn or turn.first is None:return clock(m,"正在思考"),
+        if turn.first is not m:return "已看到。正在处理你的另一条消息，随后就是这条。" if m.seen else "已收到，手上这一步做完就看。",
+        if text:=cards.draft(turn.text).strip():return text+"\n\n…","正在写回答"
+        tool,about=next(reversed(turn.steps.values()),("",""))
+        doing=DOING.get(tool) or (f"正在用 {tool.split('__')[1]}" if tool.startswith("mcp__") else "正在操作" if tool else "正在思考")
+        line=clock(m,turn.away or turn.stage or doing+(f"（{about[:80]}）" if about else ""))
+        return (turn.said+"\n\n" if turn.said else "")+line,line
+
+
+async def nothing():return None
+
+
+def plain(name):return re.sub(r'[<>"\s]+'," ",str(name)).strip()
+
+
+def listed(files):return "\n<files>\n"+"\n".join(map(str,files))+"\n</files>" if files else ""
+
+
+def clock(m,doing):
+    minutes,seconds=divmod(int(time.monotonic()-m.started)//10*10,60)
+    return doing+(" · 已用 "+(f"{minutes} 分 " if minutes else "")+f"{seconds} 秒" if minutes or seconds else "…")
+
+
+def shown(result):
+    """What a command has printed. Shortened from the middle, because the error is usually at the end."""
+    text=str(result.get("output") or "").replace("\x00","").strip("\n") or "（无输出）"
+    if len(text)>10_000:text=text[:3300]+f"\n…（中间省略 {len(text)-9900} 字，可将完整结果写入工作文件）…\n"+text[-6600:]
+    fence="`"*max(3,1+max(map(len,re.findall("`+",text)),default=0))
+    return f"退出码 {result.get('code')}\n{fence}\n{text}\n{fence}"
+
+
+class Talks:
+    """All of them, and what they share: the places for desks, and the model."""
+    def __init__(self,robot):
+        self.robot=robot
+        self.all={}
+        self.desks=set()  # The conversations that have one.
+        self.waiting=[]  # Those that need one, in this order.
+        self.down=False
+        self.trouble=""  # Why the model does not answer anybody.
+        self.back=asyncio.Event()  # It does.
+        self.back.set()
+        self.knock=asyncio.Event()
+
+    def of(self,m):
+        if m.scope not in self.all:self.all[m.scope]=Talk(self,m)
+        return self.all[m.scope]
+
+    def take(self,m):
+        self.knock.set()
+        self.of(m).take(m)
+
+    def works(self,m):
+        """Whether something is under way for its author in this place."""
+        talk=self.all.get(m.scope)
+        return bool(talk and (talk.busy or talk.background or talk.line))
+
+    async def place(self,talk):
+        """One that rests makes room. If there is none, then one where something was left in the background long ago: it can run
+        for ever, and nobody else would get an answer."""
+        self.waiting.append(talk)
+        try:
+            while self.waiting[0] is not talk or len(self.desks)>=MOST:
+                if self.waiting[0] is talk and not any(t.leaving for t in self.desks):
+                    resting=[t for t in self.desks if t.idle] or [t for t in self.desks if t.rests and time.monotonic()-t.used>4*REST]
+                    if resting:spawn(min(resting,key=lambda t:t.used).leave())
+                await asyncio.sleep(.3)
+            self.desks.add(talk)
+        finally:self.waiting.remove(talk)
+
+    async def rest(self):
+        """Desks without anything to do are ended after a while. What was said there stays in the folder."""
+        while True:
+            await asyncio.sleep(20)
+            now=time.monotonic()
+            for key,t in list(self.all.items()):
+                if t.idle and now-t.used>REST:spawn(t.leave())
+                elif not t.desk and not (t.line or t.typed or t.jobs) and now-t.used>4*REST:del self.all[key]
+
+    def lost(self,why,text):
+        """Whether it is the model that does not answer. Then everybody waits together until it does, and one cheap question now and
+        then finds out."""
+        if why not in ("login","quota","network"):return False
+        name=SOURCES.get(self.robot.program.source,"模型程序")
+        said=AWAY["network"] if why=="network" else f"电脑上的 {name} 还没有登录。在那台电脑上登录后，会自动接着做" if why=="login" else (text.rstrip("。") or f"{name} 的额度用完了")+"。恢复后会自动接着做"
+        if not self.trouble:
+            self.back.clear()
+            self.knock.clear()
+            spawn(self.probe())
+        self.trouble=said
+        return True
+
+    async def probe(self):
+        pause=10
+        while True:
+            await either(pause,self.knock)
+            self.knock.clear()
+            pause=min(300,pause*2)
+            await self.robot.program.up.wait()
+            try:await self.ask("只回答 1","1",quick=True)
+            except Refusal as e:
+                if self.lost(e.why,str(e)):continue
+            except Broken:continue
+            break
+        self.trouble=""
+        self.back.set()
+        for t in self.all.values():t.wake()
+
+    # Questions to the model that belong to no conversation.
+
+    async def ready(self):
+        """Comes back when somebody can answer them."""
+        while not (self.robot.program.up.is_set() and self.back.is_set()):
+            await self.robot.program.up.wait()
+            await self.back.wait()
+
+    async def ask(self,system,text,media=(),quick=False):
+        """Once. Raises Refusal and Broken."""
+        try:return await self.robot.program.think(system,text,media,quick)
+        except Refusal as e:
+            self.lost(e.why,str(e))
+            raise
+
+    async def think(self,system,text,media=(),quick=False):
+        """Again and again as long as only the way to the model is closed."""
+        while True:
+            await self.ready()
+            try:return await self.ask(system,text,media,quick)
+            except Broken:await asyncio.sleep(1)
+            except Refusal as e:
+                if self.back.is_set():raise
+
+    async def leave(self):
+        """The robot goes down. What is open is asked again by the next run."""
+        self.down=True
+        left=[asyncio.create_task(t.desk.leave(10)) for t in list(self.desks) if t.desk]
+        if left:await asyncio.wait(left)

@@ -56,9 +56,10 @@ pub(crate) fn chat_file(p:&Path)->bool{
 }
 /// What the person is asked for in the file dialog of the system.
 #[derive(Clone,Copy)]
-pub enum Choice{Chats,Folder,Files}
+pub enum Choice{Chats,Folder,Files,Program}
 pub fn pick(a:&Value)->Res<Value>{
     // Fixed, foreground file dialog launched only by a local button.
+    if a["program"]==true{return Ok(json!(crate::os::choose(Choice::Program)?))}
     let paths=crate::os::choose(if a["export"]==true{Choice::Chats}else if a["folder"]==true{Choice::Folder}else{Choice::Files})?;
     if a["export"]==true{
         if paths.iter().any(|p|!chat_file(p)){return Err("请选择普通本地 ZIP、JSON、JSONL 或 JSONL.ZST 对话文件。".into())}
@@ -251,7 +252,7 @@ pub fn mount(instance:&Path,id:&str,items:&Value)->Res<()>{
     for entry in fs::read_dir(&root).map_err(|_|"无法核对原件。")?{
         let entry=entry.map_err(|_|"无法核对原件。")?;
         let name=entry.file_name().to_string_lossy().to_string();
-        if name.starts_with('.'){continue}  // From the Finder. An original never has such a name.
+        if name.starts_with('.')||name==workspace::LIBRARY{continue}  // From the Finder, and the texts. No original has such a name.
         let path=workspace::child(&root,&name)?;
         let actual=digest(&fs::read(&path).map_err(|_|"原件目录含有异常文件。")?);
         if wanted[&name]==actual{continue}

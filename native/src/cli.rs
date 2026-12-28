@@ -34,6 +34,10 @@ impl Kind {
     pub fn name(self) -> &'static str {
         match self { Self::Codex => "codex", Self::Claude => "claude" }
     }
+    /// As people know it.
+    pub fn title(self) -> &'static str {
+        match self { Self::Codex => "Codex", Self::Claude => "Claude Code" }
+    }
 }
 
 fn package(kind: Kind, path: &Path) -> Option<&Path> {
@@ -177,7 +181,7 @@ fn pick(kind: Kind, mut paths: impl Iterator<Item = PathBuf>) -> Res<(Entry, Str
         }
         group = paths.by_ref().collect();
     }
-    old.ok_or_else(|| if tried.is_empty() { clients::nowhere().into() } else { format!("找到了文件，但都用不了。\n{}", tried.join("\n")) })
+    old.ok_or_else(|| if tried.is_empty() { clients::nowhere(kind) } else { format!("找到了文件，但都用不了。\n{}", tried.join("\n")) })
 }
 
 /// A path somebody has just typed. Only this file counts.
@@ -222,6 +226,10 @@ pub(crate) fn selected(kind:&str,custom:&str)->Res<Command>{
     let mut cmd=entry.command();
     if k==Kind::Codex{detach_desktop(&mut cmd)}else{follow_system_proxy(&mut cmd)}
     Ok(cmd)
+}
+/// The proxy that a program started on this PC takes, for one that runs elsewhere.
+pub(crate) fn proxy()->Option<String>{
+    ["HTTPS_PROXY","HTTP_PROXY","ALL_PROXY"].into_iter().find_map(|k|env::var(k).ok().filter(|v|!v.is_empty())).or_else(os::proxy)
 }
 /// Claude Code takes a proxy from these variables only. Codex also reads the one set in the system by itself.
 fn follow_system_proxy(cmd:&mut Command){
@@ -515,7 +523,7 @@ mod tests {
         let shown=pick(Kind::Codex,paths.clone().into_iter()).err().unwrap();
         for p in &paths{assert!(shown.contains(&p.display().to_string()),"{shown}")}
         assert!(shown.contains("启动不了")&&shown.contains("启动后报错退出（"),"{shown}");
-        assert_eq!(pick(Kind::Codex,std::iter::empty()).err().unwrap(),clients::nowhere());
+        assert_eq!(pick(Kind::Codex,std::iter::empty()).err().unwrap(),clients::nowhere(Kind::Codex));
         // With one that works at the end nothing of this matters. This one is only there with Codex installed.
         if let Ok((entry,version))=resolve(Kind::Codex,""){
             let found=pick(Kind::Codex,paths.into_iter().chain([entry.path.clone()])).unwrap();

@@ -144,7 +144,7 @@ fn pending_reboot()->bool{
 #[derive(Default)]
 struct Facts {
     wsl:bool, missing:bool, version:Option<[u32;3]>, reboot:bool,
-    installed:bool, engine:bool, late:bool, denied:bool, compose:bool, gui:bool, launched:bool, winget:bool, vm_unavailable:bool,
+    installed:bool, engine:bool, late:bool, denied:bool, old:bool, compose:bool, gui:bool, launched:bool, winget:bool, vm_unavailable:bool,
 }
 impl Facts {
     fn collect()->Self{
@@ -155,6 +155,7 @@ impl Facts {
         f.engine=docker["engine"]==true;
         f.late=docker["late"]==true;
         f.denied=docker["permissionDenied"]==true;
+        f.old=docker["old"]==true;
         f.gui=desktop().is_some();
         f.winget=winget().is_some();
         if f.gui&&!f.engine{
@@ -182,6 +183,7 @@ impl Facts {
     fn next(&self)->(&'static str,&'static str){
         if self.engine&&self.compose{return ("ready","本机 Docker Desktop Linux 引擎和 Compose 已通过检测。")}
         if self.denied{return ("manual",super::docker::DENIED)}
+        if self.old{return ("manual",crate::docker::OLD)}
         if self.reboot{return ("manual","Windows 有待重启的组件。请保存工作并自行重启，再打开 LabTwin 点「续办」。程序不会重启电脑。")}
         if self.vm_unavailable{return ("manual","已检测到 WSL，但 WSL 2 不能启动。请核对虚拟机平台和硬件虚拟化；虚拟机内还需要嵌套虚拟化。无需重复安装 WSL。")}
         if self.launched{return ("manual","Docker Desktop 已打开。请本人查看首次使用协议或启动提示，等待 Linux 引擎就绪后点「续办」。")}
@@ -198,7 +200,7 @@ impl Facts {
         let (next,detail)=self.next();
         json!({"wsl":self.wsl,"installed":self.installed,"compose":self.compose,"engine":self.engine,"permissionDenied":self.denied,
             "next":next,"detail":detail,"winget":self.winget,"rebootRequired":self.reboot,"busy":false,
-            "starting":self.launched&&!(self.denied||self.reboot||self.vm_unavailable),
+            "starting":self.launched&&!(self.denied||self.old||self.reboot||self.vm_unavailable),
             "wslVersion":self.version.map(|[a,b,c]|format!("{a}.{b}.{c}"))})
     }
 }

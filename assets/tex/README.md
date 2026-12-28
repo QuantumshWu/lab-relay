@@ -30,7 +30,7 @@ python render.py main.tex
 python render.py short.tex
 ```
 
-脚本复用 LabTwin 统一镜像及内置模板。仅当本机缺少镜像时才从 GHCR 下载，之后可离线编译。编译时不联网，不挂载主机目录。文稿必须自包含，源文件上限 150 KB，PDF 上限 3 MB。编译失败时会显示报错，保留已有 PDF。脚本不会覆盖现有文件，重新生成时可指定另一个文件名。
+脚本使用 LabTwin 的运行镜像和其中的模板。本机没有镜像时 Docker 会先下载，之后可以离线编译。编译时不联网，不挂载主机目录。文稿必须自包含，源文件上限 150 KB，PDF 上限 3 MB。编译失败时会显示报错，保留已有 PDF。脚本不会覆盖现有文件，重新生成时可指定另一个文件名。
 
 ```shell
 python render.py main.tex -o updated.pdf

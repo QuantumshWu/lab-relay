@@ -1,0 +1,16 @@
+# Debian 13 as it was on the day that the two .mirrors files name. Only the build uses this folder.
+# The index always comes from the dated archive and fixes the versions. The packages come from
+# Debian's normal servers; the archive, which is slow, gives those that have been replaced since.
+Types: deb
+URIs: mirror+file:/etc/apt/sources.list.d/debian.mirrors
+Suites: trixie trixie-updates
+Components: main
+Check-Valid-Until: no
+Signed-By: /usr/share/keyrings/debian-archive-keyring.pgp
+
+Types: deb
+URIs: mirror+file:/etc/apt/sources.list.d/security.mirrors
+Suites: trixie-security
+Components: main
+Check-Valid-Until: no
+Signed-By: /usr/share/keyrings/debian-archive-keyring.pgp

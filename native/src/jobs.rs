@@ -6,7 +6,7 @@ mod quick;
 pub(crate) mod permissions;
 use crate::{bridge,cli,workspace};
 use serde_json::{Value,json};
-use std::{collections::BTreeSet, fs, io::{Read,Write},path::PathBuf,process::Child,
+use std::{collections::BTreeSet, fs, io::{Read,Write},path::PathBuf,process::{Child,Command,Stdio},
     sync::{Arc,Condvar,Mutex,MutexGuard,OnceLock},
     thread,time::{Duration,Instant,SystemTime,UNIX_EPOCH}};
 
@@ -420,7 +420,7 @@ impl Job{
         let current=target(&id)?.ok_or("实例已不存在。请重新核对。")?;
         if name=="setup"{
             let bot=workspace::assistant(&id)?.ok_or("尚未配置机器人模型。")?;
-            crate::model::ready(&field(&bot,"kind"),&field(&bot,"custom"))?;
+            crate::clients::ready(&field(&bot,"kind"),&field(&bot,"custom"))?;
             return Ok(json!({"approved":true,"performed":true,"detail":"已核对机器人独立的模型配置。"}))
         }
         if matches!(name.as_str(),"publish"|"skill"|"rollback")&&self.lock().knowledge_version.is_some_and(|v|current["version"]!=v){
@@ -557,6 +557,21 @@ impl Held{
         if held.group.is_none(){return Err("无法为该助手建立可取消的进程组。".into())}
         Ok(held)
     }
+    /// Without a window, and with a pipe in each direction.
+    pub fn start(cmd:&mut Command)->Res<Self>{
+        Self::of(crate::os::quiet(cmd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e|e.to_string())?)
+    }
+    /// Whether it has ended by itself within this time.
+    pub fn wait(&mut self,limit:Duration)->bool{
+        let start=Instant::now();
+        loop{
+            if !matches!(self.child.try_wait(),Ok(None)){return true}
+            if start.elapsed()>=limit{return false}
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+    /// It has ended by itself. What it has left running goes on.
+    pub fn leave(mut self){if let Some(group)=self.group.take(){group.leave()}}
     /// The group goes first: what the program has started is found by way of the program.
     pub fn end(&mut self){
         self.group=None;
@@ -564,7 +579,8 @@ impl Held{
     }
 }
 impl Drop for Held{fn drop(&mut self){self.end()}}
-fn tail(mut pipe:impl Read+Send+'static)->Arc<Mutex<Vec<u8>>>{
+/// The last words of a program.
+pub(crate) fn tail(mut pipe:impl Read+Send+'static)->Arc<Mutex<Vec<u8>>>{
     let data=Arc::new(Mutex::new(Vec::new()));let dest=data.clone();
     thread::spawn(move||{
         let mut b=[0;8192];
@@ -594,7 +610,7 @@ fn execute(job:&Session)->Res<()>{
         let status=crate::inspect_instance(&id)?;
         let mut state=job.lock();
         state.completed=Some(true);
-        state.ui["summary"]=json!(format!("Docker {}，网关 {}，飞书 {}。{}{}",
+        state.ui["summary"]=json!(format!("Docker {}，机器人 {}，飞书 {}。{}{}",
             if status["engine"]==true{"已启动"}else{"未就绪"},
             if status["container"]["running"]==true{"运行中"}else{"未运行"},
             if status["container"]["refused"].is_string(){"不可用"}else if status["container"]["feishu"]=="connected"{"已连接"}else{"未连接"},
@@ -692,7 +708,7 @@ pub fn handle(op:&str,a:&Value)->Res<Value>{
         "agentTest"=>{
             let kind=field(a,"kind");
             let settings=crate::preferences::selection(&kind,&field(a,"custom"),&a["settings"])?;
-            crate::model::check(&kind,&field(a,"custom"),&settings)
+            crate::source::check(&kind,&field(a,"custom"),&settings)
         },
         "agentLast"=>checkpoint(),
         "agentStart"=>start(task_config(a)?),

@@ -98,7 +98,7 @@ class WorkspaceAPI(unittest.IsolatedAsyncioTestCase):
             with patch.object(research,"current",return_value=ALICE),patch.object(research,"post",post), \
                  patch.object(research.attachments,"opened",return_value={"opened":"[[labtwin-media x]]"}) as opened, \
                  patch.object(research,"run",return_value='{"status":0,"output":"8 s"}') as run:
-                done=json.loads(research.delegate({"agent":"codex","task":"拟合 T1"},live.Job(ALICE,"lab_delegate",None,turn)))
+                done=json.loads(research.delegate({"agent":"codex","task":"拟合 T1"}))
         finally:delivery.TURNS.clear()
         self.assertEqual((done["result"],done["exit_codes"]),("T1 = 8 s",[0]))
         self.assertIn("/workspace/inbox/T1.xlsx",asked[0]["messages"][1]["content"])

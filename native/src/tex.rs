@@ -3,7 +3,7 @@
 use super::{cli,executable,captured,Capture,Res,inspect_runtime,prepare_image};
 use base64::{engine::general_purpose::STANDARD,Engine};
 use std::{io::Write,process::{Command,Stdio},thread};
-const IO:&str="未能连接本机的统一运行镜像。";
+const IO:&str="没有能用上本机的镜像。请检查 Docker Desktop。";
 fn call(cmd:&mut Command,input:Vec<u8>,max:usize,limit:u64)->Res<Capture>{
     let (r,mut w)=std::io::pipe().map_err(|_|IO)?;
     thread::spawn(move||{let _=w.write_all(&input);});
@@ -15,7 +15,7 @@ pub fn compile(source:&str)->Res<String>{
     let image=match inspect_runtime(&exe,crate::image::TAG)?{
         Some(id)=>id,
         None=>{
-            prepare_image(&exe)?;
+            prepare_image(|_|Ok(()))?;
             inspect_runtime(&exe,crate::image::TAG)?.ok_or(IO)?
         }
     };

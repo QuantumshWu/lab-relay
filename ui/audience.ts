@@ -377,7 +377,7 @@ function audienceEditor(initial:Access,id:string,name:string,load:(query?:string
     if(values.groups.some(g=>!initial.groups.includes(g)))changes.push("新增群授权可能让外部成员使用普通功能。")
     const removed=initial.groups.filter(g=>!groups.has(g))
     if(removed.length)changes.push("取消 "+removed.length+" 个群的授权。")
-    if(values.admins.length)changes.push("与 Owner 同级的成员可使用容器 root 和维护 Hermes，在群里也一样。")
+    if(values.admins.length)changes.push("与 Owner 同级的成员可使用容器 root，在群里也一样。")
     if(!sandbox)changes.push("沙盒关闭。实验操作和 Owner 级成员可以让机器人用当前账户操作这台电脑和接在上面的设备，不再逐次确认。")
     else if(initial.sandbox===false)changes.push("沙盒开启，所有成员都不能操作这台电脑。")
     if(!tenant&&(initial.tenant||!assignments.size))changes.push("普通及以上成员 "+(new Set([...base,...values.users,...values.operators,...values.admins].filter(k=>!values.blocked.includes(k))).size)+" 人。")

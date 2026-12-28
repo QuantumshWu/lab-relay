@@ -1,0 +1,12 @@
+# Only these files of the project reach a build, whatever else lies in the folder.
+*
+!THIRD-PARTY-NOTICES.txt
+!assets/image/compile.sh
+!assets/image/apt/
+!assets/image/requirements.txt
+!assets/runner/Helvetica-Light.ttf
+!assets/runner/labplot.py
+!assets/runner/zlc-plot.json
+!assets/runtime/policy/layer.py
+!assets/tex/labtwin.sty
+!tools/export_plot.py

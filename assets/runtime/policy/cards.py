@@ -2,18 +2,22 @@
 
 An answer is read by the CommonMark rules and written again in the form Feishu's cards know. So there is one rule for
 everything a model can write: what is formatting there is formatting here, and every other character stands for itself.
-What is no text in a card gets a component of its own: a table is a table, a formula is a picture.
+What is no text in a card gets a component of its own: a table is a table, a formula is a picture, and so is a picture of the
+folder where the answer shows it.
 """
 import html
 import json
 import re
 import unicodedata
+import urllib.parse
 
 LIMIT=22_000  # Bytes of one card. Feishu allows 30 KB.
 TABLES=5  # In one card.
 MOST=6  # Cards for one answer. The rest goes out as a file.
 OPENED="labtwin_writing"  # The name of the first element of a card that is not finished.
-MATH=re.compile(r"(?s)(`{3,}|~{3,}).*?(?:\1|\Z)|(`+)(?!`).*?(?<!`)\2(?!`)|(?<!\\)\$\$(.+?)(?<!\\)\$\$|\\\[(.+?)\\\]")
+# Code, display formulas, pictures. Whatever stands in code is only code.
+PARTS=re.compile(r"(?s)(`{3,}|~{3,}).*?(?:\1|\Z)|(`+)(?!`).*?(?<!`)\2(?!`)|(?<!\\)\$\$(.+?)(?<!\\)\$\$|\\\[(.+?)\\\]"
+                 r"|!\[([^\]\n]*)\]\(\s*(<[^>\n]*>|(?:[^()\n]|\([^()\n]*\))*?)(?:\s+\"[^\"\n]*\")?\s*\)")
 OPEN=re.compile(r"(?s)(?<!\\)(?:\$\$|\\\[)(?:(?!\n\s*\n).)*\Z")
 SLOT=re.compile("\ue000(\\d+)\ue001")
 LINK=re.compile(r"https?://[^\s<>\"'`，。；、）》】”’]+")
@@ -32,7 +36,18 @@ def parser():
 
 def formulas(text):
     """The display formulas of a text, each once."""
-    return list(dict.fromkeys(found for m in MATH.finditer(text) if (found:=(m[3] or m[4] or "").strip())))
+    return list(dict.fromkeys(found for m in PARTS.finditer(text) if (found:=(m[3] or m[4] or "").strip())))
+
+
+def local(source):
+    """The file of the folder that a picture in a text means, or nothing if it is one of the web."""
+    source=urllib.parse.unquote((source or "").strip().strip("<>")).removeprefix("file://")
+    return "" if re.match(r"[a-zA-Z][\w+.-]+:",source) else source
+
+
+def pictures(text):
+    """The files that a text shows, each once."""
+    return list(dict.fromkeys(found for m in PARTS.finditer(text) if (found:=local(m[6]))))
 
 
 def space(c):return not c or c.isspace()
@@ -125,15 +140,15 @@ def plain(text):
 class Flow:
     """The answer as a row of pieces: a string is Markdown, everything else a component."""
     def __init__(self,text,pictures):
-        self.exprs=[];self.pictures=pictures;self.out=[]
+        self.parts=[];self.pictures=pictures;self.out=[]  # parts: a formula, or a picture with its title and its file.
         self.apart=False  # The last thing stood at the very start of a line.
         def slot(m):
-            expr=(m[3] or m[4] or "").strip()
-            if not expr:return m[0]
-            self.exprs.append(expr)
-            return f"\ue000{len(self.exprs)-1}\ue001"
+            part=(m[3] or m[4] or "").strip() or local(m[6]) and (m[5],local(m[6]))
+            if not part:return m[0]
+            self.parts.append(part)
+            return f"\ue000{len(self.parts)-1}\ue001"
         from markdown_it.tree import SyntaxTreeNode
-        text=MATH.sub(slot,re.sub("[\ue000-\ue002]","",text.replace("\r\n","\n")))
+        text=PARTS.sub(slot,re.sub("[\ue000-\ue002]","",text.replace("\r\n","\n")))
         for node in SyntaxTreeNode(parser().parse(text)).children:
             self.put("\n\n")
             self.block(node,"","")
@@ -180,16 +195,18 @@ class Flow:
         parts=SLOT.split(source)
         for i,part in enumerate(parts):
             if i%2:
-                self.formula(self.exprs[int(part)]);lead=rest=""
+                self.shown(self.parts[int(part)]);lead=rest=""
                 continue
             said=inline(part.strip("\n") if len(parts)>1 else part).strip()
             if said or len(parts)==1:self.put((lead+said).replace("\n","\n"+rest));self.apart=False
             elif lead.strip() and i==0:self.put(lead.rstrip()+" ")
 
-    def formula(self,expr):
-        key=self.pictures.get(expr)
-        if key:self.part({"tag":"img","img_key":key,"alt":{"tag":"plain_text","content":"公式 "+expr[:900]},"scale_type":"fit_horizontal"})
-        else:self.code(expr,"latex")
+    def shown(self,part):
+        if isinstance(part,str):
+            if key:=self.pictures.get(part):self.part(picture(key,"公式 "+part[:900]))
+            else:self.code(part,"latex")
+        elif key:=self.pictures.get(part[1]):self.part(picture(key,part[0] or named(part)))
+        else:self.put(f"[图片 {quoted(named(part))}]");self.apart=False
 
     def code(self,text,name):
         fence="`"*max(3,1+max(map(len,re.findall(r"`+",text)),default=0))
@@ -199,12 +216,16 @@ class Flow:
         rows=[[c.children[0].content if c.children else "" for c in row.children] for part in node.children for row in part.children]
         heads=node.children[0].children[0].children
         side=[(re.search(r"text-align:(\w+)",str(c.attrs.get("style") or "")) or [0,"left"])[1] for c in heads]
-        full=lambda s:SLOT.sub(lambda m:"`"+re.sub(r"\s+"," ",self.exprs[int(m[1])])+"`",s)
+        def name(part):return re.sub(r"\s+"," ",part) if isinstance(part,str) else named(part)
+        full=lambda s:SLOT.sub(lambda m:"`"+name(self.parts[int(m[1])])+"`",s)
         cell=lambda s:inline(re.sub(r"(?i)<br\s*/?>","\n",full(s)))
         self.part({"tag":"table","page_size":max(1,min(10,len(rows)-1)),"row_height":"auto","row_max_height":"600px",
             "header_style":{"text_align":"left","text_size":"normal","background_style":"grey","bold":True,"lines":2},
             "columns":[{"name":f"c{i}","display_name":plain(full(h)) or " ","data_type":"markdown","width":"auto","horizontal_align":side[i]} for i,h in enumerate(rows[0])],
             "rows":[{f"c{i}":cell(v) for i,v in enumerate(row)} for row in rows[1:]]})
+
+
+def named(part):return part[1].rpartition("/")[2] or part[0]
 
 
 def weight(item):return len(json.dumps(item,ensure_ascii=False).encode())
@@ -251,7 +272,7 @@ def sheets(text,pictures=None):
 
 def draft(text):
     """An answer that is still being written. A formula without an end is not shown yet."""
-    at=max((m.end() for m in MATH.finditer(text)),default=0)
+    at=max((m.end() for m in PARTS.finditer(text)),default=0)
     return text[:at]+OPEN.sub("",text[at:])
 
 

@@ -1,4 +1,4 @@
-LabRelay 0.6 includes qrcode-generator 2.0.4
+LabTwin includes qrcode-generator 2.0.4
 Copyright (c) 2009 Kazuhiko Arase
 
 MIT License
@@ -24,59 +24,45 @@ SOFTWARE.
 QR Code is a registered trademark of DENSO WAVE INCORPORATED.
 The shared Fluent controls are from Zou_lab_control_v3 at bd443faef5d3fee01078bf2bbe6f3a1313ee6136.
 
-Runtime software and redistribution notes
-The embedded compressed dependency layer contains these packages with their
-respective licenses retained at the following image paths.
+Software in the container image
+The image is made by assets/image/Dockerfile, which names each source and its
+checksum. Nothing in it is changed. The licenses are kept in the image itself.
 
-Feishu 2.0.1 (Nous Research, MIT)
-https://github.com/NousResearch/hermes-official-plugins/tree/4ddf7c2c7ed6d4664e7c17b24f17c20e94225116/feishu
-/opt/hermes/plugins/feishu/LICENSE
+Python 3.14 and Debian 13, from the official image python:3.14-slim-trixie.
+/usr/local/lib/python3.14/LICENSE.txt
 
-lark-oapi 1.7.5
-https://pypi.org/project/lark-oapi/1.7.5/
-/opt/hermes/.venv/lib/python3.14/site-packages/lark_oapi-1.7.5.dist-info/licenses/LICENSE
+Debian packages, among them GCC, Git, FFmpeg, Poppler, TeX Live with XeTeX and
+Noto CJK fonts. assets/image/apt names the day of Debian's archive they are from.
+The sources are at https://snapshot.debian.org for the same day.
+/usr/share/doc/<package>/copyright
 
-requests-toolbelt 1.0.0
-https://pypi.org/project/requests-toolbelt/1.0.0/
-/opt/hermes/.venv/lib/python3.14/site-packages/requests_toolbelt-1.0.0.dist-info/LICENSE
+Node.js 26 with npm, from the official image node:26-trixie-slim.
+/usr/local/share/doc/node/LICENSE and /usr/local/lib/node_modules/npm/LICENSE
 
-The optional offline TAR also contains the upstream linux/amd64 distribution
-of Nous Research Hermes Agent 1.0.4, including its existing software notices.
-https://github.com/NousResearch/hermes-agent/tree/v1.0.4
-https://hub.docker.com/r/nousresearch/hermes-agent
+Python packages, among them NumPy, SciPy, Matplotlib, lark-oapi and pypdfium2
+with PDFium.
+assets/image/requirements.txt lists all of them with version and checksum.
+/opt/labtwin/science/<package>.dist-info
 
-Docker Desktop, Windows, Codex, Claude Code and model access are supplied
-separately. Review the bundled license files, upstream terms and any source
-distribution requirements before external redistribution.
+Lark CLI 1.0.102, Copyright (c) 2026 Lark Technologies Pte. Ltd., MIT License.
+The official Linux program includes Lark's skill references.
+https://github.com/larksuite/cli/releases/tag/v1.0.102
+/usr/local/share/doc/lark-cli/LICENSE
 
-Lark CLI 1.0.101, Copyright (c) 2026 Lark Technologies Pte. Ltd.
-MIT License. The official Linux executable includes Lark's skill references.
-https://github.com/larksuite/cli/releases/tag/v1.0.101
-The full license is bundled in the public image at /opt/labrelay/LICENSE-lark-cli.
-
-Bundled in the unified Linux image, with license files under /opt/labtwin/science:
-NumPy, SciPy, Matplotlib and their binary and Python dependencies (versions
-and checksums are recorded in assets/image/science.json). Noto Sans SC Regular
-from Noto CJK Sans2.004 is distributed under the SIL Open Font License 1.1.
-The font and license are in /usr/local/share/fonts/labtwin.
+Noto Sans SC Regular from Noto CJK Sans2.004, SIL Open Font License 1.1.
+/usr/local/share/fonts/labtwin/OFL-NotoSansSC.txt
 
 Helvetica Light (Helvetica-Light, v1.3), supplied for LabTwin redistribution.
 Copyright 1985-1994 Adobe Systems Inc. All rights reserved.
 Helvetica is a trademark of Linotype-Hell AG and/or its subsidiaries.
-The image contains /usr/local/share/fonts/labtwin/Helvetica-Light.ttf.
+/usr/local/share/fonts/labtwin/Helvetica-Light.ttf
 Repacked for XeLaTeX, retaining encoded outlines, metrics and name records.
 
-The unified Linux image also includes Debian TeX Live, XeTeX, CJK fonts and
-their dependencies. Package names, Debian pool paths, versions and checksums
-are listed in assets/image/debian-packages.json. See the installed packages'
-copyright and licensing files under /usr/share/doc/<package>/copyright.
 The LabTwin style and editable sample reports are included in assets/tex.
 
-pypdfium2 5.16.0 with PDFium, unmodified from https://pypi.org/project/pypdfium2/
-(assets/runtime/policy/pypdfium2.whl). pypdfium2: Apache-2.0 or BSD-3-Clause.
-PDFium: BSD-3-Clause and Apache-2.0, Copyright The PDFium Authors. The licenses
-of both and of the libraries inside are in the file under
-pypdfium2-5.16.0.dist-info/licenses.
+Claude Code is not part of the image or of LabTwin. npm installs it on the PC
+of the user from its publisher's package. Docker Desktop, Codex, Claude Code on
+the PC and access to a model are supplied separately.
 
 The program for macOS includes Selawik 1.01 (Regular and Semibold, unchanged):
 Copyright 2015, Microsoft Corporation (www.microsoft.com), with Reserved Font Name Selawik.  All Rights Reserved.  Selawik is a trademark of Microsoft Corporation in the United States and/or other countries.
