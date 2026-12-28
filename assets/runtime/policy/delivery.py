@@ -112,7 +112,9 @@ class Turn:
     checks: str = ""
     added: list[Message] = field(default_factory=list)  # Written while it was under way.
     to: int = 0  # The message that the last step was for.
-    looks: Any = None  # How its messages stand in Feishu is being looked up (live.py).
+    looks: Any = None  # How its messages stand in Feishu is being looked up (live.py),
+    looked: bool = False  # and has just been, after the last step.
+    talk: Any = None  # What was said in the group meanwhile, for the next result (live.beside).
     sending: list = field(default_factory=list)  # Answers on their way out while the agent goes on.
     ends: list = field(default_factory=list)  # What a stop has ended, also of earlier rounds.
 
@@ -584,13 +586,16 @@ async def say(adapter,m,text,paths,answer=True):
     return True
 
 
-async def anew(m,text,paths):
+async def anew(m,text,paths,reads=True):
     """The words nobody waits for are written. What was said in the group meanwhile, if the model is to see it before they
-    go out. None: there is no connection to look at the group. They wait for it in the inbox."""
+    go out. None: there is no connection to look at the group. They wait for it in the inbox. `reads`: it gets just this."""
     from . import inbox,room
     row=row_of(m.mid) if m.quiet and (text or paths) else None
     if not row or m.card_id:return ""
-    try:return await room.at(inbox.BOX,m.chat,m.metadata.get("thread_id") or "").anew(row)
+    try:
+        said,told=await room.at(inbox.BOX,m.chat,m.metadata.get("thread_id") or "").anew(m.ctx["user_id"],row)
+        if said and reads:told()
+        return said
     except Exception as exc:
         log.warning("An answer waits for the connection to Feishu: %s",type(exc).__name__)
         m.finishing=True

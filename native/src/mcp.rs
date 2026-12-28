@@ -328,9 +328,33 @@ pub(super) fn serve(order:&Order,place:&Place,work:&Work,exit:&mut Value)->Res<V
     if !more.is_empty(){v["note"]=json!(format!("{more} {}",v["note"].as_str().unwrap_or("")).trim())}
     Ok(v)
 }
+/// What a tool takes, in one line. A question mark stands behind what can be left out.
+fn takes(schema:&Value)->String{
+    let needed=|k:&str|schema["required"].as_array().is_some_and(|r|r.iter().any(|v|v==k));
+    let mut all:Vec<_>=schema["properties"].as_object().into_iter().flatten().collect();
+    all.sort_by_key(|(k,_)|!needed(k));
+    all.iter().map(|(k,v)|format!("{k}{}: {}",if needed(k){""}else{"?"},kind(v))).collect::<Vec<_>>().join(", ")
+}
+/// The type of an argument, or the values it can have.
+fn kind(v:&Value)->String{
+    let either=|all:Vec<String>|all.join("|");
+    if let Some(all)=v["enum"].as_array(){return either(all.iter().map(Value::to_string).collect())}
+    if let Some(all)=v["anyOf"].as_array().or(v["oneOf"].as_array()){return either(all.iter().filter(|v|v["type"]!="null").map(kind).collect())}
+    match &v["type"]{
+        Value::String(s) if s=="array"=>format!("[{}]",kind(&v["items"])),
+        Value::String(s)=>s.clone(),
+        Value::Array(all)=>either(all.iter().filter_map(Value::as_str).filter(|s|*s!="null").map(|s|if s=="array"{format!("[{}]",kind(&v["items"]))}else{s.into()}).collect()),
+        _=>"any".into()
+    }
+}
 /// The servers and tools that fit, with everything about them if that is not too much, or else in short.
 fn listed(all:&[Value],server:&str,find:&str,silent:bool)->Value{
-    let words:Vec<_>=find.to_lowercase().split_whitespace().map(str::to_owned).collect();
+    let words:Vec<_>=find.to_lowercase().split(|c:char|c.is_whitespace()||c==',').filter(|w|!w.is_empty()).map(str::to_owned).collect();
+    let v=list(all,server,&words,silent,false);
+    // No tool has all the words. They can be the names of several.
+    if words.len()>1&&v["servers"]==json!([]){list(all,server,&words,silent,true)}else{v}
+}
+fn list(all:&[Value],server:&str,words:&[String],silent:bool,names:bool)->Value{
     let list=|detail:u8|all.iter().filter(|s|server.is_empty()||s["name"]==server).filter_map(|s|{
         let named=|key:String,t:&Value|(t["name"].as_str().map_or(key,str::to_owned),t.clone());
         let tools:Vec<_>=match &s["tools"]{
@@ -339,13 +363,17 @@ fn listed(all:&[Value],server:&str,find:&str,silent:bool)->Value{
             _=>Vec::new()
         };
         let tools:Vec<_>=tools.into_iter().filter(|(name,t)|{
+            if names{let name=name.to_lowercase();return words.iter().any(|w|name.contains(w))}
             let text=format!("{name} {}",t["description"].as_str().unwrap_or("")).to_lowercase();
             words.iter().all(|w|text.contains(w))
         }).map(|(name,t)|{
             let about=t["description"].as_str().unwrap_or("").trim();
             match detail{
                 0=>{let mut v=json!({"tool":name});if !about.is_empty(){v["about"]=json!(about)}if !t["inputSchema"].is_null(){v["takes"]=t["inputSchema"].clone()}v}
-                1=>json!(if about.is_empty(){name}else{format!("{name}: {}",about.lines().next().unwrap_or("").chars().take(140).collect::<String>())}),
+                1|2=>{
+                    let name=if detail==1&&!t["inputSchema"].is_null(){format!("{name}({})",takes(&t["inputSchema"]))}else{name};
+                    json!(if about.is_empty(){name}else{format!("{name}: {}",about.lines().next().unwrap_or("").chars().take(140).collect::<String>())})
+                }
                 _=>json!(name)
             }
         }).collect();
@@ -355,18 +383,22 @@ fn listed(all:&[Value],server:&str,find:&str,silent:bool)->Value{
         // What can be read there, asked for by the name of the server.
         for (key,uri) in [("resources","uri"),("resourceTemplates","uriTemplate")]{
             let all:Vec<_>=s[key].as_array().into_iter().flatten().map(|r|json!({"uri":r[uri],"about":r["description"].as_str().or(r["name"].as_str()).unwrap_or("").chars().take(140).collect::<String>()})).collect();
-            if !all.is_empty()&&detail<2{v[key]=json!(all)}
+            if !all.is_empty()&&detail<3{v[key]=json!(all)}
         }
         if let Some(why)=reason(s){v["error"]=json!(visible(why))}
         Some(v)
     }).collect::<Vec<_>>();
     let mut detail=0;
     let mut found=list(0);
-    while detail<2&&json!(found).to_string().len()>SHOWN{detail+=1;found=list(detail)}
+    while detail<3&&json!(found).to_string().len()>SHOWN{detail+=1;found=list(detail)}
     let mut v=json!({"servers":found});
     let starts=|s:&Value|matches!(s["runtimeStatus"].as_str().or(s["status"].as_str()),Some("starting"|"pending"));
     let client=format!("{}{}",if silent{SILENT}else{EARLIER},if server.is_empty()&&all.iter().any(starts){format!(" {LATER}")}else{String::new()});
-    v["note"]=json!(if detail>0{format!("Shortened. Name a server, or narrow it with find, to see what the tools take. {client}")}else{client.clone()});
+    v["note"]=json!(match detail{
+        0=>client.clone(),
+        1=>format!("Shortened. In brackets stands what a tool takes, with ? what can be left out. find shows everything about the tools it names. {client}"),
+        _=>format!("Shortened. Name a server, or narrow it with find, to see what the tools take. {client}")
+    });
     // One that has not come up says why. There is nothing else to say about it.
     if !server.is_empty()&&v["servers"].as_array().is_some_and(|s|s.iter().any(|s|s["error"].is_string()&&s["tools"]==json!([]))){v["note"]=Value::Null}
     if v["servers"].as_array().is_some_and(Vec::is_empty){v["note"]=json!(if all.is_empty(){"No MCP server is set up in this client on the computer.".into()}
@@ -444,7 +476,12 @@ mod tests{
         let all=[json!({"name":"lab","runtimeStatus":"connected","tools":tools(150)}),json!({"name":"off","runtimeStatus":"failed","toolsError":"no such file","tools":{}})];
         let v=listed(&all,"","",false);
         assert!(v.to_string().len()<SHOWN+400&&v["note"].is_string()&&v["servers"][0]["tools"].as_array().unwrap().len()==150&&v["servers"][1]["error"]=="no such file");
-        assert_eq!(v["servers"][0]["tools"][0],"tool_0: Sets value 0");
+        assert_eq!(v["servers"][0]["tools"][0],"tool_0(channel?: string): Sets value 0");
+        // The names of several tools find them all.
+        let v=listed(&all,"","tool_140,tool_7 ,",false);
+        assert_eq!(v["servers"][0]["tools"].as_array().unwrap().iter().filter(|t|t["tool"]=="tool_140"||t["tool"]=="tool_7").count(),2);
+        assert_eq!(takes(&json!({"required":["node","n"],"properties":{"a":{"type":["array","null"],"items":{"enum":["x",2]}},"n":{"type":"integer"},"node":{"$ref":"#/N"},"b":{"anyOf":[{"type":"string"},{"type":"null"}]}}})),
+            r#"n: integer, node: any, a?: ["x"|2], b?: string"#);
         let v=listed(&all,"lab","value 12\ntool_12",false);
         assert!(v["note"]==EARLIER&&v["servers"][0]["tools"][0]["takes"]["properties"]["channel"].is_object());
         assert!(listed(&all,"","nothing like it",false)["note"].as_str().unwrap().starts_with("Nothing fits"));

@@ -189,6 +189,7 @@ def register(ctx):
         ctx.register_hook("pre_llm_call",learning.presentation)
         ctx.register_hook("pre_llm_call",work.opening)
         ctx.register_hook("pre_auxiliary_call",live.aux_start)
+        ctx.register_hook("transform_tool_result",live.beside)
         install()
     ctx.register_hook("post_gateway_admission", async_admitted)
     ctx.register_tool(name="lab_feishu",toolset="lab_shell",

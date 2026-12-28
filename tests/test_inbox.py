@@ -158,8 +158,8 @@ class Inbox(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(inbox.attachments.words(text),"明天提醒我换滤光片")
         self.assertEqual(await hand("/help"),"/help")
         # In a group what was said before goes in with it, as it is at that moment, and is told once Hermes has it.
-        said,told=mock.Mock(return_value="<room>B 路没有输出</room>"),mock.Mock()
-        async def news():return said,told
+        told=mock.Mock()
+        async def news():return lambda:("<room>B 路没有输出</room>","",told)
         text=await hand("怎么办",news());self.assertTrue(text.startswith("<room>B 路没有输出</room>\n\n<sent>") and text.endswith("\n怎么办"));told.assert_called_once()
         async def lost():raise ConnectionError
         self.assertTrue((await hand("怎么办",lost())).startswith("<sent>"))
@@ -192,13 +192,14 @@ class Inbox(unittest.IsolatedAsyncioTestCase):
         """It could not go out, and others have spoken when the connection is back."""
         await self.put(self.box,message("om_1",int(time.time()*1000)))
         await self.box.save("update messages set quiet=1");await self.box.finished("om_1","5.2 是错的",[])
-        box=self.open();(row,)=box.left;row.told.add("x");row.looks=9;self.assertTrue(row.quiet and row.answer)
+        box=self.open();(row,)=box.left;row.looks=9;self.assertTrue(row.quiet and row.answer)
         with mock.patch.multiple(inbox.delivery,anew=mock.AsyncMock(side_effect=[None,"news"]),render=mock.AsyncMock()), \
                 mock.patch.object(box,"prove"),mock.patch.object(box,"once_more") as again,mock.patch.object(inbox,"stopping",lambda a:False),mock.patch.object(inbox.asyncio,"sleep",soon), \
                 self.feishu(box),mock.patch.object(inbox.delivery,"holds",side_effect=[True,False,False]):
             await box.post()
             self.assertEqual((inbox.delivery.anew.await_count,inbox.delivery.render.await_count),(2,0))
-        again.assert_called_once_with(row);self.assertEqual((row.answer,row.looks,row.told,row.message.again),("",0,set(),True))
+            self.assertEqual(inbox.delivery.anew.await_args.args[1:],("5.2 是错的",[],False))  # The model reads that when it is asked again.
+        again.assert_called_once_with(row);self.assertEqual((row.answer,row.looks,row.message.again),("",0,True))
 
     async def test_a_quote_belongs_to_the_words(self):
         """Hermes would only put it to the first message of a round, and what is written beside one would lose it."""

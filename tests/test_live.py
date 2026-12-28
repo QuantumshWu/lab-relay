@@ -484,7 +484,7 @@ class Added(unittest.IsolatedAsyncioTestCase):
     async def test_a_message_counts_as_it_stands_in_feishu(self):
         """Nobody tells the robot when somebody changes a message or takes it back. The model reads that before it goes on, nothing
         starts on the PC before it has, and an answer to the old words does not go out."""
-        turn=self.turn();turn.loop=asyncio.get_running_loop();stands={};ran=[];box=N(open={},closed={})
+        turn=self.turn();turn.channel,turn.loop="dm",asyncio.get_running_loop();stands={};ran=[];box=N(open={},closed={})
         whole=lambda text:"<room>有人说到温度</room>\n\n<sent>今天</sent>\n"+text
         def came(m,text):
             row=box.open[m.mid]=inbox.Row(m.mid,message=m);row.said,row.around=text,("<room>有人说到温度</room>","<sent>今天</sent>\n","")

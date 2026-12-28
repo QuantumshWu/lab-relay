@@ -16,3 +16,4 @@ provides_tools:
 provides_hooks:
   - post_gateway_admission
   - pre_llm_call
+  - transform_tool_result

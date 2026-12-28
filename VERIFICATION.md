@@ -43,7 +43,11 @@
 - Claude 的 Opus、Sonnet、Haiku 和 Codex 的默认模型都试过，结果都对。Codex 每一步想得久一些。
 - 只说「测速」时，模型可能先写回原值来测，或者先问一句通道有没有耦合。这是模型自己的判断。
 - 只运行与改动有关的测试，未运行全量测试。
-- 没有试过：真实的仪器，真实的飞书，镜像里的机器人，Mac 上的机器人。
+- 群里的话是说给别人听的（「王五，那份文档你删一下」「李四，你跟王五说一声」），机器人听到了没有自己去做。一台机器人受人之托请另一台私信转告王五，另一台就发了。两家真实的模型都试过。
+- 机器人的文件在真实的镜像里试过，Intel 和 ARM 两种 Linux 电脑都正常。
+- 在 GitHub 的 Mac 上试过窗口和更新：macOS 15 Intel、macOS 26 Intel、macOS 26 Apple 芯片。在 Intel Mac 上还试了机器人：部署、启动、用真实的 Codex 和 Claude Code 程序回答、随更新换好、停止和删除。Docker Desktop 由一个免费的 Linux 引擎代替，飞书和模型是模拟的。
+- 没有试过：真实的仪器，真实的飞书，真实的 Docker Desktop for Mac，Apple 芯片的 Mac 上的机器人，在 Mac 上用自己账号登录的 Codex 和 Claude Code。
+- SHA-256：`LabTwin.exe` 为 `f06e86f41ed084c4e73090de806c77ab8a63c5e83b38e69c986a5f2dc5c43d3d`，`LabTwin-macos.zip` 为 `09a1edd5dd31a70c1c4103b46b45c4de7602a7889a3d4850089cb83d889808c8`。继续使用 r13 公共镜像。
 
 # LabTwin 1.7.9 · Windows x64 和 macOS 验证记录
 
