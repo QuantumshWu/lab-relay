@@ -3,12 +3,14 @@
 A file is a few cases, `@case async def …`, and `main()` at its end. They run side by side, because most of their time is waiting.
 `python -B tests/<file>.py stop files` runs only these two, and shows what the programs write into their log.
 """
-import asyncio,contextlib,importlib.util,logging,os,subprocess,sys,time,traceback,types
+import asyncio,contextlib,gc,importlib.util,logging,os,shutil,subprocess,sys,tempfile,time,traceback,types
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
 POLICY=Path(os.getenv("LABTWIN_POLICY") or ROOT/"assets/runtime/policy")
 HIDDEN={"creationflags":subprocess.CREATE_NO_WINDOW} if os.name=="nt" else {}  # No window on the screen of whoever runs a test.
 sys.path.insert(0,str(POLICY))
+# Everything that is made while they run lies in one folder, also what the processes make that they start. `main` removes it.
+os.environ["TMPDIR"]=tempfile.tempdir=tempfile.mkdtemp(prefix="labtwin-test-")
 CASES=[]
 NAMED=sys.argv[1:]
 if not NAMED:logging.disable()
@@ -59,4 +61,6 @@ def main(start=None):
             return all(await asyncio.gather(*(one(f,(shared,) if start else ()) for f in CASES if f.__name__ in NAMED or not NAMED)))
     began=time.monotonic();good=asyncio.run(everything())
     print(f"{Path(sys.argv[0]).stem}: {'passed' if good else 'FAILED'}, {time.monotonic()-began:.1f} s",flush=True)
+    gc.collect()  # Closes the databases of the cases. Windows removes no file that is open.
+    shutil.rmtree(tempfile.tempdir,ignore_errors=True)
     os._exit(not good)  # The threads of the made-up servers have no end.

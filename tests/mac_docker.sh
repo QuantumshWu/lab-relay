@@ -1,5 +1,6 @@
 #!/bin/bash
-# Robots on a Mac with a real Linux engine: bash tests/mac_docker.sh LabTwin-macos.zip <folder for the log> <folder with a kept engine>
+# A robot on a Mac with a real Linux engine: bash tests/mac_docker.sh LabTwin-macos.zip <folder for the log> <folder with a kept engine>
+# As long as the image of this version is not published, dist/image/image.tar.zst has that of a trial (mac.yml). Otherwise the window fetches it.
 # bash tests/mac_docker.sh keep <folder>: puts the engine with the image of the robots there, for the next trial.
 # A Mac of GitHub has no Docker Desktop. Colima, which is free, stands in for it at the places where Docker Desktop is.
 set -u
@@ -34,14 +35,15 @@ fi
 say "whose files"
 # With Docker Desktop every program in a container is the owner of the files that this Mac shares, and so it is here.
 colima ssh -- sudo sh -c 'command -v bindfs || { apt-get update && apt-get install -y bindfs; } >/dev/null 2>&1
-systemd-run --quiet --unit=whose bindfs -f --mirror="0:10000:$(seq -s : 20000 20031)" --chown-ignore --chgrp-ignore "$1" "$1"
+systemd-run --quiet --unit=whose bindfs -f --mirror=0:10000:20000 --chown-ignore --chgrp-ignore "$1" "$1"
 for i in $(seq 30); do findmnt -n -o FSTYPE "$1" | grep fuse && break; sleep 1; done; findmnt "$1"' sh "$HOME"
 docker info 2>&1 | head -40 | grep -E "Server Version|Operating|Architecture|CPUs|Total Memory|ERROR|rror"
 docker info >/dev/null 2>&1 || { echo "no engine here"; exit 3; }
+if [ -f dist/image/image.tar.zst ]; then say "the image of a trial"; time zstd -dc dist/image/image.tar.zst | docker load; fi
 say "where Docker Desktop has them"
 # LabTwin only takes the engine of Docker Desktop, so the stand-in gives that name. Everything else is the real program.
 sudo mkdir -p /Applications/Docker.app/Contents/Resources/bin /Applications/Docker.app/Contents/MacOS
-printf '#!/bin/bash\nif [[ " $* " == *" info --format "* ]]; then "%s" "$@" | sed "s/|.*/|Docker Desktop/"; exit "${PIPESTATUS[0]}"; fi\nexec "%s" "$@"\n' "$(command -v docker)" "$(command -v docker)" | sudo tee /Applications/Docker.app/Contents/Resources/bin/docker >/dev/null
+printf '#!/bin/bash\nif [[ " $* " == *" info --format "* ]]; then "%s" "$@" | sed "s/|[^|]*|/|Docker Desktop|/"; exit "${PIPESTATUS[0]}"; fi\nexec "%s" "$@"\n' "$(command -v docker)" "$(command -v docker)" | sudo tee /Applications/Docker.app/Contents/Resources/bin/docker >/dev/null
 sudo chmod 755 /Applications/Docker.app/Contents/Resources/bin/docker
 # Docker Desktop is open: LabTwin waits for an open one that takes its time.
 printf '#!/bin/bash\nwhile sleep 60; do :; done\n' | sudo tee /Applications/Docker.app/Contents/MacOS/Docker >/dev/null; sudo chmod 755 /Applications/Docker.app/Contents/MacOS/Docker
@@ -50,8 +52,8 @@ mkdir -p "$HOME/.docker/run"
 ln -sf "$(docker context inspect --format '{{.Endpoints.docker.Host}}' | sed 's#^unix://##')" "$HOME/.docker/run/docker.sock"; ls -la "$HOME/.docker/run"
 docker context use default >/dev/null
 time "$bin" --check-host; uptime
-say "a question on its whole way"; npm install --silent --global --prefix "$HOME/own tools" @openai/codex @anthropic-ai/claude-code 2>&1 | tail -3
+say "a robot on its whole way"; npm install --silent --global --prefix "$HOME/own tools" @openai/codex 2>&1 | tail -3
 python3 -B tests/mac_robot.py "$app" "$out" "$HOME/own tools/bin"; code=$?
-uptime; say "two robots"; python3 -B tests/windows_runtime.py "$bin" || code=1
+uptime
 say "programs that crashed"; colima ssh -- sudo dmesg --ctime | grep -iE "segfault|general protection|trap |killed process" | cut -c1-260 | tail -20
 echo "done, $code"; exit $code

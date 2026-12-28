@@ -60,7 +60,7 @@ ONE=asyncio.Lock()
 async def brain():
     """The real Brain, the program that it has started, and the lines for the robot. One at a time: its files stand in the module."""
     async with ONE:
-        folder=Path(tempfile.mkdtemp(prefix="labtwin-desk-"));claude.HOME,claude.SESSION,claude.ABOUT=folder,folder/"session",folder/"about.md";up,started=Out(),asyncio.Queue();ended=[]
+        folder=Path(tempfile.mkdtemp());claude.HOME,claude.SESSION,claude.ABOUT=folder,folder/"session",folder/"about.md";up,started=Out(),asyncio.Queue();ended=[]
         async def launch(argv,env,**_):p=Program(argv);started.put_nowait(p);return p
         async def read(path):return b"\x89PNG"+path.encode()
         d=N(send=lambda l:up.write(json.dumps(l).encode()+b"\n"),launch=launch,read=read,sweep=lambda *spared:ended.append(spared),last_words=lambda:"why",outside={},secret="s",fault=None,away=None,errors=io.BytesIO())
@@ -149,7 +149,7 @@ def told(work,*given,words=""):
 @case
 async def tools():
     """`pc`, the MCP servers of the PC and `reply`: files both ways in parts, a refusal in its own words, and a server that does not start says so to the brain."""
-    folder=Path(tempfile.mkdtemp(prefix="labtwin-hands-"));there,part=folder/"b.csv",hands.PART;data=os.urandom(2*part+5)
+    folder=Path(tempfile.mkdtemp());there,part=folder/"b.csv",hands.PART;data=os.urandom(2*part+5)
     with other_side(lambda m:[{"pc":"out","text":"b.csv\n"},{"pc":"end","code":0}] if not m.get("more") else []) as heard:
         (folder/"a.bin").write_bytes(data);same(told(hands.pc,["put",str(folder/"a.bin"),"D:\\b.csv"]),(0,"b.csv\n"));same((len(heard),b"".join(hands.base64.b64decode(m["data"]) for m in heard)==data,{m["path"] for m in heard}),(3,True,{"D:\\b.csv"}))
     with other_side(lambda m:[{"pc":"data","data":hands.base64.b64encode(data[:part]).decode()},{"pc":"data","data":hands.base64.b64encode(data[part:]).decode()},{"pc":"end","code":0}]):same(told(hands.pc,["get","D:\\b.csv",str(folder)])[0],0);same(there.read_bytes(),data)

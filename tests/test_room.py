@@ -97,8 +97,6 @@ async def voices(r):
     await d.says("不。",l);await r.says(m,"不。")
 
 
-
-
 @contextlib.asynccontextmanager
 async def service():
     async with robot("room.EVERY=.6","room.QUIET=.4","room.STILL=2","room=4","talk.EVERY=1","talk.MOST=50") as r:r.mind=mind;yield r

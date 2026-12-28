@@ -3,7 +3,7 @@
 Made up are Feishu (made_up_feishu.py), the desktop program (Rig), the brain (Desk), which says exactly what a test has it say, and worker.py with
 its folders (Rig.folders). Unix sockets are TCP here, and the signal with which Docker ends a container is a line on stdin. So it runs on Windows too.
 """
-import base64,hashlib,importlib,io,json,shutil,signal,socket,tempfile,threading
+import base64,hashlib,importlib,io,json,signal,socket,threading
 from pathlib import PurePosixPath
 from common import *
 import cards
@@ -82,7 +82,7 @@ class Chat:
 
 class Rig:
     def __init__(self,**f):
-        self.feishu=Feishu(**f);self.folder=Path(tempfile.mkdtemp(prefix="labtwin-robot-"));(self.folder/"knowledge").mkdir()
+        self.feishu=Feishu(**f);self.folder=Path(tempfile.mkdtemp());(self.folder/"knowledge").mkdir()
         self.desks,self.closed,self.held,self.asked,self.shares,self.jobs={},[],[],[],{},set()
         self.robot=self.reader=self.writer=None;self.source="codex";self.refuse={}  # The conversations whose desks cannot be opened, and why.
         self.mind=lambda system,text,media,quick:'{"answer":[],"join":[],"items":[],"remove":[]}'  # The model for questions that belong to no conversation.

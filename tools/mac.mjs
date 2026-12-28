@@ -20,8 +20,9 @@ const flags=[repo+'=/labtwin',(process.env.CARGO_HOME||join(homedir(),'.cargo'))
 const env={CARGO_TARGET_DIR:target,CARGO_ENCODED_RUSTFLAGS:flags,MACOSX_DEPLOYMENT_TARGET:'14.0',LABTWIN_ICON:icon}
 delete process.env.LABTWIN_TEAM_FILE
 const kinds=['aarch64-apple-darwin','x86_64-apple-darwin']
-for(const kind of kinds)run('cargo',['build','--manifest-path','native/Cargo.toml','--release','--locked','--target',kind],env)
-run('lipo',['-create',...kinds.map(k=>join(target,k,'release/lab-relay')),'-output',join(app,'Contents/MacOS/LabTwin')])
+const trial=!!process.env.LABTWIN_TRIAL_IMAGE  // Only a debug build takes the image of a trial (image.rs).
+for(const kind of kinds)run('cargo',['build','--manifest-path','native/Cargo.toml',...(trial?[]:['--release']),'--locked','--target',kind],env)
+run('lipo',['-create',...kinds.map(k=>join(target,k,trial?'debug':'release','lab-relay')),'-output',join(app,'Contents/MacOS/LabTwin')])
 writeFileSync(join(app,'Contents/Info.plist'),readFileSync('native/Info.plist','utf8').replaceAll('{{VERSION}}',version))
 for(const size of [16,32,128,256,512])for(const scale of [1,2])
   run('sips',['-z',size*scale,size*scale,icon,'--out',join(work,`LabTwin.iconset/icon_${size}x${size}${scale===2?'@2x':''}.png`)].map(String))

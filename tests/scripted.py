@@ -72,7 +72,8 @@ def codex(body):
     for i in body["input"]:
         kind=i.get("type","message")
         if kind.endswith("_output"):said.append(("result",text_of(i.get("output"))))
-        elif kind=="message" and i.get("role")=="user" and not text_of(i["content"]).startswith("<"):said.append(("words",text_of(i["content"])))
+        # Codex puts in notes of its own in the person's name. What a robot passes on stands in tags, too.
+        elif kind=="message" and i.get("role")=="user" and not re.match("<(?!message|room|labtwin)",text_of(i["content"])):said.append(("words",text_of(i["content"])))
     tools=codex_tools(body);words,tool=plan(said,tools);items=[];r=new("resp")
     yield {"type":"response.created","response":{"id":r,"status":"in_progress"}}
     for seconds,text in words:

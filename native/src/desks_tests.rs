@@ -125,22 +125,25 @@ impl Service{
 #[test] fn a_robot_is_at_work_as_long_as_a_desk_says_so_and_a_dead_one_says_nothing(){
     let robot=Robot::new();
     let busy=||super::super::busy(&robot.dir);
+    // On a Mac a program that another test starts at this moment holds the open file for an instant.
+    let free=||wait("nothing holds it",||!busy());
     let desks=Desks::at("no-such-robot",robot.dir.clone());
     let service=Service::link(&desks,&[]);
     let desk=begin(&desks,&robot,1,&robot.actor,json!({}));
     service.begins(1);
     let up=|line:Value|{service.tell(1,json!({"up":line}));assert_eq!(service.hear()["line"],line);};
-    assert!(!busy());
+    free();
     // A fact for the next turn is no turn.
     service.tell(1,json!({"do":"say","n":[],"text":"x"}));service.hear();
-    assert!(!busy());
+    free();
     service.tell(1,json!({"do":"say","n":[1],"text":"x"}));service.hear();
     assert!(busy()&&!desk.rests());
     // What it has left running still counts.
     up(json!({"on":"begun","n":[1]}));up(json!({"on":"done","open":2}));
     assert!(busy());
     up(json!({"on":"begun","n":[]}));up(json!({"on":"done","open":0}));
-    assert!(!busy()&&desk.rests());
+    free();
+    assert!(desk.rests());
     service.tell(1,json!({"do":"run","id":4,"command":"x"}));service.hear();
     assert!(busy());
     // It dies. Its last words say why, and nothing of it stays.

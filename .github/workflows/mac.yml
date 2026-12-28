@@ -6,6 +6,10 @@ on:
     paths-ignore: [README.md, VERIFICATION.md]
 permissions:
   contents: read
+env:
+  # The image of this version is not published yet. So all this is a trial: debug builds, and an image that is made here.
+  # Take these lines out after that, then it is the program as people get it.
+  LABTWIN_TRIAL_IMAGE: labtwin:trial
 jobs:
   app:
     runs-on: macos-26-intel
@@ -65,3 +69,79 @@ jobs:
         with:
           name: pictures-${{ matrix.runner }}
           path: pictures
+  update:
+    runs-on: macos-26-intel
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: |
+          rustup toolchain install 1.99.1 --profile minimal --target aarch64-apple-darwin --target x86_64-apple-darwin
+          rustup default 1.99.1
+          npm ci
+      - name: A later version takes the place of this one
+        run: python3 -B tests/mac_update.py pictures
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: update
+          path: pictures
+  # Made on Linux, where it goes much faster than in the engine of GitHub's Mac.
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: The image of a trial
+        if: env.LABTWIN_TRIAL_IMAGE != ''
+        run: |
+          python3 -B tools/image.py build "$LABTWIN_TRIAL_IMAGE"
+          mkdir image
+          docker save "$LABTWIN_TRIAL_IMAGE" | zstd -T0 -q -o image/image.tar.zst
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: env.LABTWIN_TRIAL_IMAGE != ''
+        with:
+          name: image
+          path: image
+  robots:
+    needs: [app, image]
+    runs-on: macos-15-intel
+    timeout-minutes: 150
+    env:
+      KEPT: engine-2.0.0-r1
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: LabTwin-macos
+          path: dist/mac
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: env.LABTWIN_TRIAL_IMAGE != ''
+        with:
+          name: image
+          path: dist/image
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        id: kept
+        with:
+          path: kept
+          key: ${{ env.KEPT }}
+      - name: A robot in a real Linux engine
+        run: bash tests/mac_docker.sh dist/mac/LabTwin-macos.zip pictures kept
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: robots
+          path: pictures
+      - name: Keep the engine for the next trial
+        if: always() && steps.kept.outputs.cache-hit != 'true'
+        run: bash tests/mac_docker.sh keep kept
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        if: always() && steps.kept.outputs.cache-hit != 'true' && hashFiles('kept/engine.tar.zst') != ''
+        with:
+          path: kept
+          key: ${{ env.KEPT }}

@@ -47,7 +47,7 @@ const tests={
     study:['14 s','memories and pasted notebooks become chapters, which a robot gets','claude','--all'],
   },
   'By hand, with Docker':{
-    desk:['','one conversation in a real container with the real Claude Code, whose model is scripted'],
+    desk:['12 s','one conversation in a real container with the real Claude Code, whose model is scripted'],
   },
 }
 const all=Object.assign({},...Object.values(tests)),names=process.argv.slice(2).map(a=>a==='--desk'?'desk':a)

@@ -14,7 +14,7 @@ def entry(line,title,body,evidence="verified",known="",kind="memory"):return dic
 class Notebook:
     """A learner that is asked by hand."""
     def __init__(self):
-        self.folder=Path(tempfile.mkdtemp(prefix="labtwin-notes-"));self.items=self.remove=();self.verdict=dict(verdict="publish");self.given=[];self.trouble=[]
+        self.folder=Path(tempfile.mkdtemp());self.items=self.remove=();self.verdict=dict(verdict="publish");self.given=[];self.trouble=[]
         self.learner=learning.Learner(N(chief=lambda who:who=="ou_anna",rooms=N(is_robot=lambda who:who=="ou_other"),talks=N(think=self.think)),self.folder/"notes.sqlite3",self.folder)
         self.reading=asyncio.create_task(self.learner.run())
     async def think(self,system,text):

@@ -204,6 +204,8 @@ impl<'a> Message<'a>{
     }
 }
 
+/// When Codex has found no way for WebSocket. The next programs do not try for an hour: a network that was only away looks the same.
+static BLOCKED:Mutex<Option<Instant>>=Mutex::new(None);
 /// What a program is opened with, and the conversation. `settings` also says which program it is (`source`, `custom`).
 struct Ask<'a>{codex:bool,settings:Value,system:String,tools:Vec<Value>,search:Option<Value>,said:Vec<Said<'a>>}
 impl<'a> Ask<'a>{
@@ -270,9 +272,11 @@ impl<'a> Ask<'a>{
                 "model_providers.labrelay={{name=\"Local Codex\",base_url={},wire_api=\"responses\",env_key=\"CODEX_API_KEY\"}}",json!(url)));
             if let Ok(m)=env::var("OPENAI_MODEL")&&!m.is_empty(){cmd.arg("-c").arg(format!("model={}",json!(m)));}
         }else{
-            // The account and the address of Codex itself. Where WebSocket is filtered, its attempts took more than 100 seconds before the first answer.
-            cmd.args(["-c",r#"model_provider="labrelay-openai""#,"-c",
-                r#"model_providers.labrelay-openai={name="OpenAI",requires_openai_auth=true,wire_api="responses",supports_websockets=false}"#]);
+            // The account and the address of Codex itself. Over WebSocket a step is a second faster, because only what is new goes out.
+            // Where a network holds it back, Codex takes the other way after seven attempts. With its own limit that took more than 100 seconds.
+            let socket=BLOCKED.lock().unwrap().is_none_or(|at|at.elapsed()>=Duration::from_secs(3600));
+            cmd.args(["-c",r#"model_provider="labrelay-openai""#,"-c"]).arg(format!(r#"model_providers.labrelay-openai={{name="OpenAI",
+                requires_openai_auth=true,wire_api="responses",supports_websockets={socket},websocket_connect_timeout_ms=3000}}"#));
         }
     }
 }
@@ -456,6 +460,7 @@ impl Program{
             // No local tools, approvals, permissions or external inputs.
             Some(_) if !msg["id"].is_null()=>{self.send(&json!({"id":msg["id"],"error":{"code":-32601,"message":"Not available"}}))?;return Ok(true)}
             Some("turn/completed")=>self.running=false,
+            Some("warning") if p["message"].as_str().is_some_and(|m|m.starts_with("Falling back from WebSockets"))=>*BLOCKED.lock().unwrap()=Some(Instant::now()),
             Some("rawResponseItem/completed") if p["item"]["type"]=="function_call_output"=>{self.calls.insert(p["item"]["call_id"].as_str().unwrap_or("").into(),None);}
             _=>()
         }
@@ -1061,6 +1066,7 @@ mod tests{
                 Some("settings")=>settings=line["settings"].clone(),
                 Some("gone")=>gone("trial"),
                 Some("think")=>say(json!({"pc":"thought","text":format!("{:?}",once(&settings,&line["request"],line["quick"]==true,&||false))})),
+                Some("check")=>say(json!({"pc":"checked","text":format!("{:?}",check(settings["source"].as_str().unwrap(),"",&settings))})),
                 Some("size")=>{let start=Instant::now();say(json!({"pc":"size","size":format!("{:?}",size(&settings)),"seconds":start.elapsed().as_secs_f64()}))}
                 _=>()
             }

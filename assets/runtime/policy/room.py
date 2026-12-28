@@ -11,7 +11,6 @@ robot stands complete, and a restart loses nothing.
    have spoken meanwhile, the brain reads that first and decides again.
 3. What was said reaches the brain once in every conversation that it has with somebody there: with the next question, while it
    works, so that two who want different things of it are not served as if each were alone, and before a remark of its own.
-   There it cannot know what it answers in another conversation. So the words that somebody else has said to it are marked.
 4. From time to time the learner reads what was said. How far it has got is written down.
 """
 import asyncio
@@ -68,14 +67,13 @@ class Line:
     writing:bool=False  # A robot has not finished it yet.
     calls:tuple=()  # The names in it.
     new:bool=False  # It is to be decided about.
-    asked:bool=False  # It is said to this robot, that answers it in the conversation with its author.
     read:float=field(default_factory=time.monotonic)  # When it stood like this.
 
     @property
     def said(self):return short(self.text,WHOLE if self.new else CLIP)
 
     # Nobody can write a line that looks like the words of another one.
-    def __str__(self):return f"[{stamp(self.at)}] {self.name}{'（问你）'*self.asked}："+self.said.replace("\n","\n    ")
+    def __str__(self):return f"[{stamp(self.at)}] {self.name}："+self.said.replace("\n","\n    ")
 
 
 def some(lines,most=LINES,size=SIZE,long=CLIP):
@@ -252,8 +250,7 @@ class Room:
         self.kind,self.ident,self.chat=kind,ident,chat
         self.ears={}  # One for everybody who talks with the robot here.
         self.waiting={}  # What nobody has decided about yet.
-        self.stirred=0  # When something was said last,
-        self.clear=0  # and when it became clear last for whom something is.
+        self.stirred=0  # When something was said last.
         self.judging=self.reading=None
         self.unread=0  # Characters the learner has not seen.
         self.handed=0  # Until when the learner has it all. It reads it again by itself if nobody can be asked.
@@ -262,7 +259,6 @@ class Room:
     def came(self,m):
         """Something is said, whoever it is for."""
         self.stirred=time.monotonic()
-        if self.rooms.for_me(m):self.clear=self.stirred
         if not self.rooms.is_robot(m.who):self.later(len(m.raw.get("content") or ""))  # What robots say is read with it.
 
     # --- The talk as it stands ---
@@ -351,7 +347,6 @@ class Room:
                 await asyncio.sleep(pause)
                 continue
             pause=1
-            self.clear=time.monotonic()
             for mid in decided:
                 future=self.waiting.pop(mid)[1]
                 if not future.done():future.set_result(meant.get(mid,""))
@@ -422,13 +417,10 @@ class Room:
         finished, and what this person has just written when it is clear that it does not come as a question. `asks`: with a
         question everything comes as it stands."""
         ear=self.ears.setdefault(who,Ear())
-        for l in lines:
-            m=self.inbox.open.get(l.mid)
-            l.asked=bool(l.named or m and m.ready and not m.quiet)
         answered={l.to for l in lines if l.me}
         ear.mids|={l.mid for l in lines if l.who==who and (l.named or l.mid in answered)}  # Also from before a restart.
         here=[l for l in lines if ear.since<l.at<=until and l.mid not in ear.mids and not (l.me and l.to in ear.mids)
-              and not ((was:=ear.heard.get(l.mid)) and (was.text==l.text and was.asked>=l.asked or was.read>l.read))]
+              and not ((was:=ear.heard.get(l.mid)) and (was.text==l.text or was.read>l.read))]
         late={l.mid for l in here if l.writing or not asks and l.mid in self.inbox.open and who in (l.who,self.rooms.voices.get(l.mid))}
         ear.heard|={l.mid:l for l in here if l.mid not in late}
         ear.late=ear.late-ear.mids-{l.mid for l in here}|late
@@ -443,8 +435,8 @@ class Room:
         return listed([l for l in found if l.at<=at]),listed([l for l in found if l.at>at and not l.writing])
 
     async def meanwhile(self,who):
-        """For the brain in the middle of its work, as soon as it is clear for whom it is."""
-        return listed(self.new(who,[l for l in await self.catch_up(who) if l.mid not in self.waiting]))
+        """For the brain in the middle of its work."""
+        return listed(self.new(who,await self.catch_up(who)))
 
     async def anew(self,m):
         """The words that nobody waits for are written. What was said while the brain wrote, it reads before they go out."""
