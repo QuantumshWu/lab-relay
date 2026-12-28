@@ -91,6 +91,8 @@ def main():
 
     d.turn(2,'!!tool mcp__labtwin__reply {"to":1,"text":"看图","files":["a.txt"]}',"!!say x")
     step("a file goes to an earlier message",d.calls==[{"to":1,"text":"看图","files":["a.txt"]}] and "已发出" in d.told(),(d.calls,d.told()))
+    d.turn(21,bash("cp a.txt /tmp/b.txt; cd /tmp; share b.txt; share get f00 c.txt; share; ls -A /workspace | grep reply"),"!!say x");x=d.calls[1:]
+    step("a file gets a code for others, and theirs is fetched",x[0]["file"].endswith("/b.txt") and x[1]=={"token":"f00","file":"c.txt"} and d.told().count("已发出")==2 and "用法" in d.told() and ".reply" not in d.told(),(x,d.told()))
 
     d.turn(3,bash(r"pc run 'Get-Date'; pc get 'C:\lab\b.csv'; tail -1 b.csv"),"!!tool mcp__zlc__scan {}","!!say x")
     step("a script, a file and an MCP server of the PC",d.scripts==["Get-Date"] and "the PC says hello" in d.told(-2) and d.told(-2).rstrip().endswith("1,2") and d.told()=="scan finished",(d.scripts,d.told(-2),d.told()))
@@ -105,8 +107,9 @@ def main():
 
     x=d.turn(6,"!!fail 429 这台电脑的额度用完了");step("without a model the reason reaches the robot",(x["why"],x["text"])==("quota","这台电脑的额度用完了"),x)
 
+    n=len(d.asked);d.send(do="say",n=[],text="<labtwin>NOTE</labtwin>",see=[]);time.sleep(2);step("a fact begins no turn",len(d.asked)==n)
     docker("exec",NAME,"pkill","-9","-f","claude.exe");x=d.until("ready");step("a brain that has died goes on with the same conversation",x["resumed"] is True,x)
-    d.turn(7,bash("cat a.txt"),"!!say x");step("it knows what was said",d.told()=="hi" and "都 做 完 了" in json.dumps(d.asked[-1]["messages"],ensure_ascii=False),d.told())
+    d.turn(7,bash("cat a.txt"),"!!say x");x=json.dumps(d.asked[-1]["messages"],ensure_ascii=False);step("it knows what was said",d.told()=="hi" and "都 做 完 了" in x and "NOTE" in x,(d.told(),x[-900:]))
     d.send(do="leave");step("it goes when it is told",d.process.wait(25)==0)
 
 

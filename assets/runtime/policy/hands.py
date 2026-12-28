@@ -161,18 +161,37 @@ def mcp(server):
         if not n:threading.Thread(target=more,daemon=True).start()
 
 
-def send(args):
+@contextlib.contextmanager
+def passed(names):
     """The robot service fetches files from the working folder only. What lies elsewhere is copied there for the moment."""
     with tempfile.TemporaryDirectory(prefix=".reply-",dir=WORK) as passing:
         files=[]
-        for name in args.get("files") or []:
+        for name in names:
             path=os.path.realpath(os.path.join(WORK,name))
             if not os.path.isfile(path):raise Wrong(f"没有这个文件：{name}")
             if not path.startswith(WORK+"/"):path=shutil.copy(path,tempfile.mkdtemp(dir=passing))
             files.append(os.path.relpath(path,WORK))
-        said=next(heard(hand("reply",args={**args,"files":files})))
+        yield files
+
+
+def robot(what,**args):
+    """Something that only the robot can do, and what it says to it."""
+    said=next(heard(hand(what,args=args)))
     if "error" in said:raise Wrong(said["error"])
-    return said["ok"].get("text") or "已发出。"
+    return said["ok"]["text"]
+
+
+def send(args):
+    with passed(args.get("files") or []) as files:return robot("reply",**{**args,"files":files})
+
+
+def share(argv):
+    """A file for somebody else: share <file>, or share get <code> <file>."""
+    if len(argv)==3 and argv[0]=="get":print(robot("share",token=argv[1],file=argv[2]))
+    elif len(argv)==1:
+        with passed([os.path.abspath(argv[0])]) as files:print(robot("share",file=files[0]))
+    else:raise Wrong("用法：share 文件，或者 share get 取件码 文件名")
+    return 0
 
 
 def serve(lines,tools=(),words=""):
@@ -197,6 +216,7 @@ def main():
         if name=="pc":return pc(argv)
         if name=="mcp":return mcp(argv[0])
         if name=="reply":return serve(sys.stdin,[REPLY])
+        if name=="share":return share(argv)
         # The other names run something in our place: a command of the brain, a command as root, lark-cli with the robot's identity.
         # `-` is how lark-cli is told to read its input. The rights are looked at before it starts, so the text goes along.
         more={"stdin":piped()} if name=="lark-cli" and any(a=="-" or a.endswith("=-") for a in argv) else {}

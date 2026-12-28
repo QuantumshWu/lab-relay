@@ -209,7 +209,7 @@ class Desk:
         os.makedirs(BIN,exist_ok=True)
         shutil.copy(HERE/"hands.py",BIN+"/hands.py")
         os.chmod(BIN+"/hands.py",0o755)
-        for name in ("command","sudo","lark-cli","pc","mcp","reply"):
+        for name in ("command","sudo","lark-cli","pc","mcp","reply","share"):
             with contextlib.suppress(FileExistsError):os.symlink("hands.py",f"{BIN}/{name}")
         os.chmod(LARK,0o711)  # Nobody can read the environment of a program whose file is not readable, and there its token is.
         self.door=socket.socket(socket.AF_UNIX)
@@ -234,7 +234,7 @@ class Desk:
             wants=json.loads(await reader.readline() or "{}")
             what=wants.get("what")
             if what=="pc":await self.pass_on(reader,writer,tell)
-            elif what=="reply":tell({"ok":await self.call("reply",**wants["args"])})
+            elif what in ("reply","share"):tell({"ok":await self.call(what,**wants["args"])})
             elif what:await self.stand_in(wants,fds,reader,tell)
         except Refusal as no:tell({"error":str(no)})
         except OSError:pass

@@ -89,9 +89,10 @@ async def turn():
 
 @case
 async def facts():
-    """What the robot only tells begins no turn. It stands before the next words."""
+    """What the robot only tells begins no turn, but is read in one that is under way."""
     async with brain() as x:
-        p=await x.program();await x.b.say([],"<labtwin>撤回了</labtwin>",[]);await asyncio.sleep(.1);assert p.stdin.lines.empty();l=await spoken(x,p,2,"你好");same(l["message"]["content"][-1]["text"],"<labtwin>撤回了</labtwin>\n你好")
+        p=await x.program();await x.b.say([],"<labtwin>撤回了</labtwin>",[]);l=await p.stdin.next(type="user",shouldQuery=False);same(l["message"]["content"][-1]["text"],"<labtwin>撤回了</labtwin>")
+        l=await spoken(x,p,2);p.asks(l);await x.up.next(on="ready");await x.up.next(on="begun",n=[2]);await x.b.say([],"也",[]);assert "shouldQuery" not in await p.stdin.next(type="user")
 
 
 @case
@@ -166,6 +167,8 @@ async def tools():
         call=lambda **a:json.dumps({"id":3,"method":"tools/call","params":{"name":"reply","arguments":a}})+"\n"
         for given,text,wrong in ((dict(files=["a.bin"],text="x"),"已发出。",False),(dict(text="y",to=9,files=[]),"没有这个编号的消息",True),(dict(files=["nix"]),"没有这个文件：nix",True)):
             said=json.loads(told(lambda:hands.serve([call(**given)],[hands.REPLY]))[1])["result"];same((said["content"][0]["text"],said["isError"]),(text,wrong))
+    with other_side(lambda m:[{"ok":{"text":m["args"].get("token","")+Path(m["args"]["file"]).name}}]):
+        same(told(hands.share,[str(folder/"a.bin")]),(0,"a.bin\n"));same(told(hands.share,["get","f00","b.txt"]),(0,"f00b.txt\n"))
 
 
 main()

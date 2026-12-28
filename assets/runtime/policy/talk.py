@@ -223,6 +223,11 @@ class Talk:
         """No question. The brain reads it in the turn that is under way, or else with the next message."""
         if self.there:self.desk.say(do="say",n=[],text=text,see=[])
 
+    def ran(self,command,text):
+        """What a person has typed and what came of it. Claude Code tells its model in these words about its own `!`."""
+        self.fact(f"<bash-input>{attachments.plain(command)}</bash-input>\n<bash-stdout>{attachments.plain(text)}</bash-stdout>")
+        return text
+
     # --- The desk ---
 
     @property
@@ -336,7 +341,8 @@ class Talk:
             self.turn=Turn(self.last)
             if not self.background:self.outside=False
         if on not in ("begun","read","text","step","compacting","away","call","done"):return
-        turn=self.turn=self.turn or Turn(self.last)
+        turn=self.turn or Turn(self.last)
+        if on!="call":self.turn=turn  # A command that a person has typed or that runs in the background asks too, and has no turn.
         if on in ("begun","read"):
             for m in [self.open[n] for n in line.get("n") or [] if n in self.open]:
                 m.seen,m.again,m.edited=True,False,False
@@ -423,6 +429,7 @@ class Talk:
         args=line.get("args") or {}
         try:
             if line.get("name")=="reply":said={"text":await self.reply(turn,args.get("to"),str(args.get("text") or "").strip(),[str(f) for f in args.get("files") or []])}
+            elif line.get("name")=="share":said={"text":await self.share(str(args.get("file")),str(args.get("token") or ""))}
             else:said=await self.robot.feishu_call(self,args)
         except (Problem,Refused) as e:desk.answer(line["id"],error=str(e))
         except OSError:desk.answer(line["id"],error="现在连不上飞书")
@@ -558,27 +565,32 @@ class Talk:
             return "已经开始新的对话，前面说过的不再带入。文件夹里的文件都还在。"
         if name=="!run":
             if not rest:return "在 !run 后面输入要执行的 Bash 命令。"
-            return shown(await self.run(rest,180))
+            return self.ran(rest,shown(await self.run(rest,180)))
         if name=="!bg":
             if not rest:return "在 !bg 后面输入要执行的 Bash 命令。"
             ident=secrets.token_hex(6)
             self.jobs[ident]={"state":"运行中","output":"","task":spawn(self.job(m,ident,rest))}
-            return f"已提交后台任务 {ident}，完成后会回复本条消息。查询进度：!job {ident}"
+            return self.ran(rest,f"已提交后台任务 {ident}，完成后会回复本条消息。查询进度：!job {ident}")
         if name=="!jobs":return "\n".join(f"{i} · {j['state']}" for i,j in self.jobs.items()) or "当前会话暂无后台任务。"
         if name=="!job":
             job=self.jobs.get(rest)
             return f"{rest} · {job['state']}\n{job['output']}".strip() if job else "当前会话查不到此任务。"
         if name=="!share":
             if not rest:return "用法：!share 文件"
-            token=(await attachments.work(scope=self.scope,file=rest,share=True))["token"]
-            return f"文件副本已生成，24 小时内持码的已授权成员可用下列命令取回。\n!get {token} {Path(rest).name}"
+            return await self.share(rest)
         if name=="!get":
             token,_,file=rest.partition(" ")
             if not file.strip():return "用法：!get 取件码 文件名"
-            return "已保存到本会话："+(await attachments.work(scope=self.scope,file=file.strip(),token=token))["file"]
+            return await self.share(file.strip(),token)
         if name=="!feishu":return await permission_batch.words(self.robot.feishu)
         if word!="!共享记忆" and not self.robot.chief(self.who):return "只有 Owner 级成员可核实和管理共享知识。"
         return self.robot.learner.manage(word)
+
+    async def share(self,file,token=""):
+        """A copy of a file for whoever is given the code, or with a code what somebody else has shared."""
+        if token:return "已保存到本会话："+(await attachments.work(scope=self.scope,file=file,token=token))["file"]
+        token=(await attachments.work(scope=self.scope,file=file,share=True))["token"]
+        return f"文件副本已生成，24 小时内持码的已授权成员可用下列命令取回。\n!get {token} {Path(file).name}"
 
     async def run(self,command,seconds):
         while not self.there:await self.at_desk()
@@ -595,7 +607,7 @@ class Talk:
         except (Broken,OSError,Refusal,Problem) as e:job.update(state="失败",output=str(e) if isinstance(e,(Refusal,Problem)) else "和工作环境的连接断了。请先核对已有的结果。")
         job["task"]=None
         if job["state"]=="已停止":self.robot.inbox.close(more)
-        else:await self.robot.delivery.answer(more,f"任务 {ident} · {job['state']}\n{job['output']}")
+        else:await self.robot.delivery.answer(more,self.ran(command,f"任务 {ident} · {job['state']}\n{job['output']}"))
         while len(self.jobs)>20 and (old:=next((i for i,j in self.jobs.items() if not j["task"]),None)):del self.jobs[old]
 
     # --- The cards ---

@@ -237,17 +237,12 @@ fn has_session_identifier(low:&str)->bool{
         s.len()==36&&s.split('-').map(str::len).eq([8,4,4,4,12]))
 }
 
+/// Titles, questions and other short pieces. A line in which `redact` finds something private is left out.
 pub(crate) fn clean_excerpt(raw:&str,limit:usize)->String{
     let mut out=vec![];
     for line in raw.lines(){
-        let l=line.trim();
-        let low=l.to_lowercase();
-        if l.is_empty(){if out.last().is_some_and(|s|*s!=""){out.push("")}continue}
-        let email=l.split_whitespace().any(|w|w.split_once('@').is_some_and(|(a,b)|!a.is_empty()&&!b.is_empty()));
-        if looks_private(l)||email||private_identifier(&low)||has_session_identifier(&low)||
-           ["http:","https:",":\\","/home/","/users/","/mnt/","/root/","~/",".env","token=","token:","_token","secret","密码","联系方式","手机号","工号","姓名","密钥","身份证","用户名","收件人","authorization"].iter().any(|s|low.contains(s)) ||
-           low.split(|c:char|!c.is_ascii_digit()&&c!='.').any(|w|w.split('.').next().is_some_and(|d|d.len()>=9))||
-           low.split(|c:char|!c.is_ascii_alphanumeric()).any(|w|w.len()>=32){continue}
+        if line.trim().is_empty(){if out.last().is_some_and(|s|*s!=""){out.push("")}continue}
+        if redact(line,usize::MAX).contains(HIDDEN){continue}
         out.push(line.trim_end());
         if limit==1{break}
     }
@@ -590,8 +585,10 @@ pub fn validate(input:&Value)->Result<Value,String>{
 mod tests{
     use super::*;
     #[test] fn abstracts_exclude_private_lines(){
-        let input="Rb87\nuser@example.org\nou_demo\nC:\\Users\\private\n手机号 13811110000\napi_key=private\nhttps://example.org\nunit Hz";
+        let input="Rb87\nuser@example.org\nou_0123456789abcdef0123456789abcdef\nC:\\Users\\private\n手机号 13811110000\napi_key=private\nhttps://lab.feishu.cn/docx/x\nunit Hz";
         assert_eq!(clean_excerpt(input,2048),"Rb87\nunit Hz");
+        // What only speaks of such things is not private.
+        for line in ["量子密钥分发用哪种协议","登录要输密码时怎么办","https://arxiv.org/abs/2301.00001 的结论","每个 token 的用时"]{assert_eq!(clean_excerpt(line,200),line)}
     }
     #[test]fn chapter_boundaries_keep_equations_and_code(){
         assert_eq!(chapter_body(r"一个结论。\n下一段。\n## 复算\n- 下限"),"一个结论。\n下一段。\n## 复算\n- 下限");
@@ -599,7 +596,7 @@ mod tests{
         assert_eq!(chapter_body("\x60a\\n中文\x60"),"\x60a\\n中文\x60");
     }
     #[test]fn identifier_filters_keep_skill_names_and_remove_metadata(){
-        let t="task-scan\nmask-threshold\nZou_lab_control\nuser ou_demo\noc_private\ncli_example\nsk-disabled\noriginSessionId: demo\n12345678-1234-1234-1234-1234567890ab\n结果";
+        let t="task-scan\nmask-threshold\nZou_lab_control\nuser ou_0123456789abcdef0123456789abcdef\noc_0123456789abcdef0123456789abcdef\ncli_a1b2c3d4e5f60718\nsk-0123456789abcdefghij\noriginSessionId: 12345678-1234-1234-1234-1234567890ab\n12345678-1234-1234-1234-1234567890ab\n结果";
         assert_eq!(clean_excerpt(t,400),"task-scan\nmask-threshold\nZou_lab_control\n结果")
     }
     #[test]fn extracts_preserve_code_and_scientific_precision(){

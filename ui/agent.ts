@@ -636,10 +636,6 @@ export class AgentPanel{
       });return
     }
     if(this.template==="memory"&&this.memoryRequest){await this.sendMemory(text);return}
-    if(/^(?:请|帮我|一键|请帮我|直接)*(?:蒸馏(?:全部|所有|全量)|(?:全部|所有|全量)蒸馏)(?:本机|本地|的|记忆|技能|和|与|及|、|[。！!\s])*$/i.test(text)){
-      this.reply.value="";this.enabled()
-      await this.selectMemory();return
-    }
     await this.start(false)
   }
   private async start(quick:boolean){

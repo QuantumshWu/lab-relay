@@ -42,7 +42,7 @@ def facts(begin):
         '对方在飞书里说话。每条消息的样子是 <message n="编号" from="姓名" at="时间">内容</message>。',
         "对方看得到你正在写的文字和正在做的步骤。一轮结束后留下的是你在最后一次使用工具之后写的文字，它是对开始这一轮的那条消息的答复。",
         "工具 reply 随时可以答复某一条消息，也可以发文件和图片。",
-        "对方输入 !share 文件 会得到取件码，同事输入 !get 取件码 文件名 就取到自己的文件夹里。",
+        "把文件给同事：share 文件 得到取件码，24 小时有效。share get 取件码 文件名 把同事分享的取到 /workspace。对方自己输入 !share 和 !get 也一样。",
         f"实验室的电脑（{'Mac' if mac else 'Windows'}）："+("；".join(can)+"。用法见 pc --help。" if can else "这个人没有使用它的权限。"),
         *[f"那台电脑上的 MCP 服务器列在它的 {where} 里，对话重新打开时读取。"]*begin["scripts"],
         "lark-cli 是飞书的官方命令行工具，用的是机器人的身份。lark-cli skills list 和 lark-cli skills read 是它自带的说明。",
@@ -62,7 +62,6 @@ class Brain:
         self.process=None
         self.asked={}  # What Claude Code was asked and has not answered yet.
         self.words={}  # What it was given and has not read yet, by its name there: the numbers of the messages and the line.
-        self.facts=[]  # They wait for the next words.
         self.tasks=[]  # What runs in the background.
         self.rest=asyncio.Event()  # No turn is under way.
         self.rest.set()
@@ -161,14 +160,11 @@ class Brain:
     # --- From the robot service ---
 
     async def say(self,numbers,text,see):
-        """At rest they begin a turn, otherwise they join the one that is under way. A fact alone (no number) begins none, it waits."""
+        """At rest they begin a turn, otherwise they join the one that is under way. A fact alone (no number) begins none, it is read with the next words."""
         async with self.order:
             if numbers and self.rest.is_set():await self.servers()
             pictures=[await self.picture(p) for p in see]
-            if not numbers and self.rest.is_set() and not self.words:return self.facts.append(text)
-            text="\n".join([*self.facts,text])
-            self.facts.clear()
-            self.give(numbers,text,pictures)
+            self.give(numbers,text,pictures,bool(numbers or self.words or not self.rest.is_set()))
 
     async def servers(self):
         """A server of the PC that has not come up is tried again. The words wait for it as long as the first ones do."""
@@ -177,11 +173,11 @@ class Brain:
         late=[self.ask("mcp_reconnect",serverName=s["name"]) for s in there if s["name"] in self.begin["servers"] and s["status"]!="pending" and not s.get("tools")]
         if late:await asyncio.wait(late,timeout=10)
 
-    def give(self,numbers,text,pictures=()):
-        self.stopped=False
+    def give(self,numbers,text,pictures=(),answer=True):
         name=str(uuid.uuid4())
         line={"type":"user","message":{"role":"user","content":[*filter(None,pictures),{"type":"text","text":text}]},"parent_tool_use_id":None,"uuid":name,"priority":"now","origin":{"kind":"human"}}
-        self.words[name]=numbers,line
+        if answer:self.words[name],self.stopped=(numbers,line),False
+        else:line["shouldQuery"]=False
         self.put(line)
 
     async def picture(self,path):
@@ -214,7 +210,6 @@ class Brain:
         async with self.order:
             await self.halt()
             SESSION.unlink(missing_ok=True)
-            self.facts.clear()
             await self.quit()
 
     async def leave(self):

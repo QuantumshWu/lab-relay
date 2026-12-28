@@ -48,10 +48,13 @@ def quit():
 # --- The robot ---
 def docker(*args):
     r=subprocess.run([*DOCKER,*args],capture_output=True,text=True,encoding="utf8",errors="replace",timeout=300);return (r.stdout+(r.stderr if r.returncode or args[0]=="logs" else "")).strip()
+# The window knows only the two addresses of Feishu. Its lines end at \n, so the last one is a comment to it. For the robot a line ends at \r too,
+# and it takes the last address.
+APP_LINES="\nFEISHU_APP_ID=cli_madeup\nFEISHU_APP_SECRET=not-a-secret\nFEISHU_ALLOWED_USERS=ou_anna\nFEISHU_DOMAIN=feishu\n# The trial\rFEISHU_DOMAIN=http://feishu:8790\n"
 def bind(root):
     """In the place of the scan with a phone. The made-up Feishu comes into the network of the robot."""
     owner=hashlib.sha256(b"LabTwin-owner-v1\0cli_madeup\0ou_anna").hexdigest();project="labrelay-"+root.name;net=project+"_default"
-    with (root/"state/.env").open("a",newline="\n") as env:env.write("\nFEISHU_APP_ID=cli_madeup\nFEISHU_APP_SECRET=not-a-secret\nFEISHU_ALLOWED_USERS=ou_anna\nFEISHU_DOMAIN=feishu\nFEISHU_DOMAIN=http://feishu:8790\n")  # The window reads the first address, the robot the last one.
+    with (root/"state/.env").open("a",newline="\n") as env:env.write(APP_LINES)
     (root/".labtwin-owner").write_text(owner);(root/"access").mkdir(exist_ok=True)
     (root/"access/members.json").write_text(json.dumps(dict(users=[],groups=[],operators=[],admins=[],blocked=[],tenant="",sandbox=False,computer=True,issuer=owner)))
     docker("network","create","--label","com.docker.compose.project="+project,"--label","com.docker.compose.network=default",net)

@@ -41,7 +41,7 @@ WHY={234037:"超过飞书 100 MB 的下载上限",234038:"所在会话开启了�
      234004:"机器人不在这个会话里",234003:"飞书没有提供这个附件",234043:"飞书不支持下载这类消息的附件",
      99991672:"机器人没有下载附件的权限，请在飞书后台开通 im:resource 并发布"}
 SAID={"size":"文件超过 30 MB","missing":"文件夹里没有这个文件","exists":"已经有同名文件","full":"共享的文件太多，请等旧的过期"}
-TAGS="message|quoted|files|mentioned|room|labtwin"  # What the robot itself writes to the brain.
+TAGS="message|quoted|files|mentioned|room|labtwin|bash-input|bash-stdout"  # What the robot itself writes to the brain.
 
 
 class Problem(Exception):

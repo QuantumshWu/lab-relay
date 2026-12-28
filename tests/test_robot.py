@@ -107,9 +107,11 @@ async def typed(r):
     """The commands. What a person starts with them runs in their desk, also while the brain works."""
     p=r.person("typed");assert "/stop" in await p.typed("/help") and "ou_typed" in await p.typed("/whoami") and "输入" in await p.typed("!run")
     m=p.say("!run echo hi");d=await p.desk();l=await d.next("run");same((l["command"],l["seconds"]),("echo hi",180));d.up(on="ran",id=l["id"],code=0,output="hi\n");await r.says(m,"退出码 0");assert "hi" in r.card(m)
-    m=p.say("!bg sleep 5");l=await d.next("run");await r.says(m,"已提交后台任务");job=re.search("[0-9a-f]{12}",r.card(m))[0];assert "运行中" in await p.typed("!jobs")
-    d.up(on="ran",id=l["id"],code=3,output="坏了\n");await until(lambda:len(r.answers(m))==2,5,"the result of the job");said=await p.typed("!job "+job);assert "已完成" in said and "坏了" in said
+    l=await d.next(text="<bash-input>echo hi</bash-input>");assert l["n"]==[] and "退出码 0\n```\nhi\n```</bash-stdout>" in l["text"]  # The brain knows it too.
+    m=p.say("!bg sleep 5");await d.next(text="sleep 5</bash-input>");l=await d.next("run");await r.says(m,"已提交后台任务");job=re.search("[0-9a-f]{12}",r.card(m))[0];assert "运行中" in await p.typed("!jobs")
+    d.up(on="ran",id=l["id"],code=3,output="坏了\n");await until(lambda:len(r.answers(m))==2,5,"the result of the job");await d.next(text="坏了");said=await p.typed("!job "+job);assert "已完成" in said and "坏了" in said
     p.write("a.txt",b"abc");code=re.search("!get ([0-9a-f]{32})",await p.typed("!share a.txt"))[1];q=r.person("second");assert "已保存" in await q.typed(f"!get {code} b.txt");same((q.folder/"b.txt").read_bytes(),b"abc")
+    code=re.search("!get ([0-9a-f]{32})",(await d.call("share",file="a.txt"))["text"])[1];assert "c.txt" in (await d.call("share",file="c.txt",token=code))["text"];same((p.folder/"c.txt").read_bytes(),b"abc")  # The brain can do both too.
     assert "应用权限" in await p.typed("!feishu") and await p.typed("!共享记忆") and "只有 Owner 级成员" in await p.typed("!遗忘 0123456789abcdef")
     m=p.say("/new");await d.next("new");await r.says(m,"新的对话");m=p.say("!run sleep 99");l=await d.next("run");s=p.say("/stop");await d.next("stop");same((await d.next("halt"))["id"],l["id"]);d.done("",stopped=True);await r.says(m,"已停止");await r.says(s,"已停止")
 

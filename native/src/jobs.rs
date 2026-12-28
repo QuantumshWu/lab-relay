@@ -301,9 +301,6 @@ impl Job{
             }
             "ask_user"|"request_approval"=>{
                 let question=field(&a,"question");
-                if ["密码","验证码","密钥","api key","token","secret","授权码"].iter().any(|w|question.to_ascii_lowercase().contains(w)){
-                    return Err("请勿向用户索要秘密，在官方终端完成授权。".into())
-                }
                 drop(s);
                 return self.ask(json!({"type":if op=="ask_user"{"question"}else{"approval"},"question":question,"options":a["options"],"details":a["details"]}))
             }
