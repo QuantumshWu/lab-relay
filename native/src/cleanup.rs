@@ -36,7 +36,7 @@ fn identity(dir:&Path,id:&str)->Res<(Value,String)>{
     let doc:Value=serde_json::from_slice(&history).map_err(|_|FOREIGN)?;
     if doc["id"]!=id||doc["version"]!=ver{return Err(FOREIGN.into())}
     let name=doc["name"].as_str().filter(|n|!n.trim().is_empty()&&n.chars().count()<=80&&
-        !n.chars().any(char::is_control)&&!workspace::looks_private(n)).ok_or(FOREIGN)?;
+        !n.chars().any(char::is_control)).ok_or(FOREIGN)?;
     let mut digest=Sha256::new();
     digest.update(format!("{:?}",meta.created().ok()).as_bytes());
     digest.update(&soul);

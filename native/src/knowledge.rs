@@ -26,11 +26,15 @@ pub fn lock(root:&Path)->Res<fs::File>{
 }
 pub fn load(root:&Path)->Res<Value>{
     let file=workspace::child(root,"progress.json")?;
-    if !file.exists(){return Ok(json!({"revision":0,"done":{},"topics":[],"query":"","guide":"","feedback":""}))}
+    if !file.exists(){return Ok(json!({"revision":0,"done":{},"topics":[],"guide":"","feedback":""}))}
     if fs::metadata(&file).map_err(|_|IO)?.len()>20_000_000{return Err("蒸馏断点过大。".into())}
     let mut value:Value=serde_json::from_slice(&fs::read(file).map_err(|_|IO)?).map_err(|_|"蒸馏断点损坏，请先保留原文件。")?;
     if !value["done"].is_object()||!value["revision"].is_u64(){return Err("蒸馏断点格式无效。".into())}
     value["topics"]=materials::validate(&value["topics"])?;
+    // Before 2.0 the program itself picked the sources by these words. Now the assistant reads them with the rest of the request.
+    if let Some(words)=value["query"].take().as_str().filter(|s|!s.is_empty()){
+        value["guide"]=json!(format!("只整理：{words}\n{}",value["guide"].as_str().unwrap_or("")).trim_end())
+    }
     Ok(value)
 }
 fn category(title:&str)->String{
@@ -436,7 +440,7 @@ pub fn handle(op:&str,a:&Value)->Res<Value>{
         let source=a["id"].as_str().ok_or(IO)?;
         let mut data=load(&dir)?;
         if data["revision"]!=0&&!data["sources"].is_object(){
-            return Ok(json!({"revision":data["revision"],"unstructured":true,"topics":[],"query":"","guide":"","feedback":""}))
+            return Ok(json!({"revision":data["revision"],"unstructured":true,"topics":[],"guide":"","feedback":""}))
         }
         if data["revision"]!=0{data["paths"]=crate::evidence::saved_paths(source)?["paths"].clone()}
         data["topics"]=materials::validate(&review_copy(&data))?;
@@ -455,7 +459,7 @@ pub fn handle(op:&str,a:&Value)->Res<Value>{
         // Reading it to show the decision must never rewrite an old export.
         if saved["revision"]!=0&&!saved["sources"].is_object(){
             return Ok(json!({"revision":saved["revision"],"unstructured":true,"topics":[],
-                "query":saved["query"],"guide":"","feedback":""}))
+                "guide":"","feedback":""}))
         }
         if saved["revision"]!=0{saved["paths"]=crate::evidence::saved_paths(a["id"].as_str().unwrap())?["paths"].clone();}
         saved["topics"]=materials::validate(&review_copy(&saved))?;

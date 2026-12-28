@@ -515,8 +515,8 @@ pub fn directory(id:&str,tenant_only:bool)->Res<Value>{
 
 pub fn directory_request(id:&str,request:&Value)->Res<Value>{
     let term=request["query"].as_str().unwrap_or("").trim();
-    if term.chars().count()>80 || term.chars().any(char::is_control) || workspace::looks_private(term){
-        return Err("请仅输入飞书姓名，不要填写凭据。".into())
+    if term.chars().count()>80 || term.chars().any(char::is_control){
+        return Err("飞书姓名最多 80 个字。".into())
     }
     directory_read(id,false,term)
 }

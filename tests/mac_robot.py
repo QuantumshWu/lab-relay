@@ -85,7 +85,7 @@ def main():
         lines={k:v for k,v in model.env().items() if "PROXY" not in k}|{"PATH":f"{TOOLS}:{Path(shutil.which('node')).parent}:$PATH"}
         with (HOME/".zshrc").open("a") as rc:rc.write("\n"+"".join(f'export {k}="{v}"\n' for k,v in lines.items()))
         opened();print(look("deny"));click("机器人模型");click("Codex");click("保存")
-        subprocess.run(["pbcopy"],input="机器人名称：测试助手",text=True,check=True,env=dict(os.environ,LANG="en_US.UTF-8"));click("对话");look("key","v","command");shot("11-before")
+        shot("11-before")
         start=time.monotonic();click("部署");busy=0
         def made():
             # Docker is slow here, and the window tells a person to wait a little and go on.
@@ -98,7 +98,7 @@ def main():
         root=next(p for p in ROBOTS.iterdir() if (p/"compose.yaml").is_file());project=bind(root)
         click("管理");until("The robot in the list",lambda:listed(root.name,"启动"),600);shot("13-stopped")
         start=time.monotonic();click("启动");until("The robot's connections",lambda:linked(root),1200);print(f"PASS: 启动 in the window, robot ready in {time.monotonic()-start:.0f} s",flush=True)
-        time.sleep(8);shot("14-running");print(look("tree")[:2500]);quit()
+        time.sleep(8);shot("14-running");print(look("tree")[:2500]);print(look("allow"));quit()  # macOS asks about the local network by now.
         print(f"PASS: with the window closed, an answer from Codex and a command at the desk in {ask(model):.0f} s",flush=True)
         opened();click("管理");until("The running robot in the list",lambda:listed(root.name,"停止"),300);click("停止")
         until("The question before the stop",lambda:seen("停止期间不会回复"),120);shot("15-stop");click("停止")

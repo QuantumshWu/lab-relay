@@ -33,7 +33,7 @@ async def promised():
     """Work goes on after the answer, by the brain or typed. If it is cut off, the person hears of it, from the next run if need be. What came to its end is not spoken of."""
     async with robot() as r:
         p,q=r.person("kept"),r.person("typed");below=lambda mid,text:sum(text in r.words(x) for x in r.answers(mid))
-        m,d,l=await p.begin("在后台做");d.begun(l);d.done("在后台做了。",open=1);await r.says(m,"在后台做了。");c=q.say("!bg make");await (await q.desk()).next("run");await until(lambda:"已提交后台任务" in r.card(c),5)
+        m,d,l=await p.begin("在后台做");d.begun(l);d.done("在后台做了。",open=1);await r.says(m,"在后台做了。");c=q.say("!bg make");e=await q.desk();await e.next(text="已提交后台任务");await e.next("run");await until(lambda:"已提交后台任务" in r.card(c),5)
         await r.kill();await r.start();await r.connect();await until(lambda:below(m,"中断了，没有做完")==below(c,"中断了，没有做完")==1,10,"what was cut off")
         m=p.say("再来");d=await p.desk();d.begun(await d.next());d.done("又在后台做。",open=1);await r.says(m,"又在后台做。");d.gone("out of memory");await until(lambda:below(m,"中断了，没有做完")==1,10,"the end of the container")
         m=p.say("第三次");d=await p.desk();d.begun(await d.next());d.done("还在后台做。",open=1);await r.says(m,"还在后台做。");d.begun({"n":[]});d.done("做完了。");await until(lambda:below(m,"做完了。")==1,5)
@@ -87,8 +87,8 @@ async def places():
     async with robot("talk.MOST=2","talk.REST=1","talk=10") as r:
         a,b,c=(r.person(n) for n in "abc");x,d,l=await a.begin("一");y,e,k=await b.begin("二");d.begun(l);e.begun(k);z=c.say("三");await r.shows(z,"排队")
         d.done("好了。");await r.says(x,"好了。");await d.next("leave");d.gone();f=await c.desk();await f.says("三好了。");await r.says(z,"三好了。");await f.next("leave");f.gone()
-        e.done("在后台做。",open=1);await r.says(y,"在后台做。");z=c.say("!bg make");f=await c.desk();l=await f.next("run");await asyncio.sleep(3);assert not any(m["do"]=="leave" for m in e.all+f.all),"something is still running"
-        f.up(on="ran",id=l["id"],code=0,output="fertig");await until(lambda:len(r.answers(z))==2,5);await f.next("leave");f.gone()
+        e.done("在后台做。",open=1);await r.says(y,"在后台做。");z=c.say("!bg make");f=await c.desk();await f.next(text="已提交后台任务");l=await f.next("run");await asyncio.sleep(3);assert not any(m["do"]=="leave" for m in e.all+f.all),"something is still running"
+        f.up(on="ran",id=l["id"],code=0,output="fertig");await until(lambda:len(r.answers(z))==2,5);await f.next("say","fertig");await f.next("leave");f.gone()
         e.begun({"n":[]});e.done("后台做完了。");await until(lambda:any("后台做完了" in r.words(m) for m in r.answers(y)),5,"a turn that nobody has asked for");await e.next("leave");e.gone()
         y=b.say("还记得吗");await (await b.desk()).says("记得。");await r.says(y,"记得。")
 

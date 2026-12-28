@@ -124,6 +124,7 @@ async def edited(r):
     m=p.say("把温度设为 30");l=await d.next();d.begun(l);q=p.say("今天周几？");j=await d.next();d.read(j);r.feishu.edit(m,"把温度设为 20");k=await d.next(text="温度设为 20");same(k["n"],l["n"]);d.read(k)  # While another one is open.
     same(await d.reply(to=j["n"][0],text="周一。"),"已发出。");d.done("20 度了。");await r.says(q,"周一。");await r.says(m,"20 度了。")
     m=p.say("删掉所有数据");l=await d.next();d.begun(l);r.feishu.take_back(m);k=await d.next(text="撤回了消息 "+str(l["n"][0]));same(k["n"],[]);d.done("没有删。")
+    m=p.say("今天周几？");d.begun(await d.next());q=p.say("重启电脑");d.read(await d.next());await r.shows(q,"已看到");r.feishu.take_back(q);await d.next(text="撤回了消息");d.done("周一。");await r.says(m,"周一。");await r.says(q,"已撤回")
     m=p.say("还在吗");await d.says("在。");await r.says(m,"在。")
 
 
@@ -161,10 +162,10 @@ async def lost(r):
 
 @case
 async def kinds(r):
-    """A forwarded record is read with its file, a place in words. A sticker alone asks for nothing."""
+    """A forwarded record is read with its file, a place in words. A sticker is a message like any other."""
     f=r.feishu;p=r.person("kinds");key=f.put("Messung.csv",b"1\n");x=[f.message("ou_ben","oc_ben","text",json.dumps({"text":"im Archiv"}))["message_id"],f.message("ou_ben","oc_ben","file",json.dumps({"file_key":key,"file_name":"Messung.csv"}))["message_id"]]
     m=f.send_on(p.who,p.chat,*x);d=await p.desk();l=await d.next(text="Ben：im Archiv");assert "inbox/Messung.csv" in l["text"],l["text"];await d.says("gelesen",l);await r.says(m,"gelesen")
-    m=p.say(kind="sticker",content={"file_key":"s"});await d.quiet(1);same(r.answers(m),[]);m=p.say(kind="location",content={"name":"Labor","longitude":"8.6","latitude":"49.4"});await d.says("da",await d.next(text="Labor"));await r.says(m,"da")
+    m=p.say(kind="sticker",content={"file_key":"s"});await d.says("Gruß",await d.next(text="[表情]\\n</message>"));await r.says(m,"Gruß");m=p.say(kind="location",content={"name":"Labor","longitude":"8.6","latitude":"49.4"});await d.says("da",await d.next(text="Labor"));await r.says(m,"da")
 
 
 main(lambda:robot("talk.EVERY=.5","talk.MOST=50"))

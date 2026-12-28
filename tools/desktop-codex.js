@@ -17,7 +17,7 @@ async function serveLabTwin(tools,windowPid,mac=false) {
   const put=async(name,payload)=>{
     const line=(typeof payload==="string"&&step.plain?payload:JSON.stringify(payload)).replace(/\u2028/g,"\\u2028").replace(/\u2029/g,"\\u2029")
     const r=await tools.apply_patch("*** Begin Patch\n*** Add File: "+root+"/"+name+"\n+"+line+"\n*** End Patch")
-    if(r?.isError||typeof r==="string"&&/failed|error/i.test(r))throw Error("Exchange failed")
+    if(r?.isError)throw Error("Exchange failed")  // What is missing is found by the next step, which takes the file.
   }
   step.own(id)
   const ok=x=>typeof x==="string"&&/^[a-zA-Z0-9_-]{1,160}$/.test(x)
@@ -32,6 +32,8 @@ async function serveLabTwin(tools,windowPid,mac=false) {
     if(r?.isError)throw Error("Desktop lookup failed")
     return r.structuredContent??JSON.parse(r.content.find(x=>x.type==="text").text)
   }
+  // Why a conversation cannot be used, in the words of the window.
+  const lost=why=>Object.assign(Error("The conversation is "+why),{lost:why})
   const idOk=id=>typeof id==="string"&&/^[a-zA-Z0-9_-]{1,160}$/.test(id)
   const ms=t=>Math.floor(Number(t)>1e11?Number(t):1000*Number(t))||0
   async function catalog(){
@@ -108,15 +110,15 @@ async function serveLabTwin(tools,windowPid,mac=false) {
       const turns=[],seen=new Set()
       do{
         await run(alive)
-        if(seen.has(cursor))throw Error("Repeated history page")
+        if(seen.has(cursor))throw lost("partial")
         seen.add(cursor)
         const r=await read({threadId:item.id,includeTurns:true,includeOutputs:false,turnLimit:10,itemLimit:100,maxOutputCharsPerItem:20000,...(cursor?{cursor}:{})})
         if(r.isError)throw Error("Thread unavailable")
         const d=r.structuredContent??JSON.parse(r.content.find(x=>x.type==="text").text)
-        if(d.thread?.id!==item.id||d.thread.kind!=="chatgpt"||d.page?.nextItemCursor)throw Error("Incomplete conversation")
+        if(d.thread?.id!==item.id||d.thread.kind!=="chatgpt"||d.page?.nextItemCursor)throw lost("partial")
         turns.push(...(d.page?.order==="oldest_first"?[...d.turns].reverse():d.turns))
         cursor=d.page?.nextCursor||d.nextCursor
-        if(d.page?.hasMore&&!cursor)throw Error("Missing page")
+        if(d.page?.hasMore&&!cursor)throw lost("partial")
       }while(cursor)
       const mapping={}
       let parent=null,seq=0
@@ -128,17 +130,16 @@ async function serveLabTwin(tools,windowPid,mac=false) {
         const content=Array.isArray(m.content)?m.content.map(visible).filter(Boolean).join("\n"):visible(m.content)
         const text=user?(content||m.text):(m.text||content)
         if(typeof text!=="string"||!text.trim())continue
-        if(m.truncated||m.textTruncated||m.contentTruncated||text.length===20000)throw Error("Incomplete message")
+        if(m.truncated||m.textTruncated||m.contentTruncated||text.length===20000)throw lost("partial")
         const n=String(++seq)
         mapping[n]={parent,message:{author:{role:user?"user":"assistant"},content:{content_type:"text",parts:[text]}}}
         parent=n
       }
-      if(!parent)throw Error("No visible messages")
+      if(!parent)throw lost("empty")
       body=JSON.stringify({conversation_id:item.id,current_node:parent,mapping})
       }catch(e){
         if(e?.message==="LabTwin exchange failed")throw e
-        const reason=e?.message==="No visible messages"?"empty":/Incomplete|page/.test(e?.message||"")?"partial":"unavailable"
-        body=JSON.stringify({conversation_id:item.id,mapping:{},labtwin_unavailable:reason})
+        body=JSON.stringify({conversation_id:item.id,mapping:{},labtwin_unavailable:e?.lost??"unavailable"})
       }
       for(let i=0;i<body.length;){
         await run(alive)

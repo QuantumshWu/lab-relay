@@ -1,9 +1,10 @@
 """Who may talk to the robot (audience.py), and what somebody may do with lark-cli from a conversation (office.py). Nobody gets at the words of a chat they are not in."""
-import json,shlex,tempfile
+import json,re,shlex,tempfile
 from common import *
 import audience,feishu,office
 from made_up_feishu import Feishu
 feishu.asyncio=Faster()
+REAL,office.IDS=office.IDS,re.compile(r"\b(?:oc|omt?)_[A-Za-z0-9_-]+")  # The made-up Feishu has short ids.
 ANNA={"open_id":"ou_anna","chat_id":"oc_room"}  # In a group with Ben. She is not in oc_secret, and oc_ben is Ben's own chat.
 
 
@@ -55,6 +56,11 @@ async def closed_to_her():
             "calendar +create --attendee-ids oc_secret","drive +member-add --token t --member-type openchat --member-id oc_secret --yes","drive +search --chat-ids oc_room,oc_secret",
             "api GET im/v1/chats","api GET /open-apis/im/v1/messages --params '{{\"container_id\":\"oc_room\"}}'","api POST im/v2/chats/search --data '{{}}'","api POST message/v4/batch_send --data '{{}}'","api GET chat/v4/list","api GET im/v1/chats/oc_secret","api GET"])
 
+
+@case
+async def ids():
+    """The om_rabi of somebody's code is no id of Feishu. What is long and has a digit counts as one."""
+    same(REAL.findall("om_rabi oc_detuning_max_2 oc_a0553eda9014c201e6969b478895c230 om_x100b52b0a2ecd0a0c2d,omt_d4be107c616aed9c"),["oc_detuning_max_2","oc_a0553eda9014c201e6969b478895c230","om_x100b52b0a2ecd0a0c2d","omt_d4be107c616aed9c"])
 
 @case
 async def ways_round():

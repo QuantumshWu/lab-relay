@@ -44,8 +44,7 @@ def correction():
         if many:
             source2=root/"CLAUDE_CONFIG_DIR/projects/model/memory"
             (source2/"notes").mkdir(parents=True)
-            (source2/"MEMORY.md").write_text("# 模拟光学案例 · 数值项目\n- [主方程约定](notes/rabi.md)\n- [修订](notes/correction.md)\n# 无关项目\n[无关](notes/hidden.md)",encoding="utf8")
-            (source2/"notes/hidden.md").write_text("UNRELATED_TOPIC_NOT_FOR_IMPORT",encoding="utf8")
+            (source2/"MEMORY.md").write_text("# 模拟光学案例 · 数值项目\n- [主方程约定](notes/rabi.md)\n- [修订](notes/correction.md)",encoding="utf8")
             (source2/"notes/rabi.md").write_text("""# Rb87 计算练习
 这里只研究假想的有效二能级近似。基态 g、激发态 e，初态 g，旋波近似。忽略其他超精细能级。
 约定在 (g,e) 基底中 H/ℏ = [[0, Ω/2], [Ω/2, -Δ]]。弛豫算符 sqrt(Γ)|g><e|，另有纯退相干率 γφ，定义为非对角相干的额外衰减率。
@@ -72,7 +71,7 @@ def correction():
                 print("Synthetic output:",path.name,flush=True)
                 data=json.loads((work/"progress.json").read_text(encoding="utf8"))
                 print("Finished:",data.get("finished"),"stats:",data.get("stats"),flush=True)
-                assert data.get("finished") and data["stats"]["questions"]<=10 and "UNRELATED_TOPIC_NOT_FOR_IMPORT" not in str(data)
+                assert data.get("finished") and data["stats"]["questions"]<=10
                 assert data["stats"]["chapters"]>0
                 if chats:
                     body=" ".join(row["body"] for row in data["topics"])

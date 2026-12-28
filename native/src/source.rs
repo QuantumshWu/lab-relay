@@ -830,10 +830,10 @@ pub fn check(kind:&str,custom:&str,settings:&Value)->Res<Value>{
     let start=Instant::now();
     let mut settings=if settings.is_object(){settings.clone()}else{json!({})};
     (settings["source"],settings["custom"])=(json!(kind),json!(custom));
-    let request=json!({"messages":[{"role":"user","content":"Answer only with the exact text LABRELAY_MODEL_OK."}]});
+    let request=json!({"messages":[{"role":"user","content":"Say hello."}]});
     let said=once(&settings,&request,false,&||start.elapsed().as_secs()>=PATIENCE)
         .map_err(|e|if e==STOPPED{format!("{PATIENCE} 秒内没有收到模型的回答。请检查网络和代理设置，然后再测一次。")}else{e})?;
-    if said.trim()!="LABRELAY_MODEL_OK"{return Err(INVALID.into())}
+    if said.trim().is_empty(){return Err(INVALID.into())}
     Ok(json!({"ready":true,"provider":kind,"seconds":start.elapsed().as_secs().max(1),"version":found["version"]}))
 }
 

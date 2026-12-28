@@ -97,7 +97,11 @@ struct Desk{id:String,person:Person,words:Sender<Value>,to:Arc<Mutex<Option<Chil
 impl Desk{
     fn ended(&self)->bool{self.ended.load(Ordering::Acquire)}
     fn rests(&self)->bool{lock(&self.work).0.is_empty()}
-    fn say(&self,line:Value){self.note(&line);let _=self.words.send(line);}
+    fn say(&self,line:Value){
+        self.note(&line);
+        if line["do"]=="stop"{self.hands.halt()}
+        let _=self.words.send(line);
+    }
     /// What goes on in it: a turn with what it has left running, and commands that somebody has typed.
     fn note(&self,line:&Value){
         let (what,on)=match (line["do"].as_str(),line["on"].as_str()){

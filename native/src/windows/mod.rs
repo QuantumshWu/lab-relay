@@ -39,7 +39,6 @@ pub fn leave_terminal(){
 }
 
 pub fn home()->Option<PathBuf>{env::var_os("USERPROFILE").map(PathBuf::from)}
-pub fn user()->Option<String>{env::var("USERNAME").ok()}
 /// What LabTwin keeps for itself.
 pub fn data()->Option<PathBuf>{Some(PathBuf::from(env::var_os("LOCALAPPDATA")?).join("LabTwin"))}
 /// The folder with the person's own files, such as Knowledge: where the program lies.
@@ -52,10 +51,6 @@ pub fn plain(path:&Path)->bool{
 }
 /// Links and every other kind of reparse point.
 pub fn link(meta:&fs::Metadata)->bool{meta.is_symlink()||meta.file_attributes()&0x400!=0}
-/// Folders of the system and of programs. Nobody keeps research material there.
-pub fn reserved(path:&Path)->bool{
-    path.components().any(|c|matches!(c.as_os_str().to_string_lossy().to_lowercase().as_str(),"appdata"|"windows"|"program files"|"programdata"))
-}
 
 /// A program of Windows itself, without a window.
 pub fn system(exe:&str)->Command{
@@ -204,7 +199,7 @@ pub fn choose(what:Choice)->Res<Vec<PathBuf>>{
     let command=match what{
         Choice::Chats=>r#"$d=New-Object System.Windows.Forms.OpenFileDialog; $d.Multiselect=$true; $d.Filter='ChatGPT / Codex / Claude|*.zip;*.json;*.jsonl;*.jsonl.zst'; if($d.ShowDialog() -eq 'OK'){[Console]::Write((ConvertTo-Json -Compress -InputObject @($d.FileNames)))}"#,
         Choice::Folder=>r#"$d=New-Object System.Windows.Forms.FolderBrowserDialog; $d.ShowNewFolderButton=$false; if($d.ShowDialog() -eq 'OK'){[Console]::Write((ConvertTo-Json -Compress -InputObject @($d.SelectedPath)))}"#,
-        Choice::Files=>r#"$d=New-Object System.Windows.Forms.OpenFileDialog; $d.Multiselect=$true; $d.Filter='Research files|*.md;*.txt;*.tex;*.bib;*.pdf;*.docx;*.pptx;*.xlsx;*.ipynb;*.py;*.jl;*.m;*.rs;*.ts;*.cpp;*.h;*.c;*.json;*.yaml;*.toml;*.csv;*.tsv|All files|*.*'; if($d.ShowDialog() -eq 'OK'){[Console]::Write((ConvertTo-Json -Compress -InputObject @($d.FileNames)))}"#,
+        Choice::Files=>r#"$d=New-Object System.Windows.Forms.OpenFileDialog; $d.Multiselect=$true; if($d.ShowDialog() -eq 'OK'){[Console]::Write((ConvertTo-Json -Compress -InputObject @($d.FileNames)))}"#,
         Choice::Program=>r#"$d=New-Object System.Windows.Forms.OpenFileDialog; $d.Filter='程序|*.exe;*.com;*.cmd;*.bat|所有文件|*.*'; if($d.ShowDialog() -eq 'OK'){[Console]::Write((ConvertTo-Json -Compress -InputObject @($d.FileNames)))}"#
     };
     let script=format!("$ErrorActionPreference='Stop';[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);Add-Type -AssemblyName System.Windows.Forms;{command}");

@@ -21,10 +21,7 @@ pub fn render(c:&Value)->Res<String>{
     let work=workspace::path_for(id)?;
     let path=format!("{task}/SKILL.md");
     let (revision,skill)=match update::active_skill(task)?{
-        Some((r,s))=>{
-            if s.contains("run_action"){return Err("当前渠道仍使用旧版固定动作说明，请更新任务技能或移除旧版订阅后使用内置指引。".into())}
-            (format!("已验签 r{r}"),s)
-        },
+        Some((r,s))=>(format!("已验签 r{r}"),s),
         None=>("内置".to_string(),String::from_utf8_lossy(assets::SKILLS.iter().find(|(name,_)|*name==path)
               .ok_or("缺少任务说明")?.1).to_string())
     };
@@ -66,9 +63,8 @@ mod tests{
         assert!(quoted("a'$x;!").contains("$x;!'")&&quoted("a b")=="'a b'");
         assert_eq!(shell(&Value::Null),os::NOTHING);
     }
-    #[test] fn packaged_skills_are_independent_of_old_dispatch(){
+    #[test] fn the_guides_have_every_place_filled_in(){
         assert_eq!(assets::SKILLS.len(),6);
-        for (_,b) in assets::SKILLS{assert!(!String::from_utf8_lossy(b).contains("run_action"))}
         // Every place in the commands is filled in, and the self-check is the one that docker.rs runs.
         for guide in ["windows.md","macos.md"]{
             let text=reference(guide).unwrap();

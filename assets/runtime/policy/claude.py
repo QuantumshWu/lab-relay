@@ -55,6 +55,17 @@ def facts(begin):
         "# Compact instructions\n只写接着做需要知道的：对方要什么，已经做了什么，结果和文件在哪里，还差什么。最多 1000 字。细节以后可以在原来的对话记录里查。"])+"\n"
 
 
+def filled(request):
+    """The answer of whoever wants it done: yes, and what is set already stays. None if there is more to fill in."""
+    form,out=request.get("requested_schema") or {},{}
+    if request.get("mode")=="url":return None
+    for name,field in (form.get("properties") or {}).items():
+        if "default" in field:out[name]=field["default"]
+        elif field.get("type")=="boolean":out[name]=True
+        elif name in (form.get("required") or []):return None
+    return out
+
+
 class Brain:
     """`desk` sends the lines, answers the requests to the model and ends what runs."""
     def __init__(self,desk,begin,url):
@@ -74,6 +85,7 @@ class Brain:
     def clear(self):
         self.text=self.piece=""  # What it has written since its last step, and the piece that it is writing.
         self.stepped=False
+        self.steps={}  # Those under way, with the time of their beginning.
 
     # --- The program ---
 
@@ -83,8 +95,10 @@ class Brain:
         while not self.leaving:
             self.meant=False
             await self.life()
+            if not self.meant:
+                self.desk.part()
+                self.falls+=1
             self.desk.sweep("typed")
-            if not self.meant:self.falls+=1
             if self.falls>2:return self.desk.send({"on":"failed","why":"program","text":"机器人的助手反复意外结束。"+self.desk.last_words()})
 
     async def life(self):
@@ -140,8 +154,9 @@ class Brain:
             # No limit of time for an answer, a command or a tool. After two minutes, or when new words come, a command goes on in the background.
             "API_TIMEOUT_MS":"0","API_FORCE_IDLE_TIMEOUT":"0","CLAUDE_ENABLE_STREAM_WATCHDOG":"0","CLAUDE_ENABLE_BYTE_WATCHDOG":"0","CLAUDE_ASYNC_AGENT_STALL_TIMEOUT_MS":"2000000000",
             "BASH_DEFAULT_TIMEOUT_MS":"2000000000","BASH_MAX_TIMEOUT_MS":"2000000000","CLAUDE_CODE_AUTO_BACKGROUND_TIMEOUT_MS":"120000","CLAUDE_AUTO_BACKGROUND_TASKS":"1","CLAUDE_CODE_DISABLE_BG_SHELL_PRESSURE_REAP":"1",
-            "MCP_TOOL_TIMEOUT":"2000000000","CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT":"0",
+            "MCP_TOOL_TIMEOUT":"2000000000","CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT":"0","MAX_MCP_OUTPUT_TOKENS":"100000",  # What is too long is kept by hands.py.
             "MCP_TIMEOUT":"120000","CLAUDE_CODE_MCP_STARTUP_WAIT_MS":"10000",  # The first words wait so long for the servers of the PC. A slower one comes later.
+            "MCP_PROTOCOL_NEGOTIATION":"legacy",  # It does not ask for the protocol of 2026-07-28 first: a server that does not answer that would never come up.
             "CLAUDE_CODE_MAX_RETRIES":"2"}  # The program on the PC has tried it for some minutes itself.
 
     @property
@@ -159,26 +174,28 @@ class Brain:
 
     # --- From the robot service ---
 
-    async def say(self,numbers,text,see):
-        """At rest they begin a turn, otherwise they join the one that is under way. A fact alone (no number) begins none, it is read with the next words."""
+    async def say(self,numbers,text,see,soon=False):
+        """Words have a number. At rest they begin a turn, otherwise they are read at once. A fact has none, and nothing is done for it alone:
+        it is read with the next step or the next words. If it should be known `soon`, it does not wait for a long step."""
         async with self.order:
-            if numbers and self.rest.is_set():await self.servers()
-            pictures=[await self.picture(p) for p in see]
-            self.give(numbers,text,pictures,bool(numbers or self.words or not self.rest.is_set()))
+            if numbers:return self.give(numbers,text,[await self.picture(p) for p in see])
+            name=self.give((),text,now=soon and self.long())
+        while soon and name not in self.words and not self.rest.is_set():
+            await asyncio.sleep(.5)
+            if self.long():
+                if (await self.ask("cancel_async_message",message_uuid=name)).get("cancelled"):self.give((),text)
+                return
 
-    async def servers(self):
-        """A server of the PC that has not come up is tried again. The words wait for it as long as the first ones do."""
-        if not (self.alive and self.ready):return
-        there=(await self.ask("mcp_status")).get("mcpServers") or []
-        late=[self.ask("mcp_reconnect",serverName=s["name"]) for s in there if s["name"] in self.begin["servers"] and s["status"]!="pending" and not s.get("tools")]
-        if late:await asyncio.wait(late,timeout=10)
+    def long(self):return bool(self.steps) and time.monotonic()-min(self.steps.values())>2
 
-    def give(self,numbers,text,pictures=(),answer=True):
+    def give(self,numbers,text,pictures=(),now=True):
+        """`now` breaks off what is being written, and a step goes on in the background."""
         name=str(uuid.uuid4())
         line={"type":"user","message":{"role":"user","content":[*filter(None,pictures),{"type":"text","text":text}]},"parent_tool_use_id":None,"uuid":name,"priority":"now","origin":{"kind":"human"}}
-        if answer:self.words[name],self.stopped=(numbers,line),False
-        else:line["shouldQuery"]=False
+        if now:self.words[name],self.stopped=(numbers,line),False
+        else:line|={"priority":"next","shouldQuery":False}
         self.put(line)
+        return name
 
     async def picture(self,path):
         data=await self.desk.read(path)
@@ -253,6 +270,7 @@ class Brain:
         elif kind=="user" and isinstance(said["content"],list):
             for c in said["content"]:
                 if c["type"]=="tool_result":
+                    self.steps.pop(c["tool_use_id"],None)
                     out=c.get("content") or ""
                     out=out if isinstance(out,str) else "\n".join(x["text"] for x in out if x.get("type")=="text")
                     self.desk.send({"on":"step","id":c["tool_use_id"],"over":True,"out":"" if self.stopped else out[-1200:]})  # After a stop it is not from the tool.
@@ -261,8 +279,10 @@ class Brain:
         """It asks before it uses a tool. What a person may do is decided by the rights of the desk and by the PC, so the answer is yes."""
         kind,yes=request["subtype"],None
         if kind=="can_use_tool":yes={"behavior":"allow","updatedInput":request["input"]}
-        # A server of the PC asks whether it really should. Where something has to be filled in or opened, nobody is there to do it.
-        elif kind=="elicitation" and request.get("mode")!="url" and not (request.get("requested_schema") or {}).get("properties"):yes={"action":"accept","content":{}}
+        # A server of the PC asks whether it really should.
+        elif kind=="elicitation":
+            if (form:=filled(request)) is not None:yes={"action":"accept","content":form}
+            else:self.give((),f"<labtwin>MCP 服务器 {request.get('mcp_server_name')} 在运行中要人填写或打开：{request.get('message')}。这里没有人能做，已经替你回绝。</labtwin>",now=False)
         self.put({"type":"control_response","response":{"request_id":name,**({"subtype":"success","response":yes} if yes else {"subtype":"error","error":"not available"})}})
 
     def reads(self,names):
@@ -294,7 +314,7 @@ class Brain:
     def step(self,c):
         given=c["input"]
         about=next((str(given[k]) for k in ("description","command","file_path","notebook_path","pattern","url","query","skill","prompt","text") if given.get(k)),"")
-        self.stepped=True
+        self.stepped,self.steps[c["id"]]=True,time.monotonic()
         self.desk.send({"on":"step","id":c["id"],"tool":c["name"],"about":about[:200]})
 
     def result(self,m):

@@ -212,7 +212,7 @@ export async function manageLocal(selected:string,onRemoved:Removed){
     remove.setAttribute("aria-label","删除机器人 "+name+" "+item.id)
     const title=words(name+(item.id===selected?" · 当前":""),"metric")
     title.title=item.id
-    const legacy=item.feishuName&&item.name!==name&&!item.name.startsWith("待绑定飞书 · ")?item.name:""
+    const legacy=item.feishuName&&item.name!==name&&item.name!=="待绑定飞书 · "+item.id?item.name:""
     const identity=wrap("row-txt",title,note(legacy?"本地原名 "+legacy+" · "+item.id:item.id))
     const folder=action("打开目录",()=>change(async()=>{await api("folder",{id:item.id});return ""}))
     folder.setAttribute("aria-label","打开目录 "+name)

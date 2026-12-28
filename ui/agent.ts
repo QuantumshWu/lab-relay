@@ -15,7 +15,7 @@ import {joinPanel,applicationPanel,permissionPanel,type Invitation} from "./feis
 type Agent={kind:string;available:boolean;version:string;path:string;detail:string;moved?:boolean}
 type Question={organization?:Invitation;organizationName?:string;access?:Access;interview?:boolean;number?:number;limit?:number;preview?:string;nonce:number;type:string;question:string;options?:string[];details?:string[];action?:string;notes?:string;old?:string;title?:string;body?:string;url?:string;users?:string[];feishuName?:string}
 type ScopeCheck={total:number;granted?:number;state:string;message:string;missing?:string[];pending?:string[];url?:string|null}
-type Preview={epoch:number;from:number;next:number;append:string;tail:string}
+type Preview={epoch:number;from:number;next:number;append:string}
 type Snapshot={readingChats?:boolean;retryStudy?:boolean;chatIssues?:string[];studyWork?:number;studyIncremental?:boolean;studyBase?:number;profileDraft?:Partial<Draft>;materialsApplied?:boolean;creating?:boolean;created?:boolean;study?:{cited:number;total:number;chapters:number;questions:number;chats?:number;uncited?:number};scopeCheck?:ScopeCheck;quick?:boolean;draft?:string;mode?:string;modeWarning?:string;preview?:Preview;environment?:HostState;lastText?:string;run:string;rev:number;kind:string;task:string;id:string;active:boolean;status:string;
  activity?:string;steps:{title:string;state:string;detail?:string}[];events:{seq?:number;time:number;text:string;kind:string}[];
  started:number;updated:number;notice:string;report:string;warning?:string;pending?:Question;percent?:number;currentAction?:string}
@@ -107,13 +107,12 @@ export class AgentPanel{
       this.manuscript.replaceChildren();this.detailText.replaceChildren()
     }
     for(const el of [this.manuscript,this.detailText]){
-      if(!el.childNodes.length)el.append(new Text(),new Text())
+      if(!el.firstChild)el.append(new Text())
       if(p.append)(el.firstChild as Text).appendData(p.append)
-      if(el.lastChild!.textContent!==p.tail)el.lastChild!.textContent=p.tail
     }
     this.received+=p.append.length
     this.cursor={epoch:p.epoch,offset:p.next}
-    this.manuscript.hidden=!(p.next||p.tail)
+    this.manuscript.hidden=!p.next
   }
   private live=wrap("agent-output vbox")
   private content=wrap("vbox")
@@ -123,7 +122,7 @@ export class AgentPanel{
   private composer=wrap("vbox composer",this.templates.root,this.reply,this.footer)
   private template=""
   private preparingMemory=false
-  private memoryRequest?:{text:string;id:string;version?:number;selection?:Review;recent?:Awaited<ReturnType<Review["latest"]>>}
+  private memoryRequest?:{text:string;recent:Awaited<ReturnType<Review["latest"]>>}
   private prefill(key:string){
     if(this.active||this.busy||this.preparingMemory)return
     this.memoryRequest=undefined
@@ -139,10 +138,12 @@ export class AgentPanel{
     this.reply.focus()
     this.enabled()
   }
+  /** What can be applied to this robot is asked about at once, by name. Otherwise a study is prepared, in words that the owner can change. */
   private async fillMemory(){
     const p=this.current(),id=this.selected
     this.preparingMemory=true;this.enabled()
     const previous=this.reply.value
+    let selection:Review|undefined
     try{
       if(!this.review)await this.reviewing
       if(this.active||id!==this.selected||previous!==this.reply.value)return
@@ -150,39 +151,26 @@ export class AgentPanel{
       const chosen=p?.appReady&&this.review.dirty?this.review:undefined
       const recent=chosen?undefined:await this.review.latest()
       if(this.active||id!==this.selected||previous!==this.reply.value)return
-      const selection=chosen??(p?.appReady&&recent?.count?recent.next:undefined)
-      const text=chosen?"将我已勾选的资料应用到「"+p!.name+"」。\n更新后的内容为 "+chosen.counts+"。":
-        selection&&recent?"把本机成果中"+recent.scope+"共 "+recent.count+" 章更新到「"+p!.name+"」，保留其他已部署资料。\n发送后先列出这些章节，由你确认。":
-        "增量整理本机新增或变化的记忆与技能，保留已有专题。\n"+(recent?.query?"沿用上次的关键词「"+recent.query+"」。\n":"")+"先保存到本机，暂不发布。"
-      this.memoryRequest={text,id,version:p?.version,selection,recent}
-      this.reply.value=text;this.reply.rows=2;this.reply.focus()
-      this.reply.setSelectionRange(text.length,text.length)
+      selection=chosen??(p?.appReady&&recent?.count?recent.next:undefined)
+      if(!selection){
+        const text="增量整理本机新增或变化的记忆与技能，保留已有专题。\n先保存到本机，暂不发布。"
+        this.memoryRequest={text,recent:recent!}
+        this.reply.value=text;this.reply.rows=2;this.reply.focus()
+        this.reply.setSelectionRange(text.length,text.length)
+      }
     }finally{this.preparingMemory=false;this.enabled()}
+    if(selection){this.template="";this.templates.setCurrent(null);await this.applySelection(selection,true)}
   }
   private async sendMemory(text:string){
-    const request=this.memoryRequest
-    if(!request||request.id!==this.selected||request.version!==this.current()?.version){
-      this.message("LabTwin","当前目标已变化，请重新点「更新记忆与技能」。");return
-    }
-    if(request.selection){
-      const latest=request.recent&&await this.review!.latest()
-      if(text!==request.text){await this.selectMemory(latest?.next??request.selection,"你写的要求不会替你勾选。请在这里核对要用的章节。");return}
-      if(latest&&(latest.revision!==request.recent!.revision||latest.count!==request.recent!.count)){
-        await this.fillMemory();this.message("LabTwin","本机成果有变化，已刷新待发送的内容。");return
-      }
-      await this.applySelection(request.selection,text);return
-    }
-    const recent=request.recent!
+    const {text:filled,recent}=this.memoryRequest!
     if(recent.revision&&recent.framework!==5){this.message("LabTwin","旧草稿需要先在「选择记忆与技能」中归档。");return}
     if(!this.available(this.operator)){await this.settings("operator");return}
-    // The sentence that names the keyword can be removed, and the filter goes with it. Only added words are a request.
-    const query=text.includes("「"+recent.query+"」")?recent.query:"",given=request.text.split("\n")
-    const extra=text.split("\n").map(line=>line.slice(given.find(s=>line.startsWith(s))?.length??0)).join("\n").trim()
-    await this.beginStudy({scope:query?"custom":"all",query,instructions:recent.guide,extra,paths:[],revision:recent.revision},text)
+    // Words that the owner has changed go to the assistant as they stand there.
+    await this.beginStudy({instructions:recent.guide,extra:text===filled?"":text,paths:[],revision:recent.revision},text)
   }
   private async copyScopes(){
     const {manifest}=await api<{manifest:string}>("feishuScopes")
-    try{await navigator.clipboard.writeText(manifest);this.message("飞书","已复制应用权限清单。在飞书开发者后台批量导入并发布后，可向机器人发送「飞书自检」。")}
+    try{await navigator.clipboard.writeText(manifest);this.message("飞书","已复制应用权限清单。在飞书开发者后台批量导入并发布后，可向机器人发送 !feishu 核对。")}
     catch{const d=new Dialog("飞书应用权限");const t=area(manifest,"权限清单","",30000);t.readOnly=true;t.rows=10;d.content.classList.add("settings-dialog");d.content.append(t);d.addAction("关闭","close");const result=d.open();t.select();await result}
   }
   private deploy=action("部署",()=>this.start(true))
@@ -245,10 +233,6 @@ export class AgentPanel{
     const next=await api<Draft>("draft",{previous})
     this.draft=this.draft?.id===next.id?this.draft:next
     this.storeDraft(this.draft)
-  }
-  private formDraft(){
-    const title=this.reply.value.match(/^\s*机器人名称[：:][ \t]*([^\r\n]+)$/m)?.[1]?.trim()
-    return {...this.draft,...(title?{name:title}:{})}
   }
   private async change(id:string){
     if(this.busy||this.active)return
@@ -520,7 +504,7 @@ export class AgentPanel{
     if(!isGui&&this.selected)await api("saveAssistant",{id:this.selected,...c.value()})
     c.remember();this[role]=c;this.top()
   }
-  private async selectMemory(offer?:Review,hint=""){
+  private async selectMemory(offer?:Review){
     if(this.active||this.busy)return
     if(!this.review){
       const epoch=this.generation
@@ -537,7 +521,6 @@ export class AgentPanel{
       apply.disabled=apply.hidden=!offer&&!review.differsFrom(baseline)
       apply.textContent="确认选择 · "+review.size
     }
-    if(hint)d.content.append(note(hint))
     d.content.append(review.view(validate,this.operator.value(),d,p?.name??""))
     validate()
     const choice=await d.open()
@@ -553,7 +536,7 @@ export class AgentPanel{
     const key=this.selected||this.draft.id
     this.review=review;review.remember(key)
     if(offer&&!review.dirty)this.message("LabTwin","没有改动。没有勾选的章节以后不再自动列出。")
-    if(this.template==="memory"&&(offer||this.memoryRequest?.text===this.reply.value)){
+    if(this.template==="memory"&&this.memoryRequest?.text===this.reply.value){
       this.template="";this.memoryRequest=undefined;this.reply.value=""
     }
     if(review.dirty)this.selections.set(key,review)
@@ -565,14 +548,14 @@ export class AgentPanel{
     await this.work(async()=>{
       const job=await api<Snapshot>("agentStart",{...this.operator.value(),...study,library:true,task:"distill"})
       this.studyAttempt={task:study,request}
-      this.message("你",request||("蒸馏个人研究经验"+(study.query?" · "+study.query:"")+(study.conversationIds?.length?" · 已选 "+study.conversationIds.length+" 条对话":"")+(study.instructions?"\n"+study.instructions:"")))
+      this.message("你",request||("蒸馏个人研究经验"+(study.conversationIds?.length?" · 已选 "+study.conversationIds.length+" 条对话":"")+(study.instructions?"\n"+study.instructions:"")))
       this.beforeStudy=request?"":this.reply.value;this.reply.value="";this.reply.rows=2;this.lastEvent=0
       this.apply(job)
     })
     this.poll()
   }
-  private async applySelection(pending=this.review,request=""){
-    const p=this.current(),again=!!p&&!request&&!pending?.dirty&&this.unstarted.has(p.id)
+  private async applySelection(pending=this.review,quick=false){
+    const p=this.current(),again=!!p&&!quick&&!pending?.dirty&&this.unstarted.has(p.id)
     if(!p?.appReady||!pending?.dirty&&!again||this.busy||this.active||this.preparingMemory)return
     // Docker may take seconds to answer. Another click in that time must not open the same question twice.
     this.preparingMemory=true;this.enabled()
@@ -580,7 +563,7 @@ export class AgentPanel{
     this.preparingMemory=false;this.enabled()
     if(this.current()!==p||this.busy||this.active)return
     const restart=again||p.runtimeCurrent&&!!(state?.running||state?.workRunning||this.unstarted.has(p.id))
-    if(request){
+    if(quick){
       const answer=await pending!.question(p.name,restart)
       if(answer==="review"){await this.selectMemory(pending);return}
       if(answer!=="yes")return
@@ -590,11 +573,9 @@ export class AgentPanel{
       let done="已重启，更新已生效。"
       if(!again){
         const selection=pending!.copy()
-        if(request)this.message("你",request)
         await selection.includeApprovedCopies(id)
         await api("saveMaterials",{id,version:p.version,materials:selection.items})
         this.selections.delete(id)
-        if(request){this.reply.value="";this.template="";this.memoryRequest=undefined}
         await api("knowledgePublished",{id}).catch(e=>this.message("LabTwin","已保存，导出 Markdown 失败。"+e.message))
         done="已保存 "+selection.counts+"。"+(restart?"已重启。":"下次启动时生效。")
       }
@@ -648,20 +629,19 @@ export class AgentPanel{
     const instructions=history&&request?"历史对话（仅供参考）\n"+history+"\n本轮要求\n"+request:request
     const current=this.current()
     const planning=!current&&!quick
-    const draft=!current&&quick?this.formDraft():undefined
+    const draft=!current&&quick?this.draft:undefined
     const pending=quick?this.selections.get(this.selected||this.draft.id):undefined
     // Nothing of a draft runs yet, so it simply gets the files of this version.
     const replaceRuntime=quick&&current?.runtimeCurrent===false
     const args={...this.operator.value(),robot:this.robot.value(),operator:!quick,chat:!quick,replaceRuntime,
       task:planning?"plan":"deploy",prepare:quick||!!current,new:quick&&!current,resume:this.resume,
-      ...(current?{id:current.id}:draft??this.formDraft()),instructions,
+      ...(current?{id:current.id}:this.draft),instructions,
       ...(pending?{materials:pending.items,attachmentIds:pending.attachments,selectionVersion:current?.version}:{}),
       pendingSelection:!quick&&!!this.review?.dirty}
     await this.work(async()=>{
       const j=await api<Snapshot>("agentStart",args)
-      if(planning)this.draft=this.formDraft()
       if(request){this.turns.push("你："+request);this.reply.value=""}
-      if(draft){this.draft=draft;this.reply.value=""}
+      if(draft)this.reply.value=""
       this.message("你",request||(draft?"部署飞书机器人 · 已选 "+(pending?.size??0)+" 项":this.deploy.textContent||"部署"))
       this.apply(j)
     })
@@ -813,12 +793,9 @@ export class AgentPanel{
       // What is just being typed was not meant as the answer. It comes back once the question is gone.
       const typing=!!this.reply.value.trim()
       if(typing){this.aside=this.reply.value;this.reply.value=""}
-      const choices=(q.options??[]).map((answer,i)=>({answer,detail:q.details?.[i]??""})).filter(c=>!q.interview||c.answer!=="跳过本题")
+      const choices=(q.options??[]).map((answer,i)=>({answer,detail:q.details?.[i]??""}))
       if(q.interview)choices.push({answer:"跳过本题",detail:"照原件写，注明未确认"})
-      const choose=({answer}:{answer:string})=>action(answer,()=>{
-        if(q.interview&&answer==="我来补充"){this.reply.focus();return}
-        return this.send(q,{answer})
-      })
+      const choose=({answer}:{answer:string})=>action(answer,()=>this.send(q,{answer}))
       this.content.append(q.details?.some(Boolean)?wrap("answers choices",...choices.flatMap(c=>[choose(c),note(c.detail)])):wrap("answers controls",...choices.map(choose)))
       foot(this.submit);this.enabled();if(typing)this.reply.blur();else this.reply.focus()
     }else if(q.type==="access"){
@@ -925,7 +902,7 @@ export class AgentPanel{
       if(j.modeWarning)this.live.append(note(j.modeWarning))
       if(j.study){
         const s=j.study
-        const n=this.received+(j.preview?.tail.length??0)
+        const n=this.received
         const count=j.studyWork??s.total
         const scope=j.studyIncremental?"增量蒸馏 · "+count+" 份变化资料":"本轮 "+count+" 份"
         const saved=j.studyIncremental?" · 已新增 "+Math.max(0,s.chapters-(j.studyBase??0))+" 章":" · 已保存 "+s.chapters+" 章"

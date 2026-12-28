@@ -291,7 +291,7 @@ pub(super) fn run(job:&Session)->Res<()>{
     if back{job.dispatch("set_plan",plan(&title,true))?;}else{permit()?}
     // The QR flow owns the name. Resolve it before the robot starts for the
     // first time, so its profile, welcome prompt and picker all agree.
-    if field(c,"name").starts_with("待绑定飞书 · ")&&let Ok(bot)=docker::standing(&id){
+    if field(c,"name")==format!("待绑定飞书 · {id}")&&let Ok(bot)=docker::standing(&id){
         let ver=job.lock().knowledge_version;
         if bot["name"].as_str().is_some_and(|s|s.encode_utf16().count()<=80){
             let row=workspace::handle("profile",&json!({"id":id,"version":ver,"name":bot["name"]}))?;

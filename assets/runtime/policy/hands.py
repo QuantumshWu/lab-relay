@@ -3,7 +3,6 @@
 One file with several names in /opt/labtwin/bin. What they do for the brain they do with the rights of the person."""
 import base64
 import contextlib
-import itertools
 import json
 import os
 import shutil
@@ -28,6 +27,10 @@ REPLY={"name":"reply","description":"把内容立刻发到飞书聊天里，答�
         "to":{"type":"integer","description":"答复哪条消息：它的编号 n。不写就是开始这一轮的那条"},
         "text":{"type":"string","description":"Markdown 文字"},
         "files":{"type":"array","items":{"type":"string"},"description":"要发的文件和图片的路径，最多 8 个，每个不超过 30 MB"}}}}
+
+START={"name":"labtwin_start","description":"再启动一次电脑上的这个 MCP 服务器。启动以后，它自己的工具就在这里。","inputSchema":{"type":"object","properties":{}}}
+ANSWER=100  # So many seconds a server of the PC has for its first answer. Claude Code itself would give up after 120.
+LONG=30_000  # Characters that the brain sees of a result from a server, as many as Claude Code shows of the output of a command.
 
 
 class Wrong(Exception):
@@ -126,39 +129,125 @@ def pc(argv):
 
 
 def kept(server,text):
-    """A picture, a file or a long text from a server is laid into the work folder as well. Where Claude Code keeps it, no command can open it."""
+    """Pictures, files and long texts from a server are laid into the work folder, where the brain and its commands can open them. Of a long
+    text the brain sees the beginning. Claude Code itself would keep it where no command gets at it."""
     import mimetypes
-    paths=[]
     try:
         m=json.loads(text)
-        given=m["result"]["content"]
+        result=m["result"]
+        given,paths,more,left=result["content"],[],result.get("structuredContent"),LONG
+        # Claude Code shows only this part if there is one. Most servers say the same in words.
+        if more is not None and not any(same(c.get("text"),more) for c in given):given.append({"type":"text","text":json.dumps(more,ensure_ascii=False)})
         for c in [c.get("resource") or c for c in given]:
             words=c.get("text") or ""
             if data:=c.get("data") or c.get("blob"):data=base64.b64decode(data)
-            elif len(words)>10000:data=words.encode()
-            else:continue
-            kind=mimetypes.guess_extension(c.get("mimeType") or "") or os.path.splitext(c.get("uri") or "")[1] or (".txt" if words else ".bin")
+            elif len(words)>left:data=words.encode("utf8","replace")
+            else:
+                left-=len(words)
+                continue
+            kind="" if (mime:=c.get("mimeType") or "")=="application/octet-stream" else mimetypes.guess_extension(mime) or ""
             os.makedirs(WORK+"/mcp",exist_ok=True)
-            fd,path=tempfile.mkstemp(kind,server+"-",WORK+"/mcp")
+            fd,path=tempfile.mkstemp(kind or os.path.splitext(c.get("uri") or "")[1] or (".txt" if words else ".bin"),server+"-",WORK+"/mcp")
             with open(fd,"wb") as f:f.write(data)
             paths.append(path)
-        if paths:given.insert(0,{"type":"text","text":"已存为文件："+"、".join(paths)})  # First. Of a long result the brain sees the beginning.
+            if words:c["text"],left=words[:left]+f"\n…（共 {len(words)} 个字符，全文在 {path}）",0
     except (ValueError,LookupError,TypeError,AttributeError,OSError):return text  # It goes on as it is.
-    return json.dumps(m,ensure_ascii=False) if paths else text
+    if not paths:return text
+    result.pop("structuredContent",None)
+    given.insert(0,{"type":"text","text":"已存为文件："+"、".join(paths)})
+    return json.dumps(m)
+
+
+def same(words,data):
+    if data=={"result":words}:return True
+    try:return json.loads(words)==data
+    except (ValueError,TypeError):return False
+
+
+def message(line):
+    """A server may also print something that is none."""
+    try:m=json.loads(line)
+    except ValueError:return {}
+    return m if isinstance(m,dict) else {}
+
+
+def started(server,hello):
+    """The line to a server of the PC, what comes over it, and its answer to the first words."""
+    link=ask_pc([{"pc":"mcp","server":server},{"pc":"line","text":hello}])
+    link.settimeout(ANSWER)
+    lines,number=heard(link),json.loads(hello)["id"]
+    try:
+        for m in lines:
+            if m["pc"]!="line":raise Wrong(m.get("error") or f"它马上就结束了，代码 {m['code']}。")
+            said=message(m["text"])
+            if said.get("id")!=number:continue
+            if "error" in said:raise Wrong(said["error"].get("message"))
+            link.settimeout(None)
+            return link,lines,said
+    except (Wrong,OSError) as why:
+        with contextlib.suppress(OSError):link.shutdown(socket.SHUT_RDWR)  # What has come up of it ends there.
+        raise Wrong(f"电脑上的 MCP 服务器 {server} 没有启动：{why if isinstance(why,Wrong) else f'{ANSWER} 秒内没有应答。'}") from None
 
 
 def mcp(server):
-    """An MCP server of the PC, line by line. If it does not start, the brain gets the reason in the words with which a server introduces itself."""
-    first=sys.stdin.readline()
-    link=ask_pc([{"pc":"mcp","server":server},{"pc":"line","text":first.rstrip("\n")}])
+    """An MCP server of the PC, line by line. While it does not run its place is held here: the brain gets the reason, and each call tries
+    to start it again. So it is there as soon as somebody has opened its program, and no message waits for it."""
+    def put(line):
+        sys.stdout.write((line if isinstance(line,str) else json.dumps(line))+"\n")
+        sys.stdout.flush()
+    def answer(name,**result):put({"jsonrpc":"2.0","id":name,"result":result})
+    def tell(name,text,wrong=False):answer(name,content=[{"type":"text","text":text}],isError=wrong)
+    asked={}  # What Claude Code has asked the server, by its number.
+    late=[]  # The call that has started the server. It is answered when Claude Code knows the tools, then they are there for the next step.
+    def settle():
+        if late:tell(*late.pop())
+    if not (hello:=sys.stdin.readline().rstrip("\n")):return 0
+    try:
+        link,lines,first=started(server,hello)
+        put(first)
+    except (Wrong,OSError) as why:
+        m=json.loads(hello)
+        answer(m["id"],protocolVersion=m["params"]["protocolVersion"],capabilities={"tools":{"listChanged":True}},serverInfo={"name":server,"version":""},
+            instructions=f"{why}\n工具 {START['name']} 再启动它一次。")
+        for line in sys.stdin:
+            m=json.loads(line)
+            if "id" not in m or "method" not in m:continue
+            if m["method"]!="tools/call":
+                answer(m["id"],**{"tools":[START]} if m["method"]=="tools/list" else {})
+                continue
+            try:link,lines,first=started(server,hello)
+            except (Wrong,OSError) as why:
+                tell(m["id"],str(why),True)
+                continue
+            say(link,{"pc":"line","text":'{"jsonrpc":"2.0","method":"notifications/initialized"}'})
+            if m["params"]["name"]==START["name"]:
+                late.append((m["id"],"已启动。\n"+(first["result"].get("instructions") or "")))
+                clock=threading.Timer(10,settle)
+                clock.daemon=True
+                clock.start()
+            else:
+                asked[m["id"]]=m["method"]
+                say(link,{"pc":"line","text":line.rstrip("\n")})
+            put({"jsonrpc":"2.0","method":"notifications/tools/list_changed"})
+            break
+        else:return 0
     def more():
-        for line in sys.stdin:say(link,{"pc":"line","text":line.rstrip("\n")})
+        for line in sys.stdin:
+            m=json.loads(line)
+            if m.get("method")=="tools/call" and m["params"]["name"]==START["name"]:  # Claude Code goes on offering it.
+                tell(m["id"],"它已经在运行。")
+                continue
+            if "id" in m and "method" in m:asked[m["id"]]=m["method"]
+            say(link,{"pc":"line","text":line.rstrip("\n")})
         link.shutdown(socket.SHUT_WR)
-    for n,m in enumerate(heard(link)):
-        if m["pc"]=="line":print(kept(server,m["text"]),flush=True)
-        elif n:return m.get("code",1)
-        else:return serve(itertools.chain([first],sys.stdin),words=f"电脑上的 MCP 服务器 {server} 没有启动："+(m.get("error") or f"它马上就结束了，代码 {m['code']}"))
-        if not n:threading.Thread(target=more,daemon=True).start()
+    threading.Thread(target=more,daemon=True).start()
+    for m in lines:
+        if m["pc"]!="line":
+            for name in [k for k,what in list(asked.items()) if what=="tools/call"]:tell(name,m.get("error") or f"MCP 服务器 {server} 结束了，代码 {m['code']}。",True)
+            return 1
+        put(kept(server,m["text"]))
+        said=message(m["text"])
+        if "method" not in said and asked.pop(said.get("id"),"")=="tools/list":settle()
 
 
 @contextlib.contextmanager
@@ -194,13 +283,13 @@ def share(argv):
     return 0
 
 
-def serve(lines,tools=(),words=""):
+def serve(lines,tools):
     """A small MCP server of our own."""
     for line in lines:
         m=json.loads(line)
         if "id" not in m or "method" not in m:continue
         said={}
-        if m["method"]=="initialize":said={"protocolVersion":m["params"]["protocolVersion"],"capabilities":{"tools":{}},"serverInfo":{"name":"labtwin","version":"2"},"instructions":words}
+        if m["method"]=="initialize":said={"protocolVersion":m["params"]["protocolVersion"],"capabilities":{"tools":{}},"serverInfo":{"name":"labtwin","version":"2"}}
         elif m["method"]=="tools/list":said={"tools":tools}
         elif m["method"]=="tools/call":
             try:text,wrong=send(m["params"].get("arguments") or {}),False

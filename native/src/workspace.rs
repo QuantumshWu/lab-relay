@@ -2,7 +2,7 @@
 //! Instance secrets, runtime state and access lists never enter a knowledge backup.
 use crate::assets::RUNTIME;
 use serde_json::{json, Value};
-use std::collections::{BTreeMap,HashSet};
+use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -267,123 +267,6 @@ fn swap_files(dir:&Path,id:&str) -> Res<()> {
     Ok(())
 }
 
-// A paste guard, not a substitute for owner review. It is never run on the credentials file.
-pub(crate) fn looks_private(text: &str) -> bool {
-    let lower = text.to_ascii_lowercase();
-    lower.contains("private key-----") || lower.contains("bearer ") ||
-        lower.split(|c:char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_')).any(|part|
-            part.len() > 15 && ["sk-","ghp_","github_pat_","gho_","ghs_","akia"].iter().any(|s| part.starts_with(s))) ||
-        lower.lines().any(|s| s.split_once(['=',':','：']).is_some_and(|(key,value)| secret(key) && !nothing(value)))
-}
-/// What is published for the first time must not hold a credential. Nobody judges again what is published already: a guard that
-/// has become stricter would take a robot, a backup or a chapter away from those who have it.
-pub(crate) fn guard(new:&Value,known:&Value) -> Res<()> {
-    fn lines<'a>(v:&'a Value,title:&'a str,see:&mut dyn FnMut(&'a str,&'a str)) {
-        match v {
-            Value::String(s) => s.lines().for_each(|line| see(title,line)),
-            Value::Array(list) => list.iter().for_each(|v| lines(v,title,see)),
-            Value::Object(map) => {
-                let title = map.get("title").and_then(Value::as_str).unwrap_or(title);
-                map.values().for_each(|v| lines(v,title,see))
-            }
-            _ => {}
-        }
-    }
-    let (mut old,mut found) = (HashSet::new(),None);
-    lines(known,"",&mut |_,line| {old.insert(line);});
-    lines(new,"",&mut |title,line| if found.is_none() && !old.contains(line) && looks_private(line) {found = Some(title)});
-    match found {
-        None => Ok(()),
-        Some(title) => Err(format!("{}发现疑似凭据。请移除密钥、令牌或密码，复核后再发布。",
-            if title.is_empty() {String::new()} else {format!("在「{title}」中")})),
-    }
-}
-/// Whether nothing is given there: `"password":null,"port":3`.
-fn nothing(value: &str) -> bool {
-    let value = value.trim();
-    value.is_empty() || matches!(value.split([',','}',')',';']).next().unwrap_or("").trim().to_ascii_lowercase().as_str(), "null"|"none"|"true"|"false"|"\"\""|"''")
-}
-/// Whether the text before a value ends with a name like "password".
-fn secret(text: &str) -> bool {
-    let text = text.trim_end_matches([' ','\t','\'','"','\\']);
-    let from = text.char_indices().rev().take(16).last().map_or(0, |(i,_)| i);
-    let key = text[from..].to_ascii_lowercase().replace(['-',' '],"_");
-    ["api_key","api_key_id","apikey","app_secret","appsecret","client_secret","access_token","refresh_token","password","passwd","密码","密钥"].iter().any(|name| key.ends_with(name))
-}
-/// Where a line holds values that are named like a password, at any place of it: `{"port":3,"password":"x"}`, `-Password x`.
-pub(crate) fn secrets(line: &str) -> Vec<std::ops::Range<usize>> {
-    let mut found = Vec::<std::ops::Range<usize>>::new();
-    // An address with an account in it: https://user:password@host
-    for (at,_) in line.match_indices("://") {
-        let rest = &line[at+3..];
-        let host = &rest[..rest.find(|c:char| c.is_whitespace() || "/\"'<>".contains(c)).unwrap_or(rest.len())];
-        if let Some((name,value)) = host.rsplit_once('@').and_then(|(who,_)| who.split_once(':')).filter(|(_,v)| !v.is_empty()) {
-            let start = at+3+name.len()+1;
-            found.push(start..start+value.len());
-        }
-    }
-    let known = found.len();
-    for (i,c) in line.char_indices().filter(|(_,c)| matches!(c,'='|':'|'：'|' ')) {
-        let before = &line[..i];
-        // Only an option of a command has nothing but a space before its value.
-        let option = || before.rsplit([' ','\t',';','(','"','\'']).next().is_some_and(|w| w.starts_with('-'));
-        if found[known..].last().is_some_and(|r| i < r.end) || found[..known].iter().any(|r| r.contains(&i)) || c == ' ' && !option() || !secret(before) { continue }
-        let rest = &line[i+c.len_utf8()..];
-        let value = rest.trim_start_matches([' ','\t','\\','=',':']);
-        let start = line.len()-value.len();
-        if found[..known].iter().any(|r| r.contains(&start)) { continue }
-        let slashes = line[..start].bytes().rev().take_while(|b| *b == b'\\').count();
-        let (start,value) = match value.chars().next() {
-            Some(q @ ('"'|'\'')) => (start+1, &value[1..1+closing(&value[1..],q,slashes)]),
-            Some(open @ ('('|'['|'{')) => {
-                let inside = &value[1..partner(value)];
-                // What an argument with this name looks like.
-                if open == '{' && ["type","anyOf","$ref","enum","description"].iter().any(|k| inside.contains(&format!("\"{k}"))) { continue }
-                (start+1, inside)
-            }
-            Some('-') if c == ' ' => continue,  // The next option.
-            _ => (start, value.split([' ','\t',',',';','}',')','&','|']).next().unwrap_or(""))
-        };
-        if !nothing(value) { found.push(start..start+value.len()) }
-    }
-    found.sort_by_key(|r| r.start);
-    // An address can be the value of such a name itself.
-    found.dedup_by(|r,before| r.start <= before.end && {before.end = before.end.max(r.end); true});
-    found
-}
-/// Where a text in quotes ends whose first quote had so many backslashes before it: 1 in a JSON that is a text of another one.
-fn closing(text: &str, quote: char, slashes: usize) -> usize {
-    let (mut run,mut skip,mut last) = (0,false,' ');
-    for (i,c) in text.char_indices() {
-        if c == quote && !std::mem::take(&mut skip) {
-            let ends = run <= slashes || (run-slashes)%(2*(slashes+1)) == 0;
-            // PowerShell writes a quote inside twice, or with a mark before it.
-            let twice = run == 0 && i > 0 && text[i+1..].starts_with(quote);
-            if ends && !twice && last != '`' { return i-run.min(slashes) }
-            skip = twice;
-        }
-        run = if c == '\\' { run+1 } else { 0 };
-        last = c;
-    }
-    text.len()
-}
-/// Where the bracket ends with which this text begins.
-fn partner(text: &str) -> usize {
-    let (mut open,mut quote,mut escaped) = (0usize,None,false);
-    for (i,c) in text.char_indices() {
-        if std::mem::take(&mut escaped) { continue }
-        match (quote,c) {
-            (_,'\\') => escaped = true,
-            (Some(q),_) => if c == q { quote = None },
-            (None,'"'|'\'') => quote = Some(c),
-            (None,'('|'['|'{') => open += 1,
-            (None,')'|']'|'}') => { open -= 1; if open == 0 { return i } }
-            _ => ()
-        }
-    }
-    text.len()
-}
-
 // Explicitly whitelist IPC fields. Unknown keys (including pasted .env data) are never stored.
 fn profile(id:&str, args:&Value, prev:&Value) -> Res<Value> {
     let mut p = json!({"id":id});
@@ -596,7 +479,6 @@ fn create(base:&Path,id:&str,args:&Value,restore:bool) -> Res<Value> {
     } else {
         let mut p = profile(id,args,&Value::Null)?;
         p["materials"]=crate::materials::validate(&args["materials"])?;
-        guard(&p,&Value::Null)?;
         p["version"] = json!(1);
         p["previous"] = json!(0);
         p["createdAt"] = json!((stamp()/1_000_000) as u64);
@@ -828,7 +710,7 @@ fn access(dir:&Path,args:&Value) -> Res<()> {
 
 pub(crate) fn display_name(v:&Value)->Option<String>{
     let name=v.as_str()?.trim();
-    (!name.is_empty()&&name.chars().count()<=100&&!name.chars().any(char::is_control)&&!looks_private(name))
+    (!name.is_empty()&&name.chars().count()<=100&&!name.chars().any(char::is_control))
         .then(||name.to_owned())
 }
 /// The last answer of Feishu about the application, see `docker::standing`.
@@ -992,8 +874,7 @@ fn run(base:&Path,op:&str,args:&Value) -> Res<Value> {
     if args.get("version").is_some_and(|n| n!=version) {
         return Err("此实例已有新版本，请刷新后重新核对。".into());
     }
-    let before = old.clone();
-    let publish = |p:Value| { guard(&p,&before)?; commit(&dir,p,version,version) };
+    let publish = |p:Value| commit(&dir,p,version,version);
     let p = match op {
         "saveMaterials"=>{
             if args["version"]!=version||!args["materials"].is_array(){return Err("请刷新后重新核对导入清单。".into())}

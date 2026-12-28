@@ -41,10 +41,9 @@ fn version(p:&Path)->Res<(String,u64)>{
 }
 fn title(raw:&str)->String{
     let raw=raw.split_once("## My request:").map_or(raw,|(_,s)|s).trim();
-    if raw.starts_with(['<','!','/','{','['])||raw.starts_with("# AGENTS.md")||
-        raw.starts_with("This session is being continued")||raw.contains("<environment_context>"){return String::new()}
-    let clean=materials::clean_excerpt(raw,120);
-    clean.lines().next().unwrap_or("").trim().trim_start_matches('#').trim().chars().take(88).collect()
+    // What the clients themselves put in the place of a message.
+    if raw.starts_with('<')||raw.starts_with("# AGENTS.md")||raw.starts_with("This session is being continued"){return String::new()}
+    raw.lines().next().unwrap_or("").trim().trim_start_matches('#').trim().chars().take(88).collect()
 }
 fn value(v:&Value,k:&str)->String{title(v[k].as_str().unwrap_or(""))}
 // Use event time, not the time a transcript was moved or an archive downloaded.
@@ -91,9 +90,10 @@ fn last_activity(v:&Value)->Option<u64>{
         .or_else(||when(&v["create_time"])).or_else(||when(&v["created_at"]))
 }
 fn project(raw:&str)->String{
-    let name=raw.trim_end_matches(['\\','/']).rsplit(['\\','/']).next().unwrap_or("");
-    if name.is_empty()||name.starts_with('.')||crate::os::user().is_some_and(|v|name.eq_ignore_ascii_case(&v)){return String::new()}
-    title(name)
+    let raw=raw.trim_end_matches(['\\','/']);
+    // Work in the home folder itself belongs to no project.
+    if crate::os::home().is_some_and(|h|Path::new(raw)==h){return String::new()}
+    title(raw.rsplit(['\\','/']).next().unwrap_or(""))
 }
 
 #[derive(Default)]

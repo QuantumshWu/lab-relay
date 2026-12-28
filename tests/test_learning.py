@@ -58,14 +58,11 @@ async def evidence():
 
 
 @case
-async def blanked():
-    """What has the form of a secret, an address or an account does not reach the model, and is in no entry. The notation of a laboratory is none of that."""
-    n=Notebook();gap="[已隐去]"
-    for said in ("sk-proj-abcdefgh12","eyJhbGciOiJIUzI1NiJ9.e30.x","0a"*16,"13812345678","１３８１２３４５６７８","110101199003071234","192.168.1.5","lab.zhang@example.com","ou_"+"3f"*16,"D:\\data\\run3.csv","https://example.com/x?key=1"):
-        await n.hears(("ou_ben",f"用 {said} 这个"),items=[entry(1,"怎么连接",f"用 {said} 就可以连接上了。")]);assert f"用 {gap} 这个" in n.given[-1]["talk"],n.given[-1]["talk"];same(n.rows(),[])
-    await n.hears(("ou_ben","-----BEGIN RSA PRIVATE KEY-----\nMIIE\n-----END RSA PRIVATE KEY-----"));assert "MIIE" not in n.given[-1]["talk"]
-    for said in ("光功率 12mW@780nm、失谐 -15 MHz","20261227_MOT_loading_rate_vs_detuning_run3.csv","扫 1200 1210 1220 1230 MHz","原子数 2×10⁸，真空 3×10⁻¹⁰ mbar","拟合给出 3.213456789012345"):
-        await n.hears(("ou_ben",said),items=[entry(1,"条件 "+said[:9],"当时的条件："+said)]);assert said in n.given[-2]["talk"] and "当时的条件："+said in [r[2] for r in n.rows()],n.rows()
+async def unchanged():
+    """What people write reaches the two readers as it stands there, and an entry is what they have made of it. What of it is for everybody is their judgement."""
+    n=Notebook()
+    for said in ("示波器在 192.168.1.5，数据放 D:\\data\\run3.csv","光功率 12mW@780nm、失谐 -15 MHz","20261227_MOT_loading_rate_vs_detuning_run3.csv","原子数 2×10⁸，真空 3×10⁻¹⁰ mbar","周五值班 @安娜 13812345678","见 https://example.com/x?key=1"):
+        await n.hears(("ou_ben",said),items=[entry(1,said[:9],said)]);assert said in n.given[-2]["talk"] and said in [r[2] for r in n.rows()],n.rows()
 
 
 @case

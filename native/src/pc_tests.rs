@@ -97,31 +97,6 @@ impl Desk{
     let last=fs::read_to_string(dir.join("history.log")).unwrap().lines().last().unwrap().to_owned();
     assert!(last.starts_with(r#"{"at":"20"#)&&serde_json::from_str::<Value>(&last).unwrap()["run"]=="1");
 }
-#[test] fn a_password_stays_out_of_the_record_wherever_it_stands_in_a_line(){
-    for (said,shown) in [
-        (r#"{"port":3,"password":"x y","on":true}"#,r#"{"port":3,"password":"〔已隐去〕","on":true}"#),
-        (r#"{"port":3,"password":"","api_key":null}"#,r#"{"port":3,"password":"","api_key":null}"#),
-        ("connect -Port 3 -Password abc -Fast","connect -Port 3 -Password 〔已隐去〕 -Fast"),
-        ("$port=3; $env:API_KEY='abc'; go","$port=3; $env:API_KEY='〔已隐去〕'; go"),
-        ("the password is not needed: go on","the password is not needed: go on"),
-        (r#"{"name":"open","takes":{"password":{"type":"string"}}}"#,r#"{"name":"open","takes":{"password":{"type":"string"}}}"#),
-        ("password=abc","〔这一行含有密码或密钥，没有记录〕"),
-        // One complete value, however it is written, and nothing else.
-        (r#"{"port":3,"password":"ab\"cd","on":true}"#,r#"{"port":3,"password":"〔已隐去〕","on":true}"#),
-        (r#"{"text":"{\"port\":3,\"password\":\"a\\\"b\",\"on\":1}"}"#,r#"{"text":"{\"port\":3,\"password\":\"〔已隐去〕\",\"on\":1}"}"#),
-        (r#"{"port":3,"password":["x","y"],"on":1}"#,r#"{"port":3,"password":[〔已隐去〕],"on":1}"#),
-        (r#"{"port":3,"password":{"value":"x"},"on":1}"#,r#"{"port":3,"password":{〔已隐去〕},"on":1}"#),
-        (r#"connect -Port 3 -Password (ConvertTo-SecureString "x)" -AsPlainText) -Fast"#,"connect -Port 3 -Password (〔已隐去〕) -Fast"),
-        ("connect -Port 3 -Password 'it''s' -Fast","connect -Port 3 -Password '〔已隐去〕' -Fast"),
-        ("open -NoPassword -Description lab","open -NoPassword -Description lab"),
-        (r#"{"password":null,"port":3}"#,r#"{"password":null,"port":3}"#),
-        // A key goes as a whole, and what follows it stays.
-        ("a\n-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXk=\nAAAAB3Nz+/==\n-----END OPENSSH PRIVATE KEY-----\nThe next line.","a\n〔这一行含有密码或密钥，没有记录〕\n〔这一行含有密码或密钥，没有记录〕\nThe next line."),
-        ("git clone https://lab:s3cret@example.org/x.git","git clone https://lab:〔已隐去〕@example.org/x.git"),
-        // A name of that kind before an address, and in it.
-        (r#"{"port":3,"password":"https://user:pw@host/","on":1}"#,r#"{"port":3,"password":"〔已隐去〕","on":1}"#),
-        (r#"git push "https://x-access-token:$env:GITHUB_TOKEN@example.org/x.git" main"#,r#"git push "https://x-access-token:〔已隐去〕@example.org/x.git" main"#)]{assert_eq!(visible(said),shown)}
-}
 #[test] fn output_is_readable_as_soon_as_it_can_be(){
     let said=|parts:&[&[u8]]|{
         let mut open=Vec::new();
@@ -217,15 +192,15 @@ impl Desk{
     assert_eq!(desk.run(&script).1["error"],UNLOGGED);
     assert!(!mark.exists());
 }
-#[test] fn a_prepared_program_goes_on_without_the_right_and_its_files_can_be_fetched(){
+#[test] fn a_prepared_program_goes_on_without_the_right_and_its_desk_and_the_next_one_gets_what_it_has_made(){
     let robot=Robot::new();
     fs::create_dir(robot.dir.join("instruments")).unwrap();
     assert!(!prepared(&robot.dir));
     let stage=either("stage.ps1","stage.sh");
     // Each run has a folder of its own to begin with.
     fs::write(robot.dir.join("instruments").join(&stage),format!("# LabTwin: moves the stage\n{}",either(
-        "$x=[Console]::In.ReadToEnd(); if(Test-Path scan.csv){exit 9}; Set-Content \"$env:LABTWIN_OUTPUT_DIR\\scan.csv\" 1; Start-Sleep 2; \"moved $x\"",
-        "x=$(cat); [ -e scan.csv ] && exit 9; echo 1 > $LABTWIN_OUTPUT_DIR/scan.csv; sleep 2; printf 'moved %s' \"$x\""))).unwrap();
+        "$x=[Console]::In.ReadToEnd(); if(Test-Path scan.csv){exit 9}; Set-Content \"$env:LABTWIN_OUTPUT_DIR\\scan.csv\" 1; 'begun'; Start-Sleep 3; \"moved $x\"",
+        "x=$(cat); [ -e scan.csv ] && exit 9; echo 1 > $LABTWIN_OUTPUT_DIR/scan.csv; echo begun; sleep 3; printf 'moved %s' \"$x\""))).unwrap();
     assert!(prepared(&robot.dir));
     let guest=json!({"operators":["ou_guest"],"computer":false});
     robot.rights(guest.clone());
@@ -233,13 +208,33 @@ impl Desk{
     assert_eq!(desk.end(desk.begin(json!({"pc":"programs"}))).0,format!("{stage}  moves the stage\n"));
     assert_eq!(desk.run("echo 1").1["error"],DENIED);
     let id=desk.begin(json!({"pc":"program","name":stage,"input":r#"{"to":"样品","mm":2}"#}));
-    thread::sleep(Duration::from_millis(900));
+    desk.until(id,|all|!all.is_empty());
     robot.rights(json!({"sandbox":true}));
     desk.hands.limit(Reach::Nothing);
-    desk.hands.end();  // Nor does it end with its desk.
-    let (said,end)=desk.end(id);
-    assert!(end["code"]==0&&said.contains(r#"moved {"mm":2,"to":"\u6837\u54c1"}"#),"{end} {said}");
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(desk.until(id,|_|true).len(),1);
+    // In an orderly end, a desk stops what it follows. Nobody has asked for that.
+    desk.hands.hear(json!({"pc":"part"}));
+    desk.hands.hear(json!({"pc":"stop","id":id}));
+    assert_eq!(desk.end(id).1["error"],GONE);
+    desk.hands.end();
+    assert!(crate::docker::busy(&robot.dir));
     robot.rights(guest);
+    // The next desk gets that run with all that it has printed, and no second one begins.
+    let desk=Desk::of(&robot,&robot.guest);
+    let listed=desk.end(desk.begin(json!({"pc":"programs"}))).0;
+    assert!(listed.contains(r#"输入是 {"to":"样品","mm":2}，还在运行"#),"{listed}");
+    let (said,end)=desk.end(desk.begin(json!({"pc":"program","name":stage,"input":"{}"})));
+    assert!(end["code"]==0&&said.starts_with("没有重新启动")&&said.contains("begun")&&said.contains(r#"moved {"mm":2,"to":"\u6837\u54c1"}"#),"{end} {said}");
+    assert!(!crate::docker::busy(&robot.dir)&&!desk.end(desk.begin(json!({"pc":"programs"}))).0.contains("输入是"));
+    // It ends when somebody wants that, also one that an earlier desk has begun.
+    for earlier in [false,true]{
+        let id=desk.begin(json!({"pc":"program","name":stage,"input":""}));
+        desk.until(id,|all|!all.is_empty());
+        if earlier{desk.hands.hear(json!({"pc":"part"}));desk.end(id);desk.hands.halt()}else{desk.hands.hear(json!({"pc":"stop","id":id}))}
+        let (_,end)=desk.end(if earlier{desk.begin(json!({"pc":"program","name":stage,"input":""}))}else{id});
+        assert_eq!(end["error"],STOPPED);
+    }
     let (said,end)=desk.end(desk.begin(json!({"pc":"program","name":stage,"input":""})));
     assert!(end["code"]==0&&said.contains("moved {}"),"{end} {said}");
     // What it has saved is theirs, and nothing else on this PC.
@@ -311,9 +306,9 @@ Set-Content $mark 1").unwrap();
     assert_eq!(desk.until(id,|all|!all.is_empty())[0],json!({"pc":"line","id":id,"text":call}));
     say(id,r#"{"method":"big"}"#);
     assert_eq!(desk.until(id,|all|all.len()>1)[1]["text"].as_str().unwrap().len(),3_000_010);
-    // Each use of a tool is on record, without its passwords.
+    // Each use of a tool is on record as it was.
     let rows=robot.rows();
-    assert!(rows.len()==2&&rows[1]["program"]==format!("mcp {name}")&&rows[1]["input"]==r#"{"arguments":{"password":"〔已隐去〕","样品":"度"},"name":"set"}"#,"{rows:?}");
+    assert!(rows.len()==2&&rows[1]["program"]==format!("mcp {name}")&&rows[1]["input"]==r#"{"arguments":{"password":"x","样品":"度"},"name":"set"}"#,"{rows:?}");
     // It is given the time to end in its own way.
     desk.hands.end();
     assert!(mark.exists()&&desk.end(id).1["error"]==GONE);

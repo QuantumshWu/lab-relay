@@ -122,7 +122,7 @@ class Desk:
             if "pc" in m:
                 heard=self.jobs.pop(m["id"],None) if m["pc"]=="end" else self.jobs.get(m["id"])
                 if heard:heard(m)
-            elif do=="say":spawn(self.brain.say(m["n"],m["text"],m.get("see") or []))
+            elif do=="say":spawn(self.brain.say(m["n"],m["text"],m.get("see") or [],m.get("soon",False)))
             elif do=="stop":spawn(self.brain.stop())
             elif do=="new":spawn(self.brain.new())
             elif do=="run":self.typed[m["id"]]=spawn(self.run(m["id"],m["command"],m["seconds"]))
@@ -132,6 +132,7 @@ class Desk:
 
     async def leave(self):
         """Everything ends in order: the transcript is complete, the changes of the system are saved."""
+        self.part()
         await self.brain.leave()
         self.sweep()
         if self.changing:await asyncio.wait(self.changing)
@@ -143,6 +144,10 @@ class Desk:
         self.jobs[i]=heard
         self.send({**line,"id":i})
         return i
+
+    def part(self):
+        """What is ended from now on, nobody has asked for that. The prepared programs of the lab go on, and a later desk can follow them."""
+        self.send({"pc":"part"})
 
     def drop(self,i):
         """Nobody waits for it any more."""

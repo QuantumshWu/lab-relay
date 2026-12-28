@@ -5,9 +5,9 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 root=Path(__file__).resolve().parents[1]
 HOST=r"""
-const ch=(key,title,body,more={})=>({key:key.repeat(64),hash:"h-"+body,title,body,domain:"示例课题",section:"MEMORY",kind:"memory",source:"AI 蒸馏",category:"",summary:body,sources:[],...more})
+const ch=(key,title,body,more={})=>({key:key.repeat(64),hash:"h-"+body,title,body,domain:"示例课题",section:"MEMORY",kind:"memory",source:"AI 蒸馏",summary:body,sources:[],...more})
 window.ch=ch
-window.book={revision:3,framework:5,finished:true,done:{},query:"",guide:"保留推导",before:{},updatedKeys:[],recentKeys:[],questions:[],log:[],sources:{},
+window.book={revision:3,framework:5,finished:true,done:{},guide:"保留推导",before:{},updatedKeys:[],recentKeys:[],questions:[],log:[],sources:{},
   topics:[ch("a","冷却参数","A 原文"),ch("b","成像标定","B 原文，含同学姓名"),ch("c","未发表结果","C 原文")]}
 for(const x of book.topics)book.before[x.key]=x.hash
 window.robot={id:"bot-1",name:"测试机器人",avatar:"T",domain:"",scope:"",notes:"",users:["ou_owner"],appReady:true,configReadable:true,runtimeCurrent:true,permitted:true,canRollback:true,version:3}
@@ -67,10 +67,12 @@ class Page:
     def chats(self):self.click("选择记忆与技能","ChatGPT / Codex / Claude Code");self.p.get_by_text("已选 0 条").wait_for()
     def template(self):self.p.locator(".composer").get_by_text("更新记忆与技能",exact=True).click();self.p.wait_for_timeout(80)
     def quick(self,more=""):
-        """The template above the box, then 「发送」. Returns the text that was filled in."""
-        self.template();box=self.p.get_by_label("对话",exact=True);self.p.wait_for_function("document.querySelector('.composer textarea').value")
+        """The template above the box. What can be applied is listed at once. Otherwise a study stands in the box, is sent, and its text is returned."""
+        self.template();box=self.p.get_by_label("对话",exact=True)
+        self.p.wait_for_function("document.querySelector('dialog[open]')||document.querySelector('.composer textarea').value")
+        if self.p.locator("dialog[open]").count():return ""
         text=box.input_value()
-        if more:box.fill(more(text) if callable(more) else text+more)
+        if more:box.fill(text+more)
         self.click("发送");self.p.wait_for_timeout(80);return text
     def apply(self):
         self.click(re.compile("^确认选择"),"应用更新");self.p.wait_for_timeout(120)
@@ -152,17 +154,16 @@ def quick_update_lists_before_it_publishes(new):
     setup='''book.topics[0]=ch("a","冷却参数","A 新文");book.topics.push(ch("d","装载率","D 原文",{section:"SKILL"}),ch("e","旧笔记","E 原文"))
       book.before=Object.fromEntries("abe".split("").map(k=>[k.repeat(64),"h"]))'''
     for running in (False,True):
-        w=new(setup+";running="+str(running).lower());text=w.quick();ask=w.dialog()
-        assert "共 3 章更新到「测试机器人」" in text
+        w=new(setup+";running="+str(running).lower());w.quick();ask=w.dialog()
         assert "更新 1 章\n冷却参数 · 研究记忆" in ask and "新增 2 章\n未发表结果 · 研究记忆\n装载率 · 操作方法" in ask and "旧笔记" not in ask and "成像标定" not in ask
         assert ("立即重启" if running else "下次启动时生效") in ask
         w.click("取消");assert not w.calls("saveMaterials")
-        w.click("发送");w.p.wait_for_timeout(80);w.click("更新并重启" if running else "更新");w.p.wait_for_timeout(120)
+        w.quick();w.click("更新并重启" if running else "更新");w.p.wait_for_timeout(120)
         assert set(w.deployed())=={"冷却参数","成像标定","未发表结果","装载率"} and len(w.calls("start"))==running
     w=new('book.before={};for(let n=0;n<20;n++)book.topics.push(ch(String.fromCharCode(103+n),"专题 "+n,"正文 "+n))');w.quick()
     assert w.p.locator("dialog[open]").count()==1 and "新增 21 章" in w.dialog() and "专题 10" in w.dialog() and "专题 11" not in w.dialog() and "等 21 章" in w.dialog();w.p.screenshot(path=root/"build"/"question.png")
     # Docker is slow to answer and the owner clicks again.
-    w=new(setup+";slow.status=400");w.quick();w.p.locator(".composer").get_by_role("button",name="发送").click(force=True);w.p.wait_for_timeout(900)
+    w=new(setup+";slow.status=400");w.template();w.template();w.p.wait_for_timeout(900)
     assert w.p.locator("dialog[open]").count()==1
 def left_out_chapters_stay_out(new):
     w=new('book.before={};book.topics[0]=ch("a","冷却参数","A 新文")');w.topics();w.click("选用新版 · 1");w.apply()
@@ -178,22 +179,16 @@ def quick_update_never_takes_a_later_version_of_an_edit(new):
     w=new('book.topics[0]=ch("a","冷却参数","A 新文");book.topics[1]=ch("b","成像标定","B 新文，又有姓名");book.revised={[deployed[1].key]:{hash:deployed[1].hash,body:deployed[1].body}}')
     w.quick();assert "另有 1 章你改过，有新版，不会自动更换" in w.dialog() and "成像标定" not in w.dialog()
     w.click("更新");w.p.wait_for_timeout(120);assert w.deployed()=={"冷却参数":"A 新文","成像标定":"B 原文，含同学姓名"}
-def added_words_open_the_picker_or_go_along(new):
-    w=new('book.topics[0]=ch("a","冷却参数","A 新文")');w.quick("不要动别的")
-    assert "你写的要求不会替你勾选" in w.dialog() and "选用新版" not in w.dialog() and "已部署 · 已选新版" in w.row("冷却参数").inner_text() and not w.calls("agentStart")
-    w.apply();assert w.deployed()["冷却参数"]=="A 新文"
-    w=new('book.query="MOT";chats.selected=["x"]');text=w.quick("重点看装载");args=w.calls("agentStart")[0]
-    assert "沿用上次的关键词「MOT」" in text and (args["task"],args["query"],args["scope"],args["instructions"],args["extra"])==("distill","MOT","custom","保留推导","重点看装载") and "conversationIds" not in args
-    w=new('book.query="MOT"');w.quick(lambda text:text.replace("沿用上次的关键词「MOT」。\n",""));args=w.calls("agentStart")[0]
-    assert (args["query"],args["scope"],args["extra"])==("","all","")
-    w=new('book.query="MOT"');w.quick(lambda text:text.replace("沿用上次的关键词「MOT」。\n","")+"补上 MOT 的装载率");args=w.calls("agentStart")[0]
-    assert (args["query"],args["scope"],args["extra"])==("","all","补上 MOT 的装载率")
-    w=new("robot.appReady=false");w.quick("重点看装载");args=w.calls("agentStart")[0];assert (args["extra"],args["instructions"])==("重点看装载","保留推导")
+def changed_words_go_to_the_assistant_as_they_stand(new):
+    w=new('chats.selected=["x"]');text=w.quick();args=w.calls("agentStart")[0]
+    assert "增量整理" in text and (args["task"],args["instructions"],args["extra"])==("distill","保留推导","") and "conversationIds" not in args
+    w=new();text=w.quick("重点看装载");assert w.calls("agentStart")[0]["extra"]==text+"重点看装载"
+    w=new("robot.appReady=false");w.quick("重点看装载");args=w.calls("agentStart")[0];assert args["extra"].endswith("重点看装载") and args["instructions"]=="保留推导"
 def confirmed_selection_is_listed_too(new):
     w=new();w.topics()
     for title in ("成像标定","未发表结果"):w.row(title).get_by_role("checkbox").click()
-    w.click(re.compile("^确认选择"));text=w.quick();ask=w.dialog()
-    assert "将我已勾选的资料应用到" in text and "新增 1 章\n未发表结果" in ask and "移除 1 章\n成像标定" in ask and "更新 1" not in ask
+    w.click(re.compile("^确认选择"));w.quick();ask=w.dialog()
+    assert "新增 1 章\n未发表结果" in ask and "移除 1 章\n成像标定" in ask and "更新 1" not in ask
     w.click("更新");w.p.wait_for_timeout(120);assert set(w.deployed())=={"冷却参数","未发表结果"}
 
 def applying_says_what_happens(new):

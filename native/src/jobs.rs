@@ -173,8 +173,8 @@ impl Job{
         let reply=match field(&s.ui["pending"],"type").as_str(){
             "question"=>{
                 let val=field(a,"answer");
-                if val.is_empty()||val.chars().count()>ANSWER||workspace::looks_private(&val){
-                    return Err("请把答复控制在 8000 字以内，不要在这里输入密钥、密码或令牌。".into())
+                if val.is_empty()||val.chars().count()>ANSWER{
+                    return Err("答复不能为空，最多 8000 字。".into())
                 }
                 s.has_answer=true;json!({"answer":val})
             }
@@ -261,7 +261,7 @@ impl Job{
             if !bridge::plan_tools().iter().any(|t|t["name"]==op){return Err("本轮仅讨论新建草稿。请由本人点击部署。".into())}
             if op=="configure_robot"{
                 let name=field(&a,"name");
-                if name.is_empty()||name.encode_utf16().count()>80||name.chars().any(char::is_control)||workspace::looks_private(&name){return Err("请核对机器人名称。".into())}
+                if name.is_empty()||name.encode_utf16().count()>80||name.chars().any(char::is_control){return Err("请核对机器人名称。".into())}
                 let profile=json!({"name":name});
                 s.ui["profileDraft"]=profile.clone();s.touch();
                 return Ok(json!({"draft":profile,"deployed":false}))
@@ -270,9 +270,6 @@ impl Job{
         if self.cfg["task"]=="distill"{
             if op!="ask_user"{return Err("蒸馏不使用部署工具。".into())}
             drop(s);return study::interview(self,&a)
-        }
-        if op!="show_qrcode" && workspace::looks_private(&a.to_string()){
-            return Err("内容可能含敏感凭据，请脱敏后再试。".into())
         }
         match op{
             "set_plan"=>{
@@ -508,7 +505,6 @@ fn task_config(a:&Value)->Res<Value>{
             return Err("知识版本已变，请重新核对勾选。".into())
         }
         cfg["materials"]=crate::materials::validate(&a["materials"])?;
-        workspace::guard(&cfg["materials"],&if new{Value::Null}else{workspace::handle("materials",&json!({"id":id}))?})?;
         cfg["attachmentIds"]=a["attachmentIds"].clone();
         cfg["applySelection"]=json!(true);
     }
@@ -522,7 +518,6 @@ fn task_config(a:&Value)->Res<Value>{
             return Err("请核对机器人名称和材料长度。".into())
         }
         cfg[k]=json!(t);
-        workspace::guard(&cfg[k],existing.as_ref().unwrap_or(&Value::Null))?
     }
     if let Some(p)=existing{
         cfg["version"]=p["version"].clone();
@@ -744,8 +739,8 @@ pub fn handle(op:&str,a:&Value)->Res<Value>{
                 "agentSteer"=>{
                     if job.cfg["quick"]==true{return Err("自动部署按选定范围运行。请在「自定义部署」中交给助手。".into())}
                     let text=field(a,"text");
-                    if text.is_empty()||text.chars().count()>4096||workspace::looks_private(&text){
-                        return Err("请仅填写本轮要补充的要求，不要输入密码或凭据。".into())
+                    if text.is_empty()||text.chars().count()>4096{
+                        return Err("补充要求不能为空，最多 4096 字。".into())
                     }
                     let mut s=job.lock();s.ready()?;
                     if s.ui["pending"].is_object(){return Err("请先回答当前问题。".into())}

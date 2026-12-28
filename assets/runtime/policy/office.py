@@ -13,7 +13,7 @@ from urllib.parse import unquote
 from feishu import Refused
 
 OURS={"auth","config","profile","event","update","doctor"}  # The robot's identity and its events. `event` would take its messages away.
-IDS=re.compile(r"\b(?:oc|omt?)_[A-Za-z0-9_-]+")  # A chat, a message, a topic.
+IDS=re.compile(r"\b(?:oc|omt?)_(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{10,}")  # A chat, a message, a topic. Not the om_rabi of somebody's code.
 CHATS=re.compile(r"(?:^|/)(?:im|chat|message|ephemeral)/v\d",re.I)  # The addresses at Feishu that have to do with chats.
 FREE={"+messages-send","+chat-create","chats create","images create","files create"}  # These need none: one can write to a person.
 

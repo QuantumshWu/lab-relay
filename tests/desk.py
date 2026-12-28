@@ -97,9 +97,10 @@ def main():
     d.turn(3,bash(r"pc run 'Get-Date'; pc get 'C:\lab\b.csv'; tail -1 b.csv"),"!!tool mcp__zlc__scan {}","!!say x")
     step("a script, a file and an MCP server of the PC",d.scripts==["Get-Date"] and "the PC says hello" in d.told(-2) and d.told(-2).rstrip().endswith("1,2") and d.told()=="scan finished",(d.scripts,d.told(-2),d.told()))
 
-    tools={t["name"] for t in d.asked[-1]["tools"]};d.camera=True
-    d.turn(31,"!!tool mcp__camera__scan {}",bash("cd mcp; stat -c %U *; head -c 4 *.png; cat *.h5; tail -1 *.txt"),"!!say x")
-    step("a server whose program was opened meanwhile is there, and it may do what it asks for",not any("camera" in t for t in tools) and "accept" in d.told(-2),(tools,d.told(-2)[:600]))
+    d.turn(31,"!!tool mcp__camera__labtwin_start {}","!!say x");tools={t["name"] for t in d.asked[-1]["tools"]}
+    step("a server whose program is closed says why it is not there","相机的程序没有打开" in d.told() and "mcp__camera__scan" not in tools,(tools,d.told()))
+    d.camera=True;d.turn(32,"!!tool mcp__camera__labtwin_start {}","!!tool mcp__camera__scan {}",bash("cd mcp; stat -c %U *; head -c 4 *.png; cat *.h5; tail -1 *.txt"),"!!say x")
+    step("once it is open the server is there in the same turn, and it may do what it asks for","已启动" in d.told(-3) and "accept" in d.told(-2),(d.told(-3),d.told(-2)[:600]))
     step("its picture, its file and its long text can be used by commands","/workspace/mcp/camera-" in d.told(-2) and d.told().startswith("person\nperson\nperson\n") and "PNG" in d.told() and d.told().rstrip().endswith("H559999"),(d.told(-2)[:600],d.told()))
 
     d.say(4,bash("sleep 301",run_in_background=True),bash("sleep 302"),"!!say never");d.until("step",over=True);d.until("step");d.say(5,bash("sleep 303"),"!!say never");d.until("read",n=[5]);d.until("step");time.sleep(1);t=time.time();d.send(do="stop");x=d.until("done")
@@ -108,6 +109,8 @@ def main():
     x=d.turn(6,"!!fail 429 这台电脑的额度用完了");step("without a model the reason reaches the robot",(x["why"],x["text"])==("quota","这台电脑的额度用完了"),x)
 
     n=len(d.asked);d.send(do="say",n=[],text="<labtwin>NOTE</labtwin>",see=[]);time.sleep(2);step("a fact begins no turn",len(d.asked)==n)
+    d.say(61,"!!slow 6 a b c d e f g h i j k l");d.until("text");time.sleep(1);d.send(do="say",n=[],text="<labtwin>MORE</labtwin>",see=[]);x=d.until("done");step("a fact does not break off an answer",x["text"]=="a b c d e f g h i j k l",x)
+    d.say(62,bash("sleep 20; echo finished"),"!!say x");d.until("step");t=time.time();d.send(do="say",n=[],text="<room>SOON</room>",see=[],soon=True);d.until("done");step("what should be known soon does not wait for a long command",time.time()-t<8 and "SOON" in json.dumps(d.asked[-1]["messages"][-1]),(time.time()-t,str(d.asked[-1]["messages"][-1])[-600:]))
     docker("exec",NAME,"pkill","-9","-f","claude.exe");x=d.until("ready");step("a brain that has died goes on with the same conversation",x["resumed"] is True,x)
     d.turn(7,bash("cat a.txt"),"!!say x");x=json.dumps(d.asked[-1]["messages"],ensure_ascii=False);step("it knows what was said",d.told()=="hi" and "都 做 完 了" in x and "NOTE" in x,(d.told(),x[-900:]))
     d.send(do="leave");step("it goes when it is told",d.process.wait(25)==0)

@@ -89,7 +89,6 @@ fn variables(all:&[u8])->Option<Vec<(OsString,OsString)>>{
 pub fn leave_terminal(){}
 
 pub fn home()->Option<PathBuf>{env::var_os("HOME").map(PathBuf::from).filter(|p|p.is_absolute())}
-pub fn user()->Option<String>{env::var("USER").ok()}
 /// What LabTwin keeps for itself. Nobody else on this Mac can look into Library.
 pub fn data()->Option<PathBuf>{Some(home()?.join("Library/Application Support/LabTwin"))}
 /// The folder with the person's own files, such as Knowledge. A program on a Mac must not have files beside it.
@@ -104,12 +103,6 @@ pub fn temp()->PathBuf{let p=env::temp_dir();p.canonicalize().unwrap_or(p)}
 /// A place on this Mac.
 pub fn plain(path:&Path)->bool{path.is_absolute()}
 pub fn link(meta:&fs::Metadata)->bool{meta.is_symlink()}
-/// Folders of the system and of programs. Nobody keeps research material there, except in the clouds that live in Library.
-pub fn reserved(path:&Path)->bool{
-    let names:Vec<_>=path.components().filter_map(|c|match c{std::path::Component::Normal(n)=>Some(n.to_string_lossy().to_lowercase()),_=>None}).collect();
-    matches!(names.first().map(String::as_str),Some("applications"|"system"))||
-        names.iter().position(|n|n=="library").is_some_and(|n|!matches!(names.get(n+1).map(String::as_str),Some("mobile documents"|"cloudstorage")))
-}
 
 /// macOS asks the person at this Mac once whether LabTwin may look into these folders and speak to the local network. That is
 /// to happen while somebody sits here: later a script would wait for the answer, or be refused at once.

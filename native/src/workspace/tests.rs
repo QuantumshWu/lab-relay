@@ -197,32 +197,13 @@ fn skills_and_restore_only_publish_reviewed_text() {
 }
 
 #[test]
-fn what_is_published_is_not_judged_again() {
+fn a_text_is_published_as_the_owner_has_written_it() {
     let t = TestHome::new();
     t.create("a");
-    let dir = t.0.join("a");
-    let row = |key:&str,title:&str,body:&str| json!({"key":key.repeat(64),"hash":"b".repeat(64),"kind":"skill","source":"Codex","title":title,"body":body});
-    // As an earlier version has published it, before the guard knew this name.
-    let mut p = current(&dir,"a").unwrap();
-    p["notes"] = json!("登录服务器\npasswd: 只读");
-    p["skills"] = json!([{"title":"登录","body":"client_secret = os.environ[\"X\"]","enabled":true}]);
-    p["materials"] = crate::materials::validate(&json!([row("a","服务器","passwd = getpass.getpass()")])).unwrap();
-    commit(&dir,p,1,1).unwrap();
-    assert_eq!(t.run("list",json!({}))[0]["version"],2);
-    assert_eq!(t.run("profile",json!({"id":"a","version":2,"name":"新名字"}))["version"],3);
-    assert_eq!(t.run("publish",json!({"id":"a","version":3,"notes":"登录服务器\npasswd: 只读\n先开水冷"}))["version"],4);
-    t.fail("publish",json!({"id":"a","version":4,"notes":"passwd: 只读\npasswd: quantum"}));
-    let rows = t.run("materials",json!({"id":"a"}));
-    let with = |body:&str| json!([rows[0],row("c","新的一条",body)]);
-    let refused = run(&t.0,"saveMaterials",&json!({"id":"a","version":4,"materials":with("passwd: quantum")})).unwrap_err();
-    assert!(refused.starts_with("在「新的一条」中发现疑似凭据"),"{refused}");
-    assert_eq!(t.run("saveMaterials",json!({"id":"a","version":4,"materials":with("先开水冷")}))["version"],5);
-    t.fail("skill",json!({"id":"a","version":5,"title":"新技能","body":"passwd: quantum","enabled":true}));
-    t.run("skill",json!({"id":"a","version":5,"title":"登录","body":"client_secret = os.environ[\"X\"]","enabled":false}));
-    let path = t.run("backup",json!({"id":"a"}));
-    let backup:Value = serde_json::from_str(&read(Path::new(path["path"].as_str().unwrap())).unwrap()).unwrap();
-    assert_eq!(t.run("restore",json!({"id":"b","backup":backup}))["version"],6);
-    assert_eq!(t.run("rollback",json!({"id":"b","version":6}))["version"],7);
+    let row = |body:&str| json!([{"key":"a".repeat(64),"hash":"b".repeat(64),"kind":"skill","source":"Codex","title":"服务器","body":body}]);
+    assert_eq!(t.run("publish",json!({"id":"a","version":1,"notes":"登录服务器\npasswd: 见门上"}))["version"],2);
+    assert_eq!(t.run("saveMaterials",json!({"id":"a","version":2,"materials":row("client_secret = os.environ[\"X\"]")}))["version"],3);
+    assert_eq!(t.run("materials",json!({"id":"a"}))[0]["body"],"client_secret = os.environ[\"X\"]");
 }
 
 #[test]

@@ -1,7 +1,7 @@
 //! What a conversation has under way on this PC: the answers of the model, and for those who may, scripts, prepared programs, files and
 //! MCP servers. Only the grant on disk decides who may. It is looked at before each start, and every second while something runs
 //! (desks.rs). There is no list of programs and no confirmation. No TCP listener, no direct chat command.
-use crate::{jobs::{Held,tail},os,servers,source,workspace::{self,Reach}};
+use crate::{docker::job_lease,jobs::{Held,tail},os,servers,source,workspace::{self,Reach}};
 use base64::{Engine,engine::general_purpose::STANDARD};
 use serde_json::{Value,json};
 use std::{collections::BTreeMap,fs,io::{BufRead,BufReader,Read,Write},panic::{AssertUnwindSafe,catch_unwind},path::{Path,PathBuf},process::Command,
@@ -69,6 +69,23 @@ impl Job{
     fn over(&self)->bool{self.over.load(Ordering::Acquire)}
     fn why(&self)->String{self.why.get().copied().unwrap_or(UNCERTAIN).into()}
 }
+/// A prepared program runs on its own, not in a desk: an instrument could be left half-way. The desk that has begun it follows it. If that
+/// desk goes, the next one of the conversation that wants the same program follows this run, and no second one begins.
+struct Run{root:PathBuf,scope:String,name:String,input:String,began:Instant,job:Arc<Job>,state:Mutex<State>}
+/// `said`: the last of the `count` bytes that it has printed.
+#[derive(Default)]
+struct State{followed:bool,said:String,count:usize,end:Option<Res<Value>>}
+static RUNS:Mutex<Vec<Arc<Run>>>=Mutex::new(Vec::new());
+impl Run{
+    fn print(&self,text:&str){
+        let mut state=lock(&self.state);
+        state.said+=text;
+        state.count+=text.len();
+        let old=(state.said.len().saturating_sub(PART)..).find(|n|state.said.is_char_boundary(*n)).unwrap_or(0);
+        state.said.drain(..old);
+    }
+    fn about(&self)->String{format!("{} 分钟前已经启动，输入是 {}",self.began.elapsed().as_secs()/60,self.input)}
+}
 /// Everything that a desk has under way here. It ends with the desk.
 pub(crate) struct Hands{robot:String,desk:String,person:Person,down:Down,jobs:Mutex<BTreeMap<String,Option<Arc<Job>>>>}
 impl Hands{
@@ -78,6 +95,7 @@ impl Hands{
         let id=line["id"].to_string();
         let job=lock(&self.jobs).get(&id).cloned();
         match (job,line["pc"].as_str()){
+            (_,Some("part"))=>self.stop(GONE,|need|need==Reach::Programs),
             (Some(Some(job)),Some("stop"))=>job.end(STOPPED),
             (Some(Some(job)),_)=>{
                 let to=lock(&job.words).clone();
@@ -105,13 +123,16 @@ impl Hands{
     }
     /// The person has only this much left. A prepared program goes on: an instrument could be left half-way.
     pub fn limit(&self,reach:Reach){self.stop(REVOKED,|need|need==Reach::All&&reach<need)}
-    /// The desk is gone. What it runs here ends within ten seconds, whether it wants to or not. A prepared program goes on here, too.
+    /// The desk is gone. What it runs here ends within ten seconds, whether it wants to or not.
     pub fn end(&self){
-        self.stop(GONE,|need|need!=Reach::Programs);
+        self.stop(GONE,|_|true);
         let start=Instant::now();
-        while lock(&self.jobs).values().flatten().any(|j|j.need!=Reach::Programs)&&start.elapsed().as_secs()<8{thread::sleep(Duration::from_millis(30));}
+        while lock(&self.jobs).values().any(Option::is_some)&&start.elapsed().as_secs()<8{thread::sleep(Duration::from_millis(30));}
         source::gone(&self.desk);
     }
+    /// Somebody has said stop. That goes for the prepared programs of the conversation, too, whichever desk has begun them.
+    pub fn halt(&self){for run in self.runs(){run.job.end(STOPPED)}}
+    fn runs(&self)->Vec<Arc<Run>>{lock(&RUNS).iter().filter(|r|r.root==self.person.root&&r.scope==self.person.scope).cloned().collect()}
     fn stop(&self,why:&'static str,which:impl Fn(Reach)->bool){
         for job in lock(&self.jobs).values().flatten().filter(|j|which(j.need)){job.end(why)}
     }
@@ -126,7 +147,13 @@ impl Hands{
                 Ok(match source::answer(&self.robot,&self.desk,&line["request"],&line["headers"],&job.over,&up){Ok(())=>json!({}),Err((status,e))=>json!({"error":e,"status":status})})
             }
             "programs"=>{
-                self.say(id,programs(&folder(&self.person.root,"instruments")?)?.iter().map(|(name,(_,about))|format!("{name}  {about}\n")).collect());
+                let mut all:String=programs(&folder(&self.person.root,"instruments")?)?.iter().map(|(name,(_,about))|format!("{name}  {about}\n")).collect();
+                for run in self.runs(){
+                    let state=lock(&run.state);
+                    if state.followed{continue}
+                    all+=&format!("\n{} {}，{}。这时用 pc program {} 会接着看那一次，不会重新启动。\n",run.name,run.about(),if state.end.is_some(){"已经结束"}else{"还在运行"},run.name);
+                }
+                self.say(id,all);
                 Ok(json!({"code":0}))
             }
             "run"=>self.logged("script",text("script"),|_|{
@@ -160,7 +187,48 @@ impl Hands{
         let _=record(&base,last);
         result
     }
-    fn program(&self,id:&Value,job:&Arc<Job>,name:&str,input:&str)->Res<Value>{
+    fn program(&self,id:&Value,job:&Job,name:&str,input:&str)->Res<Value>{
+        let run=match self.runs().into_iter().find(|r|r.name==name&&!std::mem::replace(&mut lock(&r.state).followed,true)){
+            Some(run)=>{
+                self.say(id,format!("没有重新启动。{name} {}，下面是那一次的输出：\n",run.about()));
+                run
+            }
+            None=>{
+                let own=Arc::new(Job{need:job.need,over:AtomicBool::new(false),why:OnceLock::new(),words:Mutex::new(None)});
+                let run=Arc::new(Run{root:self.person.root.clone(),scope:self.person.scope.clone(),name:name.into(),input:input.into(),began:Instant::now(),job:own,
+                    state:Mutex::new(State{followed:true,..State::default()})});
+                lock(&RUNS).push(run.clone());
+                let (into,own)=(run.clone(),run.clone());
+                let hands=Self::new(self.robot.clone(),self.desk.clone(),self.person.clone(),Arc::new(move|line|into.print(line["text"].as_str().unwrap_or(""))));
+                thread::spawn(move||{
+                    let end=catch_unwind(AssertUnwindSafe(||hands.execute(&own.job,&own.name,&own.input))).unwrap_or_else(|_|Err(UNCERTAIN.into()));
+                    lock(&own.state).end=Some(end);
+                });
+                run
+            }
+        };
+        let mut seen=0;
+        loop{
+            let (text,end)={
+                let state=lock(&run.state);
+                let new=state.count-std::mem::replace(&mut seen,state.count);
+                (state.said[state.said.len().saturating_sub(new)..].to_owned(),state.end.clone())
+            };
+            if !text.is_empty(){self.say(id,text)}
+            if let Some(end)=end{
+                lock(&RUNS).retain(|r|!Arc::ptr_eq(r,&run));
+                return end
+            }
+            if job.over(){
+                if job.why()!=STOPPED{lock(&run.state).followed=false;return Err(job.why())}
+                run.job.end(STOPPED);
+            }
+            thread::sleep(Duration::from_millis(40));
+        }
+    }
+    fn execute(&self,job:&Arc<Job>,name:&str,input:&str)->Res<Value>{
+        // Everybody else in LabTwin sees that this robot is at work.
+        let _lease=job_lease(&self.person.root,false)?;
         let all=programs(&folder(&self.person.root,"instruments")?)?;
         // The file comes from the folder. What the brain wrote is only its input.
         let (path,_)=all.get(name).ok_or_else(||format!("没有名为 {name} 的实验程序。现有的：{}。",all.keys().map(String::as_str).collect::<Vec<_>>().join("、")))?;
@@ -177,9 +245,9 @@ impl Hands{
         self.logged(name,&input,|_|{
             let mut cmd=os::program(path)?;
             cmd.current_dir(&own).env("LABTWIN_OUTPUT_DIR",&own);
-            let result=self.supervise(id,job,cmd,input.clone(),0);
+            let result=self.supervise(&Value::Null,job,cmd,input.clone(),0);
             let files=files(&own);
-            if !files.is_empty(){self.say(id,format!("\n程序保存的文件：\n{}\n",files.join("\n")))}
+            if !files.is_empty(){self.say(&Value::Null,format!("\n程序保存的文件：\n{}\n",files.join("\n")))}
             result
         })
     }
@@ -351,7 +419,7 @@ pub fn zone()->String{
 /// The owner's record of what ran on this PC. One earlier file is kept.
 fn record(base:&Path,mut row:Value)->Res<()>{
     static ONE:Mutex<()>=Mutex::new(());
-    if let Some(text)=row["input"].as_str().map(visible){row["input"]=json!(text.chars().take(200_000).collect::<String>())}
+    if let Some(text)=row["input"].as_str(){row["input"]=json!(text.chars().take(200_000).collect::<String>())}
     let _one=lock(&ONE);
     row["at"]=json!(os::local_time());
     let path=workspace::child(base,"history.log")?;
@@ -360,21 +428,6 @@ fn record(base:&Path,mut row:Value)->Res<()>{
     }
     fs::OpenOptions::new().create(true).append(true).open(path)
         .and_then(|mut f|{f.write_all(format!("{row}\n").as_bytes())?;f.sync_all()}).map_err(|_|UNLOGGED.into())
-}
-/// For the record: without the lines that carry a password or a key, and without the values that are named like one further on in a line.
-fn visible(text:&str)->String{
-    // Below the first line of a private key.
-    let mut key=false;
-    text.lines().filter_map(|line|{
-        let (own,low)=(line.trim(),line.to_ascii_lowercase());
-        key&=own.bytes().all(|b|b.is_ascii_alphanumeric()||b"+/=".contains(&b))||own.starts_with("Proc-Type:")||own.starts_with("DEK-Info:");
-        if key{return None}
-        key=low.contains("private key-----")&&low.contains("-----begin");
-        if workspace::looks_private(line){return Some("〔这一行含有密码或密钥，没有记录〕".into())}
-        let mut line:String=line.chars().filter(|c|!c.is_control()||*c=='\t').collect();
-        for value in workspace::secrets(&line).into_iter().rev(){line.replace_range(value,"〔已隐去〕")}
-        Some(line)
-    }).collect::<Vec<_>>().join("\n").trim().to_owned()
 }
 /// What can be read of the bytes so far. A line in the code page of this PC can only be recognized as a whole, the beginning of one
 /// in UTF-8 at once: a bar that grows, or a question. Lines end as they do in a desk.

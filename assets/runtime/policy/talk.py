@@ -72,6 +72,7 @@ class Talk:
         self.line=[]  # What the brain does not have yet, in the order in which it was written.
         self.open={}  # What it has and has not answered yet, by number.
         self.known={}  # The last ones it has been given. Something can still be said to them.
+        self.untold=[]  # Facts for the next desk.
         self.quoted=set()  # What it was shown because somebody answered it. In a topic every message answers the first one.
         self.typed=[]  # Commands under way.
         self.jobs={}  # What a person has sent to the background.
@@ -156,15 +157,12 @@ class Talk:
             if kind in ("text","post"):return rooms.strip(m) or "（只 @ 了你，没有写别的）"*m.group
             if kind in ("interactive","merge_forward"):return await rooms.told(items)
             if kind in LOOSE:return ""
-            if kind=="audio":return "[语音]"
+            if kind in ("audio","sticker"):return f"[{attachments.KINDS[kind]}]"
             return f"[{attachments.KINDS.get(kind,kind)}] {attachments.plain(str(raw.get('content') or ''))[:2000]}"
         (m.quote,theirs),m.own,m.said,m.name,m.lines=await asyncio.gather(quoted(raw.get("parent_id")),self.files(m.mid,items),words(),rooms.name(m.who),
             rooms.of(m).catch_up(m.who,m.created/1000) if m.group else nothing())
         m.files=[*theirs,*m.own]
         if kind=="audio" and m.own and m.own[0].said:m.said,m.own[0].said="[语音] "+m.own[0].said,""
-        if kind=="sticker" and not m.quote:
-            self.unqueue(m)
-            return self.robot.delivery.close(m)
         others=[x for x in raw.get("mentions") or [] if (i:=(x.get("id") or {}).get("open_id")) and i!=robot.feishu.open_id]
         m.calls="".join(f"\n<mentioned>@{plain(x.get('name') or '')} {x['id']['open_id']}</mentioned>" for x in others)
 
@@ -219,9 +217,10 @@ class Talk:
 
     def loose(self,m):return not self.group and not m.asked and m.raw.get("message_type") in LOOSE
 
-    def fact(self,text):
-        """No question. The brain reads it in the turn that is under way, or else with the next message."""
-        if self.there:self.desk.say(do="say",n=[],text=text,see=[])
+    def fact(self,text,**more):
+        """No question. The brain reads it with its next step, or else with the next message."""
+        if self.there:self.desk.say(do="say",n=[],text=text,see=[],**more)
+        else:self.untold.append(text)
 
     def ran(self,command,text):
         """What a person has typed and what came of it. Claude Code tells its model in these words about its own `!`."""
@@ -257,6 +256,7 @@ class Talk:
                 await attachments.work(prepare=True,scope=self.scope,actor=self.robot.actor(self.who))
                 self.links=self.robot.program.links
                 await self.desk.open(scope=self.scope,actor=self.robot.actor(self.who),about=await self.about())
+                while self.untold:self.fact(self.untold.pop(0))
                 self.trouble=""
             except Broken:return
             except (Refusal,OSError,Problem) as e:
@@ -396,7 +396,7 @@ class Talk:
             elif m is first:
                 spawn(self.finish(m,text,turn.files,turn.parts,why is not None))
                 if text and not why:self.robot.learner.answered(m,text,turn.out)
-            else:spawn(self.finish(m,"" if m.told else m.aside or ABOVE))
+            else:spawn(self.finish(m,"" if m.told or m.gone else m.aside or ABOVE))
         if not turn.first and not first and turn.last and not turn.last.quiet and (text or turn.files):self.beside(turn.last,text,turn.files,turn.parts)
         self.last=first or turn.first or self.last
         self.promise()
@@ -483,7 +483,9 @@ class Talk:
 
     def taken_back(self,m):
         """What the brain is at already it brings to an end as it thinks right."""
-        if self.known.get(m.n) is m:self.fact(f"<labtwin>发言人撤回了消息 {m.n}。</labtwin>")
+        said=f"<labtwin>发言人撤回了消息 {m.n}。</labtwin>"
+        if self.there and self.open.get(m.n) is m:self.desk.say(do="say",n=[m.n],text=said,see=[])  # This changes what is asked for.
+        elif self.known.get(m.n) is m:self.fact(said)
         if m in self.line:
             self.line.remove(m)
             spawn(self.finish(m,""))
@@ -494,7 +496,7 @@ class Talk:
         self.heard_at=time.monotonic()
         try:said=await self.robot.rooms.at(self.chat,self.thread).meanwhile(self.who)
         except OSError:return
-        if said:self.fact(f"<room>\n{said}\n</room>")
+        if said:self.fact(f"<room>\n{said}\n</room>",soon=True)
 
     # --- What a person types for the program itself ---
 
@@ -577,11 +579,11 @@ class Talk:
             return f"{rest} · {job['state']}\n{job['output']}".strip() if job else "当前会话查不到此任务。"
         if name=="!share":
             if not rest:return "用法：!share 文件"
-            return await self.share(rest)
+            return self.ran("share "+rest,await self.share(rest))
         if name=="!get":
             token,_,file=rest.partition(" ")
             if not file.strip():return "用法：!get 取件码 文件名"
-            return await self.share(file.strip(),token)
+            return self.ran(f"share get {token} {file.strip()}",await self.share(file.strip(),token))
         if name=="!feishu":return await permission_batch.words(self.robot.feishu)
         if word!="!共享记忆" and not self.robot.chief(self.who):return "只有 Owner 级成员可核实和管理共享知识。"
         return self.robot.learner.manage(word)
@@ -606,8 +608,9 @@ class Talk:
         except asyncio.CancelledError:job["state"]="已停止"
         except (Broken,OSError,Refusal,Problem) as e:job.update(state="失败",output=str(e) if isinstance(e,(Refusal,Problem)) else "和工作环境的连接断了。请先核对已有的结果。")
         job["task"]=None
+        said=self.ran(command,f"任务 {ident} · {job['state']}\n{job['output']}".strip())
         if job["state"]=="已停止":self.robot.inbox.close(more)
-        else:await self.robot.delivery.answer(more,self.ran(command,f"任务 {ident} · {job['state']}\n{job['output']}"))
+        else:await self.robot.delivery.answer(more,said)
         while len(self.jobs)>20 and (old:=next((i for i,j in self.jobs.items() if not j["task"]),None)):del self.jobs[old]
 
     # --- The cards ---

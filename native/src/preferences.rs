@@ -22,7 +22,7 @@ pub fn validate(kind:&str,v:&Value)->Result<Value,String>{
         _=>false
     };
     // Which levels and speeds there are is up to the client. Its own list decides in selection().
-    if !valid||!name(effort)||!name(speed)||!(if kind=="claude"{model_name(model)}else{name(model)})||crate::workspace::looks_private(model){return Err("请重新选择此客户端支持的模型、权限和速度。".into())}
+    if !valid||!name(effort)||!name(speed)||!(if kind=="claude"{model_name(model)}else{name(model)}){return Err("请重新选择此客户端支持的模型、权限和速度。".into())}
     Ok(json!({"model":model,"effort":effort,"access":access,"speed":speed}))
 }
 
