@@ -107,7 +107,6 @@ class Row:
     marking:object=None
     message:object=None  # Its card and answer, as delivery.py keeps them.
     also:list=field(default_factory=list)  # Files that came just before it. They share its answer.
-    told:set=field(default_factory=set)  # What the model knows that was said after it.
     looks:int=0
     calls:tuple=()  # The names in it.
     said:str=""
@@ -613,12 +612,10 @@ class Box:
             if not live.command(event.text):
                 # A conversation goes on for weeks. Without it nobody knows which day "tomorrow" is.
                 head=f"<sent>当地时间 {learning.stamp(row.created/1000)}（UTC{learning.local(row.created/1000):%z}）</sent>\n"+quoted(event)
-                before,behind="",await room.at(self,row.chat,place.thread).own(row) if row.quiet else ""
+                before,behind="",room.own() if row.quiet else ""
                 if place.news:
-                    try:
-                        said,told=await place.news
-                        before=said()
-                    except Exception:log.warning("What was said in the group before is missing")
+                    try:before,behind,told=(await place.news)()
+                    except Exception:log.warning("What was said in the group is missing")
                 row.around=before,head,behind
             event.text=reads(row)
         if live.command(event.text):self.once(row)
@@ -805,11 +802,11 @@ class Box:
                 if not row.message:self.prove(row)
                 m,row.looks=delivery.recall(row),0
                 changed=not row.typed and await self.look_at(row)
-                said=None if changed is None or changed and delivery.holds(row.mid) else changed or await delivery.anew(m,note["text"],note["files"])
+                said=None if changed is None or changed and delivery.holds(row.mid) else changed or await delivery.anew(m,note["text"],note["files"],False)
                 if said is None:continue  # Feishu cannot be reached, or its turn is not over yet.
                 if said:
                     # It stands otherwise now, or nobody waits for it and others have spoken since. The model has another look at all of it.
-                    row.answer="";row.told.clear();m.again=True
+                    row.answer="";m.again=True
                     await self.save("update messages set answer='' where mid=?",row.mid)
                     also,row.also=row.also,[]
                     for r in (*also,row):self.once_more(r)

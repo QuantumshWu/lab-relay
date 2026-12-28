@@ -99,11 +99,19 @@ impl Size{
     }
 }
 
-/// What the model has called and has no result for yet.
-struct Call{id:Value,name:String,input:Value}
-/// What is new for the model: the result of the call it waits for, and everything else. `heard`: somebody has said something,
-/// and not only a fact has changed.
-pub(super) struct News<'a>{pub result:Option<&'a str>,pub words:&'a str,pub media:&'a [Value],pub heard:bool}
+/// What the model has called and has no result for yet. `more`: the next one came with it as one call of the client.
+struct Call{id:Value,name:String,input:Value,more:bool}
+/// Claude Code takes any number of calls in one reply, Codex only one. So for Codex this one holds several.
+const CALLS:&str="lab_calls";
+fn calls()->Value{
+    json!({"name":CALLS,"description":"Makes several calls of your other tools in one reply. Always available. They are carried out in this order, also if one fails, and all their results come back together. Every reply takes seconds, so put into one whatever does not have to wait for the result of another.",
+        "inputSchema":{"type":"object","properties":{"calls":{"type":"array","items":{"type":"object","properties":{"tool":{"type":"string","description":"The name of the tool"},"arguments":{"type":"object","description":"What it takes"}},"required":["tool","arguments"]}}},"required":["calls"],"additionalProperties":false}})
+}
+/// What is meant as a list or an object comes as a text now and then.
+fn meant(v:&Value)->Value{v.as_str().and_then(|s|serde_json::from_str(s).ok()).unwrap_or_else(||v.clone())}
+/// What is new for the model: the result of the call it waits for, and everything else. `said`: somebody has said something, and
+/// not only a fact has changed. `heard`: it was the person whose work this is.
+pub(super) struct News<'a>{pub result:Option<&'a str>,pub words:&'a str,pub media:&'a [Value],pub said:bool,pub heard:bool}
 /// What a message of the client means for the step under way.
 enum Event{Nothing,Ready,Said,Writes,Calls,Done(String)}
 const LATER:&str="Not carried out, because the person has written something meanwhile. Read that first, then decide again.";
@@ -122,6 +130,8 @@ pub(super) struct Client{
     errors:Option<thread::JoinHandle<Vec<u8>>>,thread:String,turn:String,asked:u64,size:Size,
     /// The calls of the model, the first one has gone out as a step. `late`: it made them before it could read the last words.
     calls:VecDeque<Call>,late:bool,
+    /// The results so far of calls that came as one.
+    results:Vec<Value>,
     /// What it writes at the moment, whether that is a call, and its last words beside a step.
     writing:String,tool:Option<&'static str>,say:String,
     /// What Claude Code itself has kept of the answer: the texts of its messages since the last call. After a break it lets the model go on behind them.
@@ -149,7 +159,7 @@ impl Client{
     }
     fn over(codex:bool,settings:&Value,role:String,tools:Vec<Value>,to:Box<dyn Write+Send>,from:mpsc::Receiver<Value>)->Self{
         Self{codex,settings:settings.clone(),role,tools,held:None,to,from,early:VecDeque::new(),errors:None,thread:String::new(),turn:String::new(),asked:0,
-            size:Size::default(),calls:VecDeque::new(),late:false,writing:String::new(),tool:None,say:String::new(),kept:String::new(),at:0,unread:0,way:cli::Way::default()}
+            size:Size::default(),calls:VecDeque::new(),late:false,results:vec![],writing:String::new(),tool:None,say:String::new(),kept:String::new(),at:0,unread:0,way:cli::Way::default()}
     }
     /// The model waits for the result of a call.
     pub(super) fn waits(&self)->bool{!self.calls.is_empty()}
@@ -205,11 +215,13 @@ impl Client{
         }
     }
 
-    /// The result of the first call that waits for one.
+    /// The result of the first call that waits for one. Those of calls that came as one go back together.
     fn answer(&mut self,text:&str)->Res<()>{
         let Some(call)=self.calls.pop_front()else{return Ok(())};
-        if self.codex{return send(&mut self.to,json!({"id":call.id,"result":{"contentItems":[{"type":"inputText","text":text}],"success":true}}))}
-        self.reply(&call.id,json!({"content":[{"type":"text","text":text}]}))
+        if !self.codex{return self.reply(&call.id,json!({"content":[{"type":"text","text":text}]}))}
+        self.results.push(json!({"type":"inputText","text":text}));
+        if call.more{return Ok(())}
+        send(&mut self.to,json!({"id":call.id,"result":{"contentItems":std::mem::take(&mut self.results),"success":true}}))
     }
     /// To Claude Code, for which we are the server of the tools. `id` holds its request and the number of the message in it.
     fn reply(&mut self,id:&Value,result:Value)->Res<()>{
@@ -223,8 +235,9 @@ impl Client{
             return self.ask(news.words,news.media)
         }
         let mut result=news.result.unwrap_or(if self.calls[0].name=="lab_answer"{"Delivered."}else{UNSEEN}).to_owned();
-        // Facts come with the result. What the model has called beside it stays as good as it was, also if there is a picture.
-        if news.heard||!news.media.is_empty(){self.add(news.words,news.media)?}else if !news.words.is_empty(){result+=&format!("\n\n{}",news.words)}
+        // Facts come with the result, words beside it. What the model has called with it stays as good as it was, unless the
+        // person has said something.
+        if news.said||!news.media.is_empty(){self.add(news.words,news.media)?}else if !news.words.is_empty(){result+=&format!("\n\n{}",news.words)}
         self.answer(&result)?;
         self.late=news.heard;
         Ok(())
@@ -306,7 +319,11 @@ impl Client{
             if msg["method"]=="item/tool/call"&&p["threadId"]==self.thread{
                 // Without a phase the words before it look like an answer.
                 if self.say.is_empty(){self.say=std::mem::take(&mut self.writing)}
-                self.calls.push_back(Call{id:msg["id"].clone(),name:p["tool"].as_str().unwrap_or("").into(),input:p["arguments"].clone()});
+                let all=if p["tool"]==CALLS{meant(&p["arguments"]["calls"]).as_array().cloned().unwrap_or_default()}else{vec![json!({"tool":p["tool"],"arguments":p["arguments"]})]};
+                for (n,c) in all.iter().enumerate(){
+                    self.calls.push_back(Call{id:msg["id"].clone(),name:c["tool"].as_str().unwrap_or("").into(),input:meant(&c["arguments"]),more:n+1<all.len()})
+                }
+                if all.is_empty(){send(&mut self.to,json!({"id":msg["id"],"result":{"contentItems":[{"type":"inputText","text":"calls has to be a list of {tool, arguments}, with at least one."}],"success":false}}))?}
                 return Ok(Event::Nothing)
             }
             // No local tools, approvals, permissions or external inputs.
@@ -317,7 +334,7 @@ impl Client{
             Some(1)=>{
                 send(&mut self.to,json!({"method":"initialized","params":{}}))?;
                 let mut params=json!({"cwd":work()?,"ephemeral":true,"approvalPolicy":"never",
-                    "sandbox":"read-only","environments":[],"dynamicTools":self.tools,"isolatedDynamicTools":true,"baseInstructions":self.role,
+                    "sandbox":"read-only","environments":[],"dynamicTools":self.tools.iter().cloned().chain((self.tools.len()>1).then(calls)).collect::<Vec<_>>(),"isolatedDynamicTools":true,"baseInstructions":self.role,
                     "developerInstructions":"The tools and instructions of Hermes are all there is. Nothing else on this computer is available.",
                     "config":{"project_doc_max_bytes":0,"web_search":"disabled"}});
                 let mut prefs=self.settings.clone();
@@ -376,7 +393,7 @@ impl Client{
                 match m["method"].as_str(){
                     Some("tools/call")=>{
                         let name=m["params"]["name"].as_str().unwrap_or("").to_owned();
-                        self.calls.push_back(Call{id,name,input:m["params"]["arguments"].clone()})
+                        self.calls.push_back(Call{id,name,input:m["params"]["arguments"].clone(),more:false})
                     }
                     Some("initialize")=>self.reply(&id,json!({"protocolVersion":m["params"]["protocolVersion"],"capabilities":{"tools":{}},
                         "serverInfo":{"name":"hermes","version":env!("CARGO_PKG_VERSION")}}))?,
@@ -523,7 +540,9 @@ mod tests{
             // Words that are a mark stand for a picture that comes with the result of a tool.
             let media=if words=="[picture]"{vec![json!({"name":"a.png","mime":"image/png","data":"AAAA"})]}else{vec![]};
             let words=if media.is_empty(){words}else{""};
-            let step=self.client.step(&News{result,words,media:&media,heard:!words.is_empty()&&!words.starts_with('{')},&self.request,&AtomicBool::new(false),2,&|v|all.lock().unwrap().push(v));
+            // A mark in front of them: only a fact has changed, or somebody else has said it.
+            let said=!words.is_empty()&&!words.starts_with('{');
+            let step=self.client.step(&News{result,words,media:&media,said,heard:said&&!words.starts_with('<')},&self.request,&AtomicBool::new(false),2,&|v|all.lock().unwrap().push(v));
             *seen=all.into_inner().unwrap();
             step
         }
@@ -576,6 +595,22 @@ mod tests{
         assert_eq!(away.step(None,"问题",&[&first[..],&back].concat(),&mut seen).unwrap()["value"],"one");
         assert_eq!(seen,[json!({"away":"network"}),json!({"away":""})]);
         assert_eq!(cli::code(&away.step(Some("结果"),"",&[lost],&mut seen).unwrap_err()),"network");
+        // Calls that come as one are steps like any other. Their results go back together, also of one that is not possible,
+        // and when somebody has written in between, the rest waits for what the model says to that.
+        let mut many=Desk::new(true);
+        let together=|id:u64,of:Value|{let mut v=call(id,"");v["params"]["tool"]=json!(CALLS);v["params"]["arguments"]=json!({"calls":of});v};
+        let shell=|s:&str|json!({"tool":"lab_shell","arguments":{"command":s}});
+        assert_eq!(many.step(None,"问题",&[&first[..3],&[together(0,json!([])),together(1,json!(json!([shell("one"),{"tool":"lab_mcp","arguments":{}},{"tool":"lab_shell","arguments":r#"{"command":"two"}"#}]).to_string()))]].concat(),&mut seen).unwrap()["value"],"one");
+        // What somebody else has said comes beside the result, and holds nothing up.
+        assert_eq!(many.step(Some("结果一"),"<room>",&[json!({"id":4,"result":{}})],&mut seen).unwrap()["value"],"two");
+        assert_eq!(many.step(Some("结果二"),"",&[together(2,json!([shell("three"),shell("four")]))],&mut seen).unwrap()["value"],"three");
+        assert_eq!(many.step(Some("结果三"),"停一下",&[json!({"id":5,"result":{}}),on("item/started",json!({"item":{"type":"userMessage"}})),call(3,"five")],&mut seen).unwrap()["value"],"five");
+        let sent=many.sink.sent();
+        assert_eq!(sent[2]["params"]["dynamicTools"].as_array().unwrap().last().unwrap()["name"],CALLS);
+        assert_eq!(sent.iter().filter(|v|v["method"]=="turn/steer").map(|v|v["params"]["input"][0]["text"].as_str().unwrap()).collect::<Vec<_>>(),["<room>","停一下"]);
+        let results:Vec<_>=sent.iter().filter_map(|v|Some((v["id"].as_u64()?,v["result"]["contentItems"].as_array()?.iter().map(|r|r["text"].as_str().unwrap().chars().take(7).collect::<String>()).collect::<Vec<_>>()))).collect();
+        let of=|id:u64,all:&[&str]|(id,all.iter().map(|s|s.chars().take(7).collect::<String>()).collect::<Vec<_>>());
+        assert_eq!(results,[of(0,&["calls has"]),of(1,&["结果一","lab_mcp cannot","结果二"]),of(2,&["结果三",LATER])]);
         // The next question is the next turn of the same thread.
         assert!(!desk.client.waits());
         desk.step(None,"还有吗",&[json!({"id":5,"result":{"turn":{"id":"V"}}}),on("item/completed",json!({"item":{"type":"agentMessage","text":text}})),done],&mut seen).unwrap();
@@ -636,7 +671,11 @@ mod tests{
         let step=desk.step(Some("结果三"),r#"{"sandbox":true}"#,&[call("f",5,"four")],&mut seen).unwrap();
         let sent=desk.sink.sent();
         assert_eq!((&step["value"],sent.len(),text(&sent[0])),(&json!("four"),1,"结果三\n\n{\"sandbox\":true}".into()));
-        // So does a picture that the result brings.
+        // So does what somebody else has said, but it is no part of the result.
+        let step=desk.step(Some("结果"),"<room>",&[call("x",5,"next"),read.clone()],&mut seen).unwrap();
+        let sent=desk.sink.sent();
+        assert_eq!((&step["value"],sent.len(),&sent[0]["message"]["content"][0]["text"],text(&sent[1])),(&json!("next"),2,&json!("<room>"),"结果".into()));
+        // And a picture that the result brings.
         let step=desk.step(Some("结果四"),"[picture]",&[call("g",6,"five"),read.clone()],&mut seen).unwrap();
         let sent=desk.sink.sent();
         assert_eq!((&step["value"],sent.len(),&sent[0]["message"]["content"][1]["type"],text(&sent[1])),(&json!("five"),2,&json!("image"),"结果四".into()));

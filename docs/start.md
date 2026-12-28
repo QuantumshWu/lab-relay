@@ -1,4 +1,4 @@
-# LabTwin 1.7.10
+# LabTwin 1.7.11
 
 用 Mac 的先看[在 Mac 上使用](mac.md)，其余步骤相同。
 

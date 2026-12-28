@@ -185,11 +185,16 @@ CHANGED="这条消息和原来不一样了：发言人改过它，或者它带�
 BACK="发言人已经撤回这条消息，内容不再提供。还没有照它做的就不要再做。已经做了什么，就用一句话说明。什么都没有做，就把回答留空。"
 
 
-async def as_they_stand(messages):
+async def as_they_stand(messages,turn=None):
     """A message counts as it stands in Feishu, with its files. So the robot has a look before the model reads on, before something
-    starts on the PC, now and then while that runs, and before an answer goes out. Without a connection it counts as it came."""
-    from . import inbox
-    if inbox.BOX:await inbox.BOX.renew(messages)
+    starts on the PC, now and then while that runs, and before an answer goes out. Without a connection it counts as it came.
+    `turn`: in a group it also sees what else was said there."""
+    from . import inbox,room
+    if not inbox.BOX:return
+    async def group():
+        try:turn.talk=await room.at(inbox.BOX,turn.chat,turn.first.ctx.get("thread_id") or "").meanwhile(turn.actor)
+        except Exception:log.warning("What was said in the group meanwhile comes later")
+    await asyncio.gather(inbox.BOX.renew(messages),*([group()] if turn and turn.channel=="group" else []))
 
 
 def look_again(turn,most=float("inf")):
@@ -197,14 +202,28 @@ def look_again(turn,most=float("inf")):
     with delivery.GUARD:
         waiting=[] if turn.finishing else turn.open()
         if not turn.loop or not waiting:return
-        if not turn.looks or turn.looks.done():turn.looks=asyncio.run_coroutine_threadsafe(as_they_stand(waiting),turn.loop)
+        if not turn.looks or turn.looks.done():turn.looks=asyncio.run_coroutine_threadsafe(as_they_stand(waiting,turn),turn.loop)
     until=time.monotonic()+most
     while not turn.cancelled and time.monotonic()<until and not concurrent.futures.wait([turn.looks],.25).done:turn.alive=time.monotonic()  # A new picture takes a moment.
 
 
+def beside(result="",**_):
+    """Runs after every tool (lab_shell.py). What was said in the group meanwhile is stored with its result, whatever that is. It
+    is no word of the person who waits for the answer. So nothing that the model has asked for is held back for it. It is not what
+    the tool has returned either: provider.py takes them apart."""
+    try:turn=delivery.find(office.identity())
+    except office.Problem:turn=None
+    if not turn or turn.finishing or turn.cancelled or turn.channel!="group" or not isinstance(result,str):return None
+    look_again(turn,1);turn.looked=True
+    talk,turn.talk=turn.talk,None
+    said=talk and talk()
+    return f"{result}\n\n{said}" if said else None
+
+
 def take(turn):
     """What is new, as a row of the conversation in the words of Hermes."""
-    look_again(turn,1)
+    if turn.looked:turn.looked=False
+    else:look_again(turn,1)
     with delivery.GUARD:
         new=[] if turn.finishing else fresh(turn)
         for m in new:m.seen=True

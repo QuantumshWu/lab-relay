@@ -149,8 +149,8 @@ fn provider(kind:&str,custom:&str,settings:&Value,role:&str,hands:bool)->Res<Com
         }
         for config in ["project_doc_max_bytes=0",r#"web_search="disabled""#,"skills.include_instructions=false",
             "skills.bundled.enabled=false",
-            // Otherwise it leaves out the middle of a long result and tells nobody.
-            "tool_output_token_limit=200000"]{
+            // Otherwise it leaves out the middle of a long result and tells nobody. One can hold the results of several calls.
+            "tool_output_token_limit=1000000"]{
             cmd.args(["-c",config]);
         }
         // A locally configured API endpoint stays in the client. Do not pass
@@ -287,7 +287,8 @@ fn step(kind:&str,custom:&str,settings:&Value,request:&Value,closed:&AtomicBool,
     // else are words.
     let mut rows=messages.clone();
     let result=if session.client.waits(){rows.iter().rposition(|m|m["role"]=="tool"&&m["name"].is_null()).map(|n|rows.remove(n))}else{None};
-    let heard=rows.iter().any(|m|m["role"]=="user");
+    let from=|who:&str|rows.iter().any(|m|m["role"]==who);
+    let (said,heard)=(from("user")||from("developer"),from("user"));
     let mut news=json!({});
     if !rows.is_empty(){news["messages"]=json!(rows)}
     for (key,v) in told.as_object().unwrap(){
@@ -299,7 +300,7 @@ fn step(kind:&str,custom:&str,settings:&Value,request:&Value,closed:&AtomicBool,
     // Of a sub-agent nothing is shown but that it waits for the way to the model.
     let shown=|news:Value|if request["live"]==true&&(!learn&&request["coder"].is_null()||!news["away"].is_null()){preview(news)};
     let seconds=request["seconds"].as_u64().unwrap_or(SECONDS).min(SECONDS);
-    let news=live_model::News{result,words:&words,media,heard};
+    let news=live_model::News{result,words:&words,media,said,heard};
     let mut answer=session.client.step(&news,request,closed,seconds,&shown)?;
     // The gateway plans the summary of a long conversation with it.
     if let Some(size)=session.client.size(){answer["usage"]=size}

@@ -437,10 +437,18 @@ def row(item):
     return {"role":item.get("role"),"content":text.strip("\n")}
 
 
+def rows_of(item):
+    """What people have said meanwhile is stored behind the result of a tool (live.beside). For the model it is a row of its own: it
+    does not come from the tool. A result is JSON in one line and holds nothing that looks like it."""
+    r=row(item)
+    text,mark,said=r["content"].partition("\n\n<room ") if r["role"]=="tool" else (r["content"],"","")
+    return [{**r,"content":text},{"role":"developer","content":mark.strip()+" "+said}] if mark else [r]
+
+
 def convert(body):
     """The conversation, what the model may do, and whether it can answer without ending the turn."""
     # Do not forward optional SDK fields, raw headers, identities or paths.
-    rows=[r for r in map(row,body.get("messages",[])) if r["content"] and r["role"] in ("system","developer","user","assistant","tool")]
+    rows=[r for m in body.get("messages",[]) for r in rows_of(m) if r["content"] and r["role"] in ("system","developer","user","assistant","tool")]
     if not rows:
         raise ValueError("empty prompt")
     tools = {f.get("name"): f for t in body.get("tools") or [] if (f := t.get("function"))}
