@@ -304,7 +304,7 @@ class Talk:
             f"和你说话的人：{name}（open_id {self.who}）{chief}。",
             (f"你们在群{where}（chat_id {self.chat}）"+(f"的一个话题里（thread_id {self.thread}）" if self.thread else "里")+"。群里其他人说的话在 <room> 里。" if self.group else f"你们在单独聊天（chat_id {self.chat}）。"),
             f"消息里的时间是当地时间（UTC{attachments.local(time.time()):%z}）。",
-            *["<room> 里名字后面带（你）的，是你自己说的。带 om_ 编号的图片、文件和转发记录没有下载，用 lark-cli 可以取。"]*self.group,
+            *["<room> 里名字后面带（你）的，是你自己说的；带（问你）的，是别人对你说的，你在和那个人的另一个对话里答复。带 om_ 编号的图片、文件和转发记录没有下载，用 lark-cli 可以取。"]*self.group,
             "你写的话显示为飞书卡片，能显示 Markdown 和表格。$$ 公式 $$ 显示成单独一行的图，行内的 $ 公式 $ 和表格里的公式只显示源码。![说明](路径) 在原处显示工作文件夹里的图片。",
             "/knowledge 里每条经验一个文件，目录是 /knowledge/index.md。"+robot.learner.index(6000)]
         try:soul=Path("/opt/data/SOUL.md").read_text("utf8").strip()
@@ -590,7 +590,7 @@ class Talk:
             if not self.robot.may(self.who,self.chat,self.group) and not self.stopping:  # The owner has taken the right away meanwhile.
                 self.drop()
                 await self.halt()
-            if self.group and self.turn and self.there and now-self.heard_at>10 and self.robot.rooms.at(self.chat,self.thread).stirred>self.heard_at:spawn(self.overhear())
+            if self.group and self.turn and self.there and now-self.heard_at>10 and self.robot.rooms.at(self.chat,self.thread).clear>self.heard_at:spawn(self.overhear())
             await asyncio.gather(*(self.robot.delivery.status(m,*self.view(m)) for m in [*self.line,*self.open.values(),*self.typed] if not (self.loose(m) and now-m.started<GO)))
             await asyncio.sleep(.9)
 
