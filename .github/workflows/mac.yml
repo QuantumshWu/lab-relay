@@ -98,6 +98,7 @@ jobs:
       - name: The image of a trial
         if: env.LABTWIN_TRIAL_IMAGE != ''
         run: |
+          docker buildx create --use
           python3 -B tools/image.py build "$LABTWIN_TRIAL_IMAGE"
           mkdir image
           docker save "$LABTWIN_TRIAL_IMAGE" | zstd -T0 -q -o image/image.tar.zst
