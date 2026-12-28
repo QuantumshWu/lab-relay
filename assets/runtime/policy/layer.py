@@ -334,29 +334,10 @@ class Changes:
                 if exc.errno!=errno.ENOTEMPTY:raise
                 self.conflicts[path]={"reason":"新版目录非空，保留新增文件"}
         for path,item in sorted(self.tree.items(),key=lambda x:x[0].count("/")):
-            kind=item["kind"]
-            if kind=="missing":continue
-            check_parents(path,True)
-            try:directory=stat.S_ISDIR(os.lstat(path).st_mode)
-            except FileNotFoundError:directory=False
-            if directory and kind!="directory":os.rmdir(path)
-            if not directory:
-                try:os.unlink(path)
-                except FileNotFoundError:pass
-            if kind=="directory":
-                if not directory:os.mkdir(path)
-            elif kind=="link":os.symlink(item["link"],path)
-            elif kind=="file":
-                with regular(self.blob(item["hash"])) as src,open(path,"xb") as dst:
-                    shutil.copyfileobj(src,dst,1024*1024)
-            else:raise ValueError("Unsupported checkpoint entry")
-            os.chown(path,item["uid"],item["gid"],follow_symlinks=False)
-            if kind!="link":
-                os.chmod(path,item["mode"])
-                for key,val in item.get("attrs",{}).items():
-                    if key.startswith("user.") or key=="security.capability":
-                        os.setxattr(path,key,base64.b64decode(val,validate=True))
-            os.utime(path,ns=(item["mtime"],item["mtime"]),follow_symlinks=False)
+            if item["kind"]=="missing":continue
+            # One that has no place in this image does not keep the others back, nor `sudo`, by which it can be repaired.
+            try:self.bring(path,item)
+            except (OSError,ValueError) as e:self.conflicts[path]={"reason":f"没有放回：{e}"}
         # A package with a user of its own changes these lists. The users of this image are in them all the same.
         for path in ACCOUNTS:
             lines=Path(path).read_bytes().splitlines()
@@ -365,7 +346,34 @@ class Changes:
             if missing:Path(path).write_bytes(b"\n".join(lines+missing)+b"\n")
         # Which libraries and TeX files there are is in lists of their own. They are written anew, for this image with these changes.
         if self.tree:
-            for program in ("ldconfig","mktexlsr"):subprocess.run([program],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=60)
+            for program in ("ldconfig","mktexlsr"):
+                # An owner may have taken one of them away.
+                try:subprocess.run([program],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=60)
+                except (OSError,subprocess.SubprocessError):pass
+
+    def bring(self,path,item):
+        kind=item["kind"]
+        check_parents(path,True)
+        try:directory=stat.S_ISDIR(os.lstat(path).st_mode)
+        except FileNotFoundError:directory=False
+        if directory and kind!="directory":os.rmdir(path)
+        if not directory:
+            try:os.unlink(path)
+            except FileNotFoundError:pass
+        if kind=="directory":
+            if not directory:os.mkdir(path)
+        elif kind=="link":os.symlink(item["link"],path)
+        elif kind=="file":
+            with regular(self.blob(item["hash"])) as src,open(path,"xb") as dst:
+                shutil.copyfileobj(src,dst,1024*1024)
+        else:raise ValueError("Unsupported checkpoint entry")
+        os.chown(path,item["uid"],item["gid"],follow_symlinks=False)
+        if kind!="link":
+            os.chmod(path,item["mode"])
+            for key,val in item.get("attrs",{}).items():
+                if key.startswith("user.") or key=="security.capability":
+                    os.setxattr(path,key,base64.b64decode(val,validate=True))
+        os.utime(path,ns=(item["mtime"],item["mtime"]),follow_symlinks=False)
 
     def look(self):
         """How the system is now. What differs from it later is a change."""

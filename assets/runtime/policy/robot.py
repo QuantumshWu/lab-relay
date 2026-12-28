@@ -109,6 +109,7 @@ class Robot:
         elif time.time()-m.created/1000>OLD:spawn(self.delivery.answer(m,LATE,failed=True)) if m.asked else self.delivery.close(m)
         else:
             m.again=m.tries>0
+            self.rooms.welcome(m.event)  # The organisation of its author is known again.
             self.begin(m)
 
     async def leave(self):

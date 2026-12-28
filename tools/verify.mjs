@@ -19,7 +19,7 @@ const tests={
     test_feishu:['11 s','what Feishu gets and gives, a scan, the permissions, against a made-up Feishu'],
     test_rights:['2 s','who may read and do what in Feishu, and the ways round that'],
     test_robot:['13 s','one message, one card, one answer; words, edits, stop, files, many at once'],
-    test_breaks:['14 s','a kill, a restart, a lost link to Feishu, the program or the model, and the inbox of 1.7.13'],
+    test_breaks:['15 s','a kill, a restart, a lost link to Feishu, the program or the model, damaged files, and the inbox of 1.7.13'],
     test_room:['12 s','groups: when it speaks, and what it knows of the talk'],
     test_learning:['5 s','shared experience: evidence, removal, nothing lost'],
     test_cards:['1 s','tables, formulas and long answers'],
@@ -42,9 +42,10 @@ const tests={
   },
   'The real window on a desktop that nobody sees. Only on the PC that builds the Windows version':{
     window_probe:['15 s','title bar, size, two windows',exe],
-    journey:['50 s','an assistant sets a robot up, is stopped and goes on'],
+    journey:['22 s','an assistant sets a robot up, is stopped and goes on'],
     chooser:['16 s','choice of the client, its model and effort'],
     study:['14 s','memories and pasted notebooks become chapters, which a robot gets','claude','--all'],
+    'study:chats':['19 s','of the chats only the chosen ones are read','claude'],
   },
   'By hand, with Docker':{
     desk:['12 s','one conversation in a real container with the real Claude Code, whose model is scripted'],
@@ -61,10 +62,10 @@ if(names[0]==='--list'){
   const unknown=names.filter(n=>!all[n])
   if(unknown.length)throw Error('Not in the list: '+unknown.join(', '))
   for(const name of names){
-    const args=all[name].slice(2)
+    const args=all[name].slice(2),file='tests/'+name.split(':')[0]
     if(args.includes(''))throw Error('Set LABRELAY_CLAUDE_TEST to the Claude Code of this PC')
-    if(name.endsWith('.mjs'))run(process.execPath,['tests/'+name,...args])
-    else run(process.env.LABTWIN_PYTHON||'python',['-B','-u','tests/'+name+'.py',...args])
+    if(name.endsWith('.mjs'))run(process.execPath,[file,...args])
+    else run(process.env.LABTWIN_PYTHON||'python',['-B','-u',file+'.py',...args])
   }
 }else{
   if(JSON.parse(run(exe,['--image-info'],{stdio:'pipe',encoding:'utf8'})).teamInvite!==false||readFileSync(exe).includes('LT.TeamInvite.v1'))

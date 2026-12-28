@@ -236,6 +236,7 @@ impl Desk{
     thread::sleep(Duration::from_millis(900));
     robot.rights(json!({"sandbox":true}));
     desk.hands.limit(Reach::Nothing);
+    desk.hands.end();  // Nor does it end with its desk.
     let (said,end)=desk.end(id);
     assert!(end["code"]==0&&said.contains(r#"moved {"mm":2,"to":"\u6837\u54c1"}"#),"{end} {said}");
     robot.rights(guest);

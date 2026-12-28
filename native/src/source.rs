@@ -10,7 +10,7 @@ type Res<T>=Result<T,String>;
 const OLD_CODEX:&str="Codex 版本过旧。请在运行 LabTwin 的电脑上更新到 0.179.0 或更新版本。";
 const STOPPED:&str="本轮生成已停止。";
 /// For the model, in the place of what its program does not take.
-const DEAF:&str="（当前的 Claude 助手听不了语音，请如实告诉发言人，并请对方改发文字）";
+const DEAF:&str="（当前的 Claude 助手听不了语音）";
 const BLIND:&str="(A PDF is here, which this model cannot open directly. Get its text, or its pages as pictures, with a command.)";
 /// So long a program may take for what does not need the model.
 const ACCEPT:Duration=Duration::from_secs(60);
@@ -112,10 +112,11 @@ fn items(said:&[&Said])->Vec<Value>{
 
 /// The newest models of Codex make one call in a reply, so this one holds several. The desk gets them as calls of one message, like those of
 /// Claude, and carries them out together.
+/// Its fields are named as in every call: with `tool` for the name, the model mostly wrote `name` all the same.
 const SEVERAL:&str="several_calls";
 fn several()->Value{
     json!({"type":"function","name":SEVERAL,"description":"Makes several calls of your other tools in one reply, also of the same tool. All their results come back together. Every reply takes seconds, so put into one whatever does not have to wait for the result of another.",
-        "inputSchema":{"type":"object","properties":{"calls":{"type":"array","items":{"type":"object","properties":{"tool":{"type":"string","description":"The name of the tool"},"arguments":{"type":"object","description":"What it takes"}},"required":["tool","arguments"]}}},"required":["calls"],"additionalProperties":false}})
+        "inputSchema":{"type":"object","properties":{"calls":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string","description":"The name of the tool"},"arguments":{"type":"object","description":"What it takes"}},"required":["name","arguments"]}}},"required":["calls"],"additionalProperties":false}})
 }
 /// The calls that one call of Codex stands for: id, number among several, name, arguments.
 fn calls(id:&Value,name:&Value,input:&Value)->Vec<(String,usize,String,Value)>{
@@ -124,7 +125,7 @@ fn calls(id:&Value,name:&Value,input:&Value)->Vec<(String,usize,String,Value)>{
     // What is meant as a list or an object comes as a text now and then.
     let meant=|v:&Value|v.as_str().and_then(|s|serde_json::from_str(s).ok()).unwrap_or_else(||v.clone());
     meant(&input["calls"]).as_array().into_iter().flatten().enumerate()
-        .map(|(n,c)|(format!("{id}-{}",n+1),n+1,for_desk(&c["tool"]),meant(&c["arguments"]))).collect()
+        .map(|(n,c)|(format!("{id}-{}",n+1),n+1,for_desk(&c["name"]),meant(&c["arguments"]))).collect()
 }
 
 /// The message for the desk, in the events of the Messages API. After a break the program can need several of its own for it.
@@ -256,7 +257,9 @@ impl<'a> Ask<'a>{
     fn codex(&self,cmd:&mut Command){
         if self.search.is_some(){
             // A thread that is kept apart has no search of its own. So this is a run without the owner's settings and servers, for one question.
-            cmd.args(["exec","--json","--ignore-user-config","--ephemeral","--skip-git-repo-check","--sandbox","read-only","-c",r#"web_search="live""#]);
+            cmd.args(["exec","--json","--ignore-user-config","--ephemeral","--skip-git-repo-check","-c",r#"web_search="live""#,
+                // The model still has a tool that opens files, and what that refuses tells about them. Here it reaches none.
+                "-c",r#"default_permissions="search""#,"-c",r#"permissions.search.filesystem={":root"="none"}"#]);
             let mut prefs=self.settings.clone();
             prefs["model"]=json!(chosen(&prefs));
             preferences::command(cmd,"codex",&prefs,false)
@@ -453,7 +456,7 @@ impl Program{
         match msg["method"].as_str(){
             Some("item/tool/call")=>{
                 let all=calls(&p["callId"],&p["tool"],&p["arguments"]);
-                if all.is_empty(){self.send(&json!({"id":msg["id"],"result":{"contentItems":[{"type":"inputText","text":"calls has to be a list of {tool, arguments}, with at least one."}],"success":false}}))?}
+                if all.is_empty(){self.send(&json!({"id":msg["id"],"result":{"contentItems":[{"type":"inputText","text":"calls has to be a list of {name, arguments}, with at least one."}],"success":false}}))?}
                 for (id,n,..) in all{self.calls.insert(id,Some(json!([msg["id"],n])));}
                 return Ok(true)
             }
@@ -994,7 +997,7 @@ mod tests{
         assert_eq!(start["dynamicTools"].as_array().unwrap().iter().map(|t|t["name"].as_str().unwrap()).collect::<Vec<_>>(),["Bash","mcp-labtwin__reply",SEVERAL]);
         let reply=json!({"type":"tool_use","id":"0","name":"mcp__labtwin__reply","input":{}});
         let mut said=json!([turn("user",json!("old")),turn("assistant",json!([words("so"),reply])),turn("user",json!([result("0","r0")])),turn("assistant",json!("yes")),turn("user",json!("question"))]);
-        let many=json!({"calls":[{"tool":"Bash","arguments":{"command":"x"}},{"tool":"mcp-labtwin__reply","arguments":"{\"command\":\"y\"}"}]});
+        let many=json!({"calls":[{"name":"Bash","arguments":{"command":"x"}},{"name":"mcp-labtwin__reply","arguments":"{\"command\":\"y\"}"}]});
         let (end_of,told)=rig.ask(&said,&[ok(3,json!({})),ok(4,json!({"turn":{"id":"U"}})),says("I look."),calls(0,"c",SEVERAL,many),used()]);
         assert_eq!((end_of,told),(Ok(()),vec!["I look.".into(),r#"Bash c-1 {"command":"x"}"#.into(),r#"mcp__labtwin__reply c-2 {"command":"y"}"#.into(),
             r#"tool_use {"cache_creation_input_tokens":0,"cache_read_input_tokens":15,"input_tokens":5,"output_tokens":7}"#.into()]));
@@ -1041,7 +1044,7 @@ mod tests{
         let mut cmd=Command::new("codex");
         ask.codex(&mut cmd);
         let args:Vec<_>=cmd.get_args().map(|a|a.to_str().unwrap()).collect();
-        assert!(args[0]=="exec"&&args.contains(&"--ignore-user-config")&&args.contains(&"read-only")&&args.contains(&"shell_tool"));
+        assert!(args[0]=="exec"&&args.contains(&"--ignore-user-config")&&args.contains(&r#"default_permissions="search""#)&&args.contains(&"shell_tool"));
     }
 
     /// The lines of a desk over stdin and stdout, answered by the real program of this PC. For trials by hand, with LABTWIN_SOURCE = the settings.

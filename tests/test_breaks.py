@@ -20,6 +20,27 @@ async def killed():
 
 
 @case
+async def member():
+    """Somebody may ask because of the organisation, which Feishu names with every message. After a break nobody has to wait until Feishu names it again."""
+    async with robot() as r:
+        p=r.person("member");m,d,l=await p.begin("长任务");d.begun(l);d.text("一半");await r.shows(m,"一半")
+        await r.kill();r.feishu.fail(r"im/v1/messages$",99,method="GET",code=0,delay=8);await r.start();await r.connect()
+        d=await p.desk(5);await d.says("做完了。",await d.next(text="刚才中断过"));await r.says(m,"做完了。",5)
+
+
+@case
+async def promised():
+    """Work goes on after the answer, by the brain or typed. If it is cut off, the person hears of it, from the next run if need be. What came to its end is not spoken of."""
+    async with robot() as r:
+        p,q=r.person("kept"),r.person("typed");below=lambda mid,text:sum(text in r.words(x) for x in r.answers(mid))
+        m,d,l=await p.begin("在后台做");d.begun(l);d.done("在后台做了。",open=1);await r.says(m,"在后台做了。");c=q.say("!bg make");await (await q.desk()).next("run");await until(lambda:"已提交后台任务" in r.card(c),5)
+        await r.kill();await r.start();await r.connect();await until(lambda:below(m,"中断了，没有做完")==below(c,"中断了，没有做完")==1,10,"what was cut off")
+        m=p.say("再来");d=await p.desk();d.begun(await d.next());d.done("又在后台做。",open=1);await r.says(m,"又在后台做。");d.gone("out of memory");await until(lambda:below(m,"中断了，没有做完")==1,10,"the end of the container")
+        m=p.say("第三次");d=await p.desk();d.begun(await d.next());d.done("还在后台做。",open=1);await r.says(m,"还在后台做。");d.begun({"n":[]});d.done("做完了。");await until(lambda:below(m,"做完了。")==1,5)
+        await r.kill();await r.start();await r.connect();await asyncio.sleep(1.5);same(below(m,"中断"),0)
+
+
+@case
 async def program_gone():
     """The desktop program is gone and comes back. The desk goes on, and both sides get what the other one has said meanwhile, once."""
     async with robot("talk=5") as r:
@@ -48,6 +69,7 @@ async def model_gone():
         m,d,l=await p.begin();d.begun(l);d.done("not signed in",why="login");await r.shows(m,"Codex 还没有登录");a=q.say("我也来");await r.shows(a,"Codex 还没有登录")
         why[0]="quota";b=q.say("再来");await r.shows(m,"usage limit reached");why[0]="";c=q.say("还是我");l=await d.next();assert "中断" in l["text"];await d.says("你好！",l);await r.says(m,"你好！")
         e=await q.desk();await e.says("好。",*[await e.next() for _ in range(3)]);await r.says(a,"好。");await r.says(b,"上面");await r.says(c,"上面")
+        r.send({"source":"claude"});m=p.say(kind="audio",content={"file_key":r.feishu.put("",b"OggS"),"duration":3000});await d.says("请写给我。",await d.next(text="听不了语音"));await r.says(m,"请写给我。")
 
 
 @case
@@ -77,6 +99,31 @@ async def crowded():
     async with robot("talk.MOST=1","talk.REST=.5","talk=10") as r:
         a,b=r.person("a"),r.person("b");m,d,l=await a.begin("启动服务");await asyncio.sleep(.2);d.begun(l);d.done("在跑。",open=1);await r.says(m,"在跑。");x=b.say("还有我");await d.next("leave");d.gone();await (await b.desk()).says("好。");await r.says(x,"好。")
         await until(lambda:any("后台运行的任务已经结束" in r.words(y) for y in r.answers(m)),5,"its person is told")
+
+
+@case
+async def early():
+    """/stop and /new at moments that are easily forgotten: in the queue for a desk, while the desk is being opened, in the middle of the work, and twice at once."""
+    async with robot("talk.MOST=1") as r:
+        a,b=r.person("a"),r.person("b");m,d,l=await a.begin("长任务");d.begun(l);x=b.say("要等吗？");await r.shows(x,"排队");s=b.say("/stop");await r.says(x,"已取消");await r.says(s,"已取消");assert not r.finished(m)
+        d.done("好了。");await r.says(m,"好了。");x=b.say("现在呢？");await d.next("leave");d.gone();e=await b.desk();l=await e.next(text="现在呢");assert "要等吗" not in l["text"];await e.says("在。",l);await r.says(x,"在。")
+        send,held=r.send,[];r.send=lambda l:held.append(l) if l.get("ok")=={} else send(l);m=a.say("太早了");await e.next("leave");e.gone();d=await a.desk();s=a.say("/stop");await r.says(m,"已取消");await r.says(s,"已取消")
+        r.send=send;[send(l) for l in held];await d.quiet(1);m=a.say("这次可以");l=await d.next(text="这次可以");assert "太早了" not in l["text"];d.begun(l)
+        n=a.say("/new");await d.next("stop");d.done("",stopped=True);await d.next("new");await r.says(m,"已停止");await r.says(n,"新的对话");m=a.say("还认识我吗？");l=await d.next();assert "中断" not in l["text"];d.begun(l)
+        s,t=a.say("/stop"),a.say("/stop");await d.next("stop");d.done("",stopped=True);await r.says(m,"已停止");await r.says(s,"已停止")
+        if (l:=await asyncio.wait_for(d.lines.get(),10))["do"]=="stop":d.done("",stopped=True)
+        else:await d.says("没有在做的事。",l)
+        await until(lambda:r.finished(t),10,"the second /stop is answered")
+
+
+@case
+async def broken():
+    """Both databases are damaged: the robot starts, answers, and keeps the old files."""
+    r=Rig();files=[r.folder/f"labtwin-{n}.sqlite3" for n in ("inbox","learning")]
+    for f in files:f.write_bytes(b"SQLite format 3\0"+os.urandom(9000))
+    await r.up()
+    try:m,d,l=await r.person("b").begin();await d.says("在。",l);await r.says(m,"在。");assert all(f.with_suffix(".broken").exists() for f in files)
+    finally:await r.down()
 
 
 @case

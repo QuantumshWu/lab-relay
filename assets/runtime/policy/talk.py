@@ -36,6 +36,7 @@ DOING={"Bash":"正在运行命令","Read":"正在看文件","Glob":"正在找文
        "WebSearch":"正在上网查","WebFetch":"正在看网页","Agent":"子 agent 正在工作","Task":"子 agent 正在工作","Skill":"正在看操作说明","mcp__labtwin__reply":"正在答复"}
 STOPPED="已停止。已经完成的操作不会撤销。"
 ELSEWHERE="已经在别的程序里开始的事，例如仪器正在做的扫描，可能还在继续，要停它请直接说。"
+CUT_OFF="还在后台运行的任务中断了，没有做完。还需要的话请再说一次。"
 CROWDED="机器人的位置不够了，而这里很久没有动静，所以还在后台运行的任务已经结束。还需要的话请再说一次。"
 GONE="这条消息已撤回，没有继续。已经完成的操作不会撤销。"
 ABOVE="已在上面的回答里一并答复。"
@@ -61,7 +62,6 @@ class Turn:
         self.stage=self.away=""
         self.files=[]  # They go with the answer.
         self.parts={}
-        self.outside=False  # It has used an MCP server of the PC. What that has begun in another program goes on without it.
         self.out=""  # The last that its programs have printed, for the learner.
 
 
@@ -79,6 +79,8 @@ class Talk:
         self.opening=asyncio.Lock()
         self.links=0  # The connection by which the desk was opened.
         self.background=0  # What still runs in the desk after the last turn.
+        self.outside=False  # It has used an MCP server of the PC. What that has begun in another program goes on without the desk.
+        self.pledge=None  # What is said below the last message if that is cut off.
         self.failures=0
         self.trouble=""  # Why the desk cannot be opened.
         self.stopping=False
@@ -183,7 +185,7 @@ class Talk:
     def text(self,m):
         """As the brain reads it."""
         if m.lines is not None:m.before,m.after=self.robot.rooms.of(m).news(m)
-        facts=["刚才中断过。这条消息还没有得到回答，之前为它写的内容对方没有收到。"]*m.again+["发言人改过这条消息，现在是这样。照原来写的回答没有发出。"]*m.edited
+        facts=["刚才中断过。这条消息还没有得到回答，"+("用 reply 发出的对方已经收到，别的没有收到。" if m.told else "之前为它写的内容对方没有收到。")]*m.again+["发言人改过这条消息，现在是这样。照原来写的回答没有发出。"]*m.edited
         first=next((x for x in (self.turn and self.turn.first,*self.open.values()) if x and not x.quiet),None)  # The brain's own words are on its card.
         if m.quiet:facts.append("这句话在群里，没有人在等你的回答。你最后写的话不会发出去，用 reply 发的才会。")
         elif first is not m:facts.append(f"消息 {first.n} 还没有答复完，你直接写的文字都显示在它的卡片上。这条消息有自己的卡片，上面只显示你用 reply（to={m.n}）发的内容。")
@@ -203,7 +205,7 @@ class Talk:
                     self.line.remove(m)
                     after.also,m.also=[*m.also,m,*after.also],[]
                 else:await either(None if after else GO-time.monotonic()+m.started,self.more)
-            elif self.talks.trouble:await self.more.wait()
+            elif self.talks.trouble or self.stopping:await self.more.wait()
             elif not self.there:await self.at_desk()
             else:
                 self.line.remove(m)
@@ -256,13 +258,20 @@ class Talk:
                 self.failures+=1
                 if not isinstance(e,Refusal):log.warning("The folder of a conversation is not there: %s",type(e).__name__)
                 if not isinstance(e,Refusal) or not self.talks.lost(e.why,str(e)):self.trouble=str(e) if isinstance(e,Refusal) else "工作文件夹暂时打不开，稍后会自动接着做"
-                if self.desk:self.desk.over()
+            finally:
+                if self.desk and not self.desk.opened:self.desk.over()
 
     def left(self,why):
         """The desk is gone, whatever the reason."""
         mine,self.open=list(self.open.values()),{}
         # What a break of the connection has ended, or the PC, is not the fault of a message.
         fault=self.robot.program.up.is_set() and self.robot.program.links==self.links
+        if why and fault and mine and not any(m.seen for m in mine):  # It has ended before the brain could begin.
+            self.failures+=1
+            self.trouble,fault=why.rstrip("。")+"。稍后会自动再试",False
+        pledge,self.pledge=self.pledge,None
+        if pledge and self.stopping:self.robot.inbox.close(pledge)
+        elif pledge and not self.talks.down:spawn(self.robot.delivery.deliver(pledge))
         self.desk=self.turn=self.leaving=None
         self.background=0
         self.talks.desks.discard(self)
@@ -273,6 +282,11 @@ class Talk:
             else:self.back(m,fault)
         self.halted.set()
         self.wake()
+
+    def promise(self):
+        """Work goes on after the answer. Whatever cuts it off, the person hears of it, from the next run if need be."""
+        if self.background and self.last and not self.last.quiet:self.pledge=self.pledge or self.robot.inbox.besides(self.last,{"text":CUT_OFF,"files":[]})
+        elif self.pledge:self.pledge=self.robot.inbox.close(self.pledge)
 
     def back(self,m,fault=False):
         """It has to be given to the brain once more. `fault`: maybe it is the reason why that is so."""
@@ -292,7 +306,7 @@ class Talk:
 
     async def leave(self):
         self.leaving=asyncio.current_task()
-        if self.background and self.last and not self.last.quiet:self.beside(self.last,CROWDED,[],{})
+        if self.pledge:self.pledge.answer["text"]=CROWDED
         await self.desk.leave()
 
     async def about(self):
@@ -320,6 +334,7 @@ class Talk:
         if on=="begun":
             self.failures,self.trouble=0,""
             self.turn=Turn(self.last)
+            if not self.background:self.outside=False
         if on not in ("begun","read","text","step","compacting","away","call","done"):return
         turn=self.turn=self.turn or Turn(self.last)
         if on in ("begun","read"):
@@ -339,7 +354,7 @@ class Talk:
                 turn.said,turn.text=turn.text or turn.said,""
                 tool=str(line.get("tool") or "")
                 turn.steps[line.get("id")]=tool,str(line.get("about") or "")
-                turn.outside|=tool.startswith("mcp__") and not tool.startswith("mcp__labtwin__")
+                self.outside|=tool.startswith("mcp__") and not tool.startswith("mcp__labtwin__")
         elif on=="compacting":turn.stage="" if line.get("over") else "正在整理较长的对话"
         elif on=="away":turn.away=AWAY.get(line.get("why"),"")
         elif on=="call":spawn(self.call(turn,self.desk,line))
@@ -362,6 +377,7 @@ class Talk:
         if line.get("stopped"):
             mine,self.open=list(self.open.values()),{}
             for m in mine:spawn(self.tell(m,STOPPED))
+            self.promise()
             self.halted.set()
             return
         mine=[self.open.pop(m.n) for m in list(self.open.values()) if m.seen]
@@ -377,6 +393,7 @@ class Talk:
             else:spawn(self.finish(m,"" if m.told else m.aside or ABOVE))
         if not turn.first and not first and turn.last and not turn.last.quiet and (text or turn.files):self.beside(turn.last,text,turn.files,turn.parts)
         self.last=first or turn.first or self.last
+        self.promise()
 
     async def finish(self,m,text,files=(),parts=None,failed=False):
         """The answer to a message, unless that reads otherwise by now."""
@@ -485,6 +502,7 @@ class Talk:
             await either(10,self.halted)
             if not self.halted.is_set():self.desk.close()
         self.stopping=False
+        self.more.set()
 
     def drop(self):
         """What the brain does not have yet is not done at all."""
@@ -496,7 +514,7 @@ class Talk:
 
     async def stop(self,m):
         """/stop does not wait for the model."""
-        before,outside=self.drop(),self.turn and self.turn.outside
+        before,outside=self.drop(),self.outside and (self.turn or self.background)
         if self.busy or self.background:
             await self.halt()
             await self.tell(m,STOPPED+ELSEWHERE*bool(outside))
@@ -536,6 +554,7 @@ class Talk:
             self.typed.append(m)
             while not self.there:await self.at_desk()
             self.desk.say(do="new")
+            self.quoted.clear()
             return "已经开始新的对话，前面说过的不再带入。文件夹里的文件都还在。"
         if name=="!run":
             if not rest:return "在 !run 后面输入要执行的 Bash 命令。"
@@ -568,13 +587,15 @@ class Talk:
     async def job(self,m,ident,command):
         """Its result comes below the command, whenever that is."""
         job=self.jobs[ident]
+        more=self.robot.inbox.besides(m,{"text":f"任务 {ident} 中断了，没有做完。需要的话请再发一次。","files":[]})  # If the next run finds it.
         try:
             job["output"]=shown(await self.run(command,3600))
             job["state"]="已完成"
         except asyncio.CancelledError:job["state"]="已停止"
         except (Broken,OSError,Refusal,Problem) as e:job.update(state="失败",output=str(e) if isinstance(e,(Refusal,Problem)) else "和工作环境的连接断了。请先核对已有的结果。")
         job["task"]=None
-        if job["state"]!="已停止":self.beside(m,f"任务 {ident} · {job['state']}\n{job['output']}",[],{})
+        if job["state"]=="已停止":self.robot.inbox.close(more)
+        else:await self.robot.delivery.answer(more,f"任务 {ident} · {job['state']}\n{job['output']}")
         while len(self.jobs)>20 and (old:=next((i for i,j in self.jobs.items() if not j["task"]),None)):del self.jobs[old]
 
     # --- The cards ---

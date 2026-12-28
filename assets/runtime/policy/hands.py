@@ -38,8 +38,8 @@ def hand(what,**more):
     """Hands it over together with our own input and output, so what runs there reads and writes in our place."""
     link=socket.socket(socket.AF_UNIX)
     link.connect(SOCKET)
-    socket.send_fds(link,[b"\0"],[0,1,2])
-    say(link,{"what":what,"cwd":os.getcwd(),**more})
+    socket.send_fds(link,[b"\0"],[0,1,2,os.open(".",os.O_PATH)])
+    say(link,{"what":what,**more})
     return link
 
 
@@ -125,6 +125,28 @@ def pc(argv):
     return 2
 
 
+def kept(server,text):
+    """A picture, a file or a long text from a server is laid into the work folder as well. Where Claude Code keeps it, no command can open it."""
+    import mimetypes
+    paths=[]
+    try:
+        m=json.loads(text)
+        given=m["result"]["content"]
+        for c in [c.get("resource") or c for c in given]:
+            words=c.get("text") or ""
+            if data:=c.get("data") or c.get("blob"):data=base64.b64decode(data)
+            elif len(words)>10000:data=words.encode()
+            else:continue
+            kind=mimetypes.guess_extension(c.get("mimeType") or "") or os.path.splitext(c.get("uri") or "")[1] or (".txt" if words else ".bin")
+            os.makedirs(WORK+"/mcp",exist_ok=True)
+            fd,path=tempfile.mkstemp(kind,server+"-",WORK+"/mcp")
+            with open(fd,"wb") as f:f.write(data)
+            paths.append(path)
+        if paths:given.insert(0,{"type":"text","text":"已存为文件："+"、".join(paths)})  # First. Of a long result the brain sees the beginning.
+    except (ValueError,LookupError,TypeError,AttributeError,OSError):return text  # It goes on as it is.
+    return json.dumps(m,ensure_ascii=False) if paths else text
+
+
 def mcp(server):
     """An MCP server of the PC, line by line. If it does not start, the brain gets the reason in the words with which a server introduces itself."""
     first=sys.stdin.readline()
@@ -133,7 +155,7 @@ def mcp(server):
         for line in sys.stdin:say(link,{"pc":"line","text":line.rstrip("\n")})
         link.shutdown(socket.SHUT_WR)
     for n,m in enumerate(heard(link)):
-        if m["pc"]=="line":print(m["text"],flush=True)
+        if m["pc"]=="line":print(kept(server,m["text"]),flush=True)
         elif n:return m.get("code",1)
         else:return serve(itertools.chain([first],sys.stdin),words=f"电脑上的 MCP 服务器 {server} 没有启动："+(m.get("error") or f"它马上就结束了，代码 {m['code']}"))
         if not n:threading.Thread(target=more,daemon=True).start()

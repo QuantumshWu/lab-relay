@@ -65,11 +65,11 @@ def space(scope):
     """The folder of one conversation, with the transcripts of its brain beside it."""
     outer=SPACES/key(scope)
     with LOCKS[scope]:
-        if not outer.exists() or outer.lstat().st_gid!=PERSON:
+        if not (outer/"brain").exists():
             folder(outer,0o700)
             hand_over(folder(outer/"work",0o700))
-            folder(outer,0o710,0,PERSON)  # Last. It says that the rest is done.
-        folder(outer/"brain",0o770,0,BRAIN)  # The oldest folder had this number already, but no brain.
+            folder(outer,0o710,0,PERSON)
+        folder(outer/"brain",0o770,0,BRAIN)  # Last. It says that the rest is done.
     return outer/"work"
 
 

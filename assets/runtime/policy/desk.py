@@ -33,7 +33,7 @@ SHARED="/.labtwin-python"  # The Python environment of `sudo`. Its packages are 
 SCIENCE="/opt/labtwin/science"
 SYSTEM="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 MOST=64*1024  # Bytes of what a typed command has printed.
-KINDS={400:"invalid_request_error",401:"authentication_error",403:"permission_error",413:"request_too_large",429:"rate_limit_error",529:"overloaded_error"}
+KINDS={400:"invalid_request_error",401:"authentication_error",403:"permission_error",413:"request_too_large",429:"rate_limit_error"}
 OLD_STYLE=b"font.family : Noto Sans SC, DejaVu Sans\naxes.unicode_minus : True\nfigure.dpi : 125\nsavefig.dpi : 160\n"
 TASKS=set()
 
@@ -182,7 +182,7 @@ class Desk:
                     status=m.get("status") or 500
                     self.fault=status,m["error"]
                     if status>=500:self.is_away("busy" if status==529 else "network")  # Claude Code tries it again.
-                    if not begun:self.refuse(writer,status,m["error"])
+                    if not begun:self.refuse(writer,503 if status==529 else status,m["error"])  # After three 529 it would give up.
                 writer.close()  # In the middle of an answer this is a broken connection, and Claude Code asks once more.
             self.jobs[i]=heard
             known={k:v for k,v in headers.items() if k.startswith(("anthropic-","x-claude-code-"))}
@@ -227,7 +227,7 @@ class Desk:
         loop.add_reader(link,here.set)
         await here.wait()
         loop.remove_reader(link)
-        fds=socket.recv_fds(link,1,3)[1]
+        fds=socket.recv_fds(link,1,4)[1]
         reader,writer=await asyncio.open_unix_connection(sock=link,limit=LINE)
         def tell(line):writer.write(json.dumps(line).encode()+b"\n")
         try:
@@ -247,16 +247,19 @@ class Desk:
         def heard(m):
             tell(m)
             if m["pc"]=="end":writer.close()
-        if not (line:=await reader.readline()):return
-        i=self.request(json.loads(line),heard)
-        while line:=await reader.readline():
-            self.send({**json.loads(line),"id":i})
+        async def line():
+            m=json.loads(await reader.readline() or "{}")
+            return m if m.get("pc") in ("run","get","put","programs","program","mcp","line") else None  # Not the model, and nothing in the name of the brain.
+        if not (first:=await line()):return
+        i=self.request(first,heard)
+        while more:=await line():
+            self.send({**more,"id":i})
             await self.out.drain()
         self.drop(i)
 
     async def stand_in(self,wants,fds,reader,tell):
         """Runs a program in the place of a hand. A signal for the hand is meant for it. If the hand is killed, it is killed too."""
-        program=Program(self,fds,wants["cwd"])
+        program=Program(self,fds,f"/proc/self/fd/{fds[3]}")
         work=asyncio.ensure_future({"command":self.command,"sudo":self.sudo,"lark-cli":self.lark}[wants["what"]](program,wants))
         def signalled(n):program.signal(n) if program.process else work.cancel()  # It may still wait for something. Then it does not start at all.
         async def signals():

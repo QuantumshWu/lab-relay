@@ -33,7 +33,8 @@ fn version()->Value{
 pub fn run_args()->Res<Vec<String>>{Ok(shared(false))}
 fn shared(install:bool)->Vec<String>{
     let mut args=vec!["--mount".into(),format!("type=volume,source={},target={PLACE}{}",volume(),if install{""}else{",readonly"})];
-    args.extend(network(cli::proxy(),env::var("NO_PROXY").ok()).into_iter().flat_map(|(k,v)|["--env".into(),format!("{k}={v}")]));
+    // The password of a proxy is not for everybody who has a desk.
+    args.extend(network(cli::proxy().filter(|p|install||!p.contains('@')),env::var("NO_PROXY").ok()).into_iter().flat_map(|(k,v)|["--env".into(),format!("{k}={v}")]));
     args
 }
 /// The proxy of this PC as a container sees it. Feishu is reached without it, as by the robot itself.

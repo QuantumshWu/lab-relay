@@ -92,7 +92,7 @@ async def removed():
 
 @case
 async def nothing_lost():
-    """While the model gives no answer, or none that can be used, it is asked again. The next piece sees what the one before has left."""
+    """While the model gives no answer, or none that can be used, it is asked again. After three times that stretch of talk is given up, and the next one goes on."""
     n=Notebook();n.trouble=[OSError("away"),'{"items":3}',None,'{"decisions":[]}'];fuse=[entry(1,"AOM 驱动","保险丝断开会让 AOM 没有射频输出。")]
     await n.hears(("ou_ben",FUSE),items=fuse);same(n.rows(),[]);n.trouble=[OSError("away"),'{"items":3}'];await n.hears(("ou_ben",FUSE),items=fuse);same(len(n.rows()),1);await n.hears(("ou_cleo","AOM 又没有射频"));same(len(n.given[-1]["known"]),1)
 

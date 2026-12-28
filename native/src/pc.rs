@@ -105,11 +105,11 @@ impl Hands{
     }
     /// The person has only this much left. A prepared program goes on: an instrument could be left half-way.
     pub fn limit(&self,reach:Reach){self.stop(REVOKED,|need|need==Reach::All&&reach<need)}
-    /// The desk is gone. What it runs here ends within ten seconds, whether it wants to or not.
+    /// The desk is gone. What it runs here ends within ten seconds, whether it wants to or not. A prepared program goes on here, too.
     pub fn end(&self){
-        self.stop(GONE,|_|true);
+        self.stop(GONE,|need|need!=Reach::Programs);
         let start=Instant::now();
-        while lock(&self.jobs).values().any(Option::is_some)&&start.elapsed().as_secs()<8{thread::sleep(Duration::from_millis(30));}
+        while lock(&self.jobs).values().flatten().any(|j|j.need!=Reach::Programs)&&start.elapsed().as_secs()<8{thread::sleep(Duration::from_millis(30));}
         source::gone(&self.desk);
     }
     fn stop(&self,why:&'static str,which:impl Fn(Reach)->bool){

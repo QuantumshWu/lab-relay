@@ -266,7 +266,7 @@ export async function manageLocal(selected:string,onRemoved:Removed){
     portals.hidden=tab!=="robots";add.hidden=tab!=="servers"
     hint.textContent=tab==="robots"?"删除本机配置会保留飞书应用。要删除已发布的应用，请先在飞书停用。":
       tab==="images"?"只列 LabTwin 的 Docker 镜像。仍有引用时不能删除。":
-      "沙盒关闭时，实验操作和 Owner 级成员可以通过机器人使用这些程序。\nZLC 等程序在你同意后会自己加到这里。"
+      "沙盒关闭时，实验操作和 Owner 级成员可以通过机器人使用这些程序。\nZLC 等程序在你同意后会自己加到这里。以前加在 Codex 或 Claude Code 里的，请在这里再加一次。"
     try{
       if(tab==="robots"){
         const bots=await api<Robot[]>("localRobots")

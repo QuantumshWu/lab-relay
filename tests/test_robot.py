@@ -119,6 +119,8 @@ async def edited(r):
     """A message that is changed counts as it stands now, and its old answer does not go out. One that is taken back gets none."""
     p=r.person("edited");m,d,l=await p.begin("把功率设为 30");d.begun(l);r.feishu.edit(m,"把功率设为 20");k=await d.next(text="功率设为 20");same(k["n"],l["n"]);assert "改过" in k["text"]
     d.read(k);d.done("设为 20 了。");await r.says(m,"设为 20 了。");same(len(r.answers(m)),1)
+    m=p.say("把温度设为 30");l=await d.next();d.begun(l);q=p.say("今天周几？");j=await d.next();d.read(j);r.feishu.edit(m,"把温度设为 20");k=await d.next(text="温度设为 20");same(k["n"],l["n"]);d.read(k)  # While another one is open.
+    same(await d.reply(to=j["n"][0],text="周一。"),"已发出。");d.done("20 度了。");await r.says(q,"周一。");await r.says(m,"20 度了。")
     m=p.say("删掉所有数据");l=await d.next();d.begun(l);r.feishu.take_back(m);k=await d.next(text="撤回了消息 "+str(l["n"][0]));same(k["n"],[]);d.done("没有删。")
     m=p.say("还在吗");await d.says("在。");await r.says(m,"在。")
 

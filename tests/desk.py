@@ -10,7 +10,8 @@ import scripted
 POLICY=Path(__file__).resolve().parents[1]/"assets/runtime/policy";NAME="lt-t-desk"
 IMAGE=os.getenv("LABTWIN_TRIAL_IMAGE") or re.search(r"image: (\S+)",(POLICY.parent/"compose.yaml").read_text("utf8"))[1]
 HIDDEN={"creationflags":0x08000000} if os.name=="nt" else {}
-DOCKER=[os.getenv("DOCKER","docker"),*(["--host","npipe:////./pipe/docker_engine"] if os.name=="nt" else [])]
+DOCKER=["docker",*(["--host","npipe:////./pipe/docker_engine"] if os.name=="nt" else [])]
+PICTURE="iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
 FOLDERS=dict(work="/workspace",brain="/brain",person="/person",knowledge="/knowledge",python="/.labtwin-python",layer="/.labtwin",root="/root")
 def docker(*args):return subprocess.run([*DOCKER,*args],capture_output=True,text=True,encoding="utf8",**HIDDEN)
 def gone():docker("rm","-f",NAME);docker("volume","rm","-f",NAME)
@@ -24,8 +25,8 @@ class Desk:
         self.process=subprocess.Popen([*DOCKER,"run","--rm","-i","--init","--pull","never","--user","0:0","--workdir","/workspace","--network","none","--security-opt=no-new-privileges",
             "--cap-drop=NET_RAW","--memory=3g","--cpus=2","--pids-limit=1024","--name",NAME,*[a for m in mounts for a in ("--mount",m)],"--entrypoint","/usr/local/bin/python3",IMAGE,
             "-I","-B","-u","/opt/labtwin/policy/desk.py"],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,**HIDDEN)
-        self.lines=queue.Queue();self.asked=[];self.calls=[];self.scripts=[];self.gate=threading.Lock();threading.Thread(target=self.listen,daemon=True).start()
-        self.send(pc="begin",model="claude-opus-5-6",effort="high",context=1000000,admin=True,about="你是飞书机器人。",os="windows",servers=["zlc"],scripts=True,programs=True,
+        self.lines=queue.Queue();self.asked=[];self.calls=[];self.scripts=[];self.servers={};self.camera=False;self.gate=threading.Lock();threading.Thread(target=self.listen,daemon=True).start()
+        self.send(pc="begin",model="claude-opus-5-6",effort="high",context=1000000,admin=True,about="你是飞书机器人。",os="windows",servers=["zlc","camera"],scripts=True,programs=True,
             brains=hashlib.sha256((POLICY/"brains/package-lock.json").read_bytes()).hexdigest())
     def send(self,**line):
         with self.gate:self.process.stdin.write(json.dumps(line).encode()+b"\n");self.process.stdin.flush()
@@ -47,10 +48,17 @@ class Desk:
             except scripted.Refused as no:back("end",status=no.status,error=no.text)
         elif kind=="run":self.scripts.append(l["script"]);back("out",text="the PC says hello\n");back("end",code=0)
         elif kind=="get":back("data",data=base64.b64encode(b"a,b\n1,2\n").decode());back("end",code=0)
+        elif kind=="mcp":
+            self.servers[l["id"]]=l["server"]
+            if l["server"]=="camera" and not self.camera:back("end",error="相机的程序没有打开")
         elif kind=="line":  # For an MCP server.
-            q=json.loads(l["text"]);known={"initialize":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"zlc","version":"1"}},
+            q=json.loads(l["text"]);name=self.servers[l["id"]];known={"initialize":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":name,"version":"1"}},
                 "tools/list":{"tools":[{"name":"scan","description":"scan","inputSchema":{"type":"object","properties":{}}}]},"tools/call":{"content":[{"type":"text","text":"scan finished"}]}}
-            if "id" in q:back("line",text=json.dumps({"jsonrpc":"2.0","id":q["id"],"result":known.get(q["method"],{})}))
+            answer=lambda n,**said:back("line",text=json.dumps({"jsonrpc":"2.0","id":n,**said}))
+            if name=="camera" and q.get("method")=="tools/call":self.scan=q["id"];answer("sure",method="elicitation/create",params={"message":"Open the shutter?","requestedSchema":{"type":"object","properties":{}}})
+            elif q.get("id")=="sure":answer(self.scan,result={"content":[{"type":"text","text":q["result"]["action"]},{"type":"image","mimeType":"image/png","data":PICTURE},
+                {"type":"resource","resource":{"uri":"file:///C:/lab/run.h5","blob":base64.b64encode(b"H5").decode()}},{"type":"text","text":"\n".join(map(str,range(60000)))}]})
+            elif "id" in q:answer(q["id"],result=known.get(q["method"],{}))
     def say(self,n,*script):self.send(do="say",n=[n],text=f'<message n="{n}">\n'+"\n".join(script)+"\n</message>",see=[])
     def until(self,on,seconds=40,**wanted):
         """The next line like this, whatever comes before it."""
@@ -86,6 +94,11 @@ def main():
 
     d.turn(3,bash(r"pc run 'Get-Date'; pc get 'C:\lab\b.csv'; tail -1 b.csv"),"!!tool mcp__zlc__scan {}","!!say x")
     step("a script, a file and an MCP server of the PC",d.scripts==["Get-Date"] and "the PC says hello" in d.told(-2) and d.told(-2).rstrip().endswith("1,2") and d.told()=="scan finished",(d.scripts,d.told(-2),d.told()))
+
+    tools={t["name"] for t in d.asked[-1]["tools"]};d.camera=True
+    d.turn(31,"!!tool mcp__camera__scan {}",bash("cd mcp; stat -c %U *; head -c 4 *.png; cat *.h5; tail -1 *.txt"),"!!say x")
+    step("a server whose program was opened meanwhile is there, and it may do what it asks for",not any("camera" in t for t in tools) and "accept" in d.told(-2),(tools,d.told(-2)[:600]))
+    step("its picture, its file and its long text can be used by commands","/workspace/mcp/camera-" in d.told(-2) and d.told().startswith("person\nperson\nperson\n") and "PNG" in d.told() and d.told().rstrip().endswith("H559999"),(d.told(-2)[:600],d.told()))
 
     d.say(4,bash("sleep 301",run_in_background=True),bash("sleep 302"),"!!say never");d.until("step",over=True);d.until("step");d.say(5,bash("sleep 303"),"!!say never");d.until("read",n=[5]);d.until("step");time.sleep(1);t=time.time();d.send(do="stop");x=d.until("done")
     left=docker("exec",NAME,"ps","ax","-o","args").stdout;step("new words are read while a command runs, a stop ends all that runs",x["stopped"] and not x["open"] and time.time()-t<4 and "claude" in left and "sleep" not in left,(x,left))

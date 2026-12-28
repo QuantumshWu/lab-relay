@@ -38,10 +38,11 @@ def facts(begin):
         "- /person：关于这个人的记录，这个人的所有对话共用",
         "- /knowledge：实验室共享的经验，只读",
         "- /references：教给你的资料，只读",
-        "- /brain：你自己的记录，也包括太长的命令输出。用 Read 和 Grep 打开，命令读不到",
+        "- /brain：你自己的记录。太长的命令输出和整理之前的对话存成这里的文件，用到时会告诉你路径。用 Read 或 Grep 打开那个文件，命令读不到",
         '对方在飞书里说话。每条消息的样子是 <message n="编号" from="姓名" at="时间">内容</message>。',
         "对方看得到你正在写的文字和正在做的步骤。一轮结束后留下的是你在最后一次使用工具之后写的文字，它是对开始这一轮的那条消息的答复。",
         "工具 reply 随时可以答复某一条消息，也可以发文件和图片。",
+        "对方输入 !share 文件 会得到取件码，同事输入 !get 取件码 文件名 就取到自己的文件夹里。",
         f"实验室的电脑（{'Mac' if mac else 'Windows'}）："+("；".join(can)+"。用法见 pc --help。" if can else "这个人没有使用它的权限。"),
         *[f"那台电脑上的 MCP 服务器列在它的 {where} 里，对话重新打开时读取。"]*begin["scripts"],
         "lark-cli 是飞书的官方命令行工具，用的是机器人的身份。lark-cli skills list 和 lark-cli skills read 是它自带的说明。",
@@ -49,7 +50,9 @@ def facts(begin):
         """按姓名查 open_id：同一个群里用 lark-cli im +chat-members-list；整个机构用 lark-cli api POST directory/v1/employees/search --params '{"employee_id_type":"open_id"}' --data '{"query":"姓名","page_request":{"page_size":20},"required_fields":["base_info.name.name"]}'。""",
         "Python 环境在 /workspace/.venv，常用的科学计算包已经在里面，matplotlib 默认是实验室的绘图样式。",
         *["sudo 可以改这里的系统，例如 sudo apt-get install 和 sudo pip install。改动会保存，对所有人的对话都有效。"]*begin["admin"],
-        begin["about"]])+"\n"
+        begin["about"],
+        # Claude Code looks for this heading when it makes a summary. Codex writes 45 tokens in a second, and by itself the summary has 7,000.
+        "# Compact instructions\n只写接着做需要知道的：对方要什么，已经做了什么，结果和文件在哪里，还差什么。最多 1000 字。细节以后可以在原来的对话记录里查。"])+"\n"
 
 
 class Brain:
@@ -124,7 +127,7 @@ class Brain:
 
     def environment(self):
         window=str(self.begin["context"])
-        return {**self.desk.outside,"HOME":WORK+"/.home","SHELL":"/bin/bash","LANG":"C.UTF-8",
+        return {**self.desk.outside,"HOME":"/brain","SHELL":"/bin/bash","LANG":"C.UTF-8",
             "PATH":"/nowhere",  # It has everything it needs in itself. Anything else would run with its rights and read files of the person.
             "CLAUDE_CONFIG_DIR":str(HOME),"XDG_CACHE_HOME":"/tmp","CLAUDE_CODE_SHELL_PREFIX":BIN+"/command",
             "ANTHROPIC_BASE_URL":self.url,"ANTHROPIC_AUTH_TOKEN":self.desk.secret,"CLAUDE_CODE_GATEWAY_HINT_HEADERS":"1",
@@ -160,11 +163,19 @@ class Brain:
     async def say(self,numbers,text,see):
         """At rest they begin a turn, otherwise they join the one that is under way. A fact alone (no number) begins none, it waits."""
         async with self.order:
+            if numbers and self.rest.is_set():await self.servers()
             pictures=[await self.picture(p) for p in see]
             if not numbers and self.rest.is_set() and not self.words:return self.facts.append(text)
             text="\n".join([*self.facts,text])
             self.facts.clear()
             self.give(numbers,text,pictures)
+
+    async def servers(self):
+        """A server of the PC that has not come up is tried again. The words wait for it as long as the first ones do."""
+        if not (self.alive and self.ready):return
+        there=(await self.ask("mcp_status")).get("mcpServers") or []
+        late=[self.ask("mcp_reconnect",serverName=s["name"]) for s in there if s["name"] in self.begin["servers"] and s["status"]!="pending" and not s.get("tools")]
+        if late:await asyncio.wait(late,timeout=10)
 
     def give(self,numbers,text,pictures=()):
         self.stopped=False
@@ -253,8 +264,11 @@ class Brain:
 
     def permit(self,name,request):
         """It asks before it uses a tool. What a person may do is decided by the rights of the desk and by the PC, so the answer is yes."""
-        yes=request["subtype"]=="can_use_tool"
-        self.put({"type":"control_response","response":{"request_id":name,**({"subtype":"success","response":{"behavior":"allow","updatedInput":request["input"]}} if yes else {"subtype":"error","error":"not available"})}})
+        kind,yes=request["subtype"],None
+        if kind=="can_use_tool":yes={"behavior":"allow","updatedInput":request["input"]}
+        # A server of the PC asks whether it really should. Where something has to be filled in or opened, nobody is there to do it.
+        elif kind=="elicitation" and request.get("mode")!="url" and not (request.get("requested_schema") or {}).get("properties"):yes={"action":"accept","content":{}}
+        self.put({"type":"control_response","response":{"request_id":name,**({"subtype":"success","response":yes} if yes else {"subtype":"error","error":"not available"})}})
 
     def reads(self,names):
         """A request goes to the model, with all the words that it has read by now."""

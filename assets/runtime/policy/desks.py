@@ -13,7 +13,7 @@ import time
 log=logging.getLogger(__name__)
 SOCKET="/run/labtwin/pipe.sock"
 VERSION=3
-LINE=8*1024*1024
+LINE=64*1024*1024
 NUMBER=itertools.count(1)
 
 

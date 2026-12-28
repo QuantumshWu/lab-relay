@@ -29,9 +29,9 @@ async def relay():
     for more,status in ((dict(secret="x"),401),(dict(path="/v1/files"),404)):reader,_=await ask(**more);assert f" {status} " in (await reader.read()).decode();assert d.out.lines.empty()
     reader,_=await ask();q=await d.out.next(pc="model",headers={"anthropic-version":"1"},request={"messages":["中\n文"]});pc(pc="event",id=q["id"],event={"type":"message_start","n":1});assert b'"n": 1' in await asyncio.wait_for(reader.readuntil(b"}\n\n"),3)
     pc(pc="event",id=q["id"],event={"type":"message_stop"});pc(pc="end",id=q["id"]);assert (await reader.read()).startswith(b"event: message_stop\ndata: ");same(d.fault,None)
-    for status,away in ((429,None),(503,"network"),(529,"busy")):
+    for status,seen,away in ((429,429,None),(503,503,"network"),(529,503,"busy")):  # After three 529 Claude Code would give up.
         reader,_=await ask();q=await d.out.next(pc="model");pc(pc="end",id=q["id"],status=status,error="没有额度");head,_,said=(await reader.read()).decode().partition("\r\n\r\n")
-        assert f" {status} " in head and ("x-should-retry: false" in head)==(status<500),head;same((json.loads(said)["error"]["message"],d.fault),("没有额度",(status,"没有额度")))
+        assert f" {seen} " in head and ("x-should-retry: false" in head)==(status<500),head;same((json.loads(said)["error"]["message"],d.fault),("没有额度",(status,"没有额度")))
         if away:await d.out.next(on="away",why=away)
     reader,writer=await ask();q=await d.out.next(pc="model");writer.close();await d.out.next(pc="stop",id=q["id"])
 

@@ -152,7 +152,7 @@ class Rooms:
         """Of a person or another robot."""
         try:found=await self.robot.feishu.person(who)
         except OSError:found=""
-        return " ".join(found.split()) or ("另一台机器人" if self.is_robot(who) else SOMEBODY)
+        return " ".join(attachments.plain(found).split()) or ("另一台机器人" if self.is_robot(who) else SOMEBODY)
 
     async def place(self,chat):
         """A group, for the brain."""
@@ -163,7 +163,7 @@ class Rooms:
         """A question to everybody means something else where there is nobody but robots. Not to know it is no hindrance."""
         try:found=await self.robot.feishu.chat(chat)
         except (OSError,Refused):return {}
-        return {"name":" ".join((found.get("name") or "").split()),"people":int(found.get("user_count") or 0),"robots":int(found.get("bot_count") or 0)}
+        return {"name":" ".join(attachments.plain(found.get("name") or "").split()),"people":int(found.get("user_count") or 0),"robots":int(found.get("bot_count") or 0)}
 
     def speaks(self,x):
         """Whose words these are: the id in the history, whether it is a robot, whether it is this one, and the id of another one when it comes in."""
