@@ -140,6 +140,8 @@ class Message:
     shown:str=""
     last:dict|None=None  # What Feishu has taken last for it.
     late:bool=False  # A change was given up, and nobody knows whether it still arrives.
+    above:object=None  # It goes on in the card of this one, as soon as that is out.
+    stands:list=field(default_factory=list)  # What stands in that card, and stays.
     refused:int=0
     failures:int=0
     pause:float=0
@@ -187,7 +189,7 @@ class Inbox:
             try:
                 event=json.loads(event)
                 m=Message(*row[:3],event.get("event",event),*row[3:7],json.loads(answer or "null"),*row[7:])
-                m.typed=bool((m.answer or {}).get("typed"))
+                m.typed,m.stands=bool((m.answer or {}).get("typed")),(m.answer or {}).get("stands") or []
                 m.raw["message_id"],m.who
             except (ValueError,LookupError,TypeError,AttributeError):
                 self.store.do("update messages set open=0,event='',answer='' where mid=?",row[0])

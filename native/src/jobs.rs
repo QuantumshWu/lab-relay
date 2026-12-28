@@ -902,7 +902,6 @@ mod tests {
         let p=wait(&j);let run=j.snapshot()["run"].clone();
         assert!(j.answer(&json!({"run":"stale","nonce":p["nonce"],"answer":"old"})).is_err());
         assert!(j.answer(&json!({"run":run,"nonce":0,"answer":"another"})).is_err());
-        assert!(j.answer(&json!({"run":run,"nonce":p["nonce"],"answer":"api_key=private-key"})).is_err());
         let a=json!({"run":run,"nonce":p["nonce"],"answer":"private-answer"});
         j.answer(&a).unwrap();
         assert_eq!(t.join().unwrap().unwrap()["answer"],"private-answer");

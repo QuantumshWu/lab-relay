@@ -2,8 +2,9 @@
 
 1. A message goes to the brain under its number as soon as it has been read. In the middle of its work it waits in the queue of
    Claude Code, which reads it after the step under way. What it means there is for the brain to judge.
-2. Every message has its own card and its own answer. The last words of a turn answer the message that began it. With `reply` the
-   brain answers another one, says something in between, or adds files.
+2. Every message has its own card and its own answer. The last words of a turn answer the message that began it. What goes on after
+   that in the background goes on in the same card, and what comes of it stands there. With `reply` the brain answers another one,
+   says something in between, or adds files.
 3. A break of any kind loses nothing. What has no answer yet is given to the brain again, and it is told that there was a break.
 4. Without the PC or without the model everything waits, and its card says for what. It goes on by itself.
 """
@@ -47,9 +48,10 @@ HELP="""直接说要做什么就行。做的过程中可以接着说，我做完
 
 class Turn:
     """What the brain is at, from its beginning to its last words."""
-    def __init__(self,last=None):
+    def __init__(self,last=None,about=None):
         self.first=None  # Its last words answer this message.
-        self.last=last  # Or, if it goes on by itself, the one that was answered last.
+        self.about=about  # Or, if it goes on by itself, the one for which that was begun.
+        self.last=last  # The one that was answered last.
         self.fresh=None  # Came in the middle. What the brain writes next, before another step, is about this one.
         self.text=""  # The answer so far,
         self.said=""  # and what it said before the step it is at.
@@ -73,9 +75,9 @@ class Talk:
         self.desk=self.turn=self.last=self.leaving=None
         self.opening=asyncio.Lock()
         self.links=0  # The connection by which the desk was opened.
-        self.background=0  # What still runs in the desk after the last turn.
+        self.tasks={}  # What goes on in the desk after the turn that has begun it, and for which message.
         self.outside=False  # It has used an MCP server of the PC. What that has begun in another program goes on without the desk.
-        self.pledge=None  # What is said below the last message if that is cut off.
+        self.pledges={}  # For each of these messages: what comes in its card next. If the work is cut off, that is said there.
         self.failures=0
         self.trouble=""  # Why the desk cannot be opened.
         self.stopping=False
@@ -112,7 +114,7 @@ class Talk:
         self.more.set()
         if self.talks.down:return
         if self.line and (not self.feeder or self.feeder.done()):self.feeder=spawn(self.feed())
-        if (self.line or self.open or self.typed) and (not self.ticker or self.ticker.done()):self.ticker=spawn(self.tick())
+        if (self.line or self.open or self.typed or self.pledges) and (not self.ticker or self.ticker.done()):self.ticker=spawn(self.tick())
 
     async def reads(self,m):
         """What was missed before it goes first (inbox.look)."""
@@ -228,6 +230,9 @@ class Talk:
     def rests(self):return self.there and not (self.busy or self.line or self.opening.locked())
 
     @property
+    def background(self):return bool(self.tasks)
+
+    @property
     def idle(self):return self.rests and not self.background
 
     async def at_desk(self):
@@ -263,11 +268,11 @@ class Talk:
         if why and fault and mine and not any(m.seen for m in mine):  # It has ended before the brain could begin.
             self.failures+=1
             self.trouble,fault=why.rstrip("。")+"。稍后会自动再试",False
-        pledge,self.pledge=self.pledge,None
-        if pledge and self.stopping:self.robot.inbox.close(pledge)
-        elif pledge and not self.talks.down:spawn(self.robot.delivery.deliver(pledge))
+        for p in self.pledges.values():
+            if self.stopping:spawn(self.tell(p,STOPPED))
+            elif not self.talks.down:spawn(self.robot.delivery.deliver(p))
         self.desk=self.turn=self.leaving=None
-        self.background=0
+        self.tasks,self.pledges={},{}
         self.talks.desks.discard(self)
         if self.talks.down:return
         if mine:log.warning("A desk has ended in the middle of its work")
@@ -277,10 +282,16 @@ class Talk:
         self.halted.set()
         self.wake()
 
-    def promise(self):
-        """Work goes on after the answer. Whatever cuts it off, the person hears of it, from the next run if need be."""
-        if self.background and self.last and not self.last.quiet:self.pledge=self.pledge or self.robot.inbox.besides(self.last,{"text":CUT_OFF,"files":[]})
-        elif self.pledge:self.pledge=self.robot.inbox.close(self.pledge)
+    def promise(self,said=None):
+        """Work goes on after an answer. Its card shows that until what comes of it stands there. If it is cut off, by whatever, the
+        card says so, from the next run if need be. `said`: what has just come of it, and more goes on."""
+        at_work=[m for m in dict.fromkeys(self.tasks.values()) if m and not m.quiet]
+        for m in [m for m in self.pledges if m not in at_work]:spawn(self.robot.delivery.forget(self.pledges.pop(m)))
+        for m in at_work:
+            if m in self.pledges:continue
+            p=self.pledges[m]=self.robot.inbox.besides(m,{"text":CUT_OFF,"files":[]})
+            p.above,p.started=said or m,m.started
+        self.wake()
 
     def back(self,m,fault=False):
         """It has to be given to the brain once more. `fault`: maybe it is the reason why that is so."""
@@ -305,7 +316,7 @@ class Talk:
 
     async def leave(self):
         self.leaving=asyncio.current_task()
-        if self.pledge:self.pledge.answer["text"]=CROWDED
+        for p in self.pledges.values():p.answer["text"]=CROWDED
         await self.desk.leave()
 
     async def about(self):
@@ -329,8 +340,9 @@ class Talk:
         if on=="failed":return self.failed(line)
         if on=="begun":
             self.failures,self.trouble=0,""
-            self.turn=Turn(self.last)
             if not self.background:self.outside=False
+            # Nobody has asked: something in the background has ended, or something that watches there has a report.
+            self.turn=Turn(self.last,None if line.get("n") else self.tasks.pop(line.get("task"),None) or next(reversed(self.tasks.values()),None))
         if on not in ("begun","read","text","step","compacting","away","call","done"):return
         turn=self.turn or Turn(self.last)
         if on!="call":self.turn=turn  # A command that runs in the background asks too, and has no turn.
@@ -367,26 +379,31 @@ class Talk:
     def done(self,turn,line):
         """The turn is over. Everything that the brain has read in it is answered now."""
         self.used=time.monotonic()
-        self.background,self.size=line.get("open") or 0,line.get("size") or 0
+        self.size=line.get("size") or 0
         text,why=str(line.get("text") or "").strip(),line.get("why")
         if line.get("stopped"):
-            mine,self.open=list(self.open.values()),{}
-            for m in mine:spawn(self.tell(m,STOPPED))
-            self.promise()
+            for m in [*self.open.values(),*self.pledges.values()]:spawn(self.tell(m,STOPPED))
+            self.open,self.tasks,self.pledges={},{},{}
             self.halted.set()
             return
         mine=[self.open.pop(m.n) for m in list(self.open.values()) if m.seen]
+        first=turn.first if turn.first in mine else next((m for m in mine if not m.quiet),None)
+        asked=first or turn.first
+        self.tasks={i:self.tasks.get(i) or asked or turn.about or self.last for i in line.get("open") or ()}
+        goes_on=None if asked else self.pledges.get(turn.about)
         if why and self.talks.lost(why,text):
             for m in mine:self.back(m)
-            return self.wake()
-        first=turn.first if turn.first in mine else next((m for m in mine if not m.quiet),None)
+            if goes_on:spawn(self.robot.delivery.deliver(self.pledges.pop(turn.about)))
+            return self.promise(goes_on)
         for m in mine:
             if m.quiet:self.robot.delivery.close(m)
             elif m is first:spawn(self.finish(m,text,turn.files,turn.parts,why is not None))
             else:spawn(self.finish(m,"" if m.told else m.aside or ABOVE))
-        if not turn.first and not first and turn.last and not turn.last.quiet and (text or turn.files):self.beside(turn.last,text,turn.files,turn.parts)
-        self.last=first or turn.first or self.last
-        self.promise()
+        said=not asked and (text or turn.files)
+        if said and goes_on:spawn(self.finish(self.pledges.pop(turn.about),text,turn.files,turn.parts,why is not None))
+        elif said and not turn.about and turn.last and not turn.last.quiet:self.beside(turn.last,text,turn.files,turn.parts)
+        self.last=asked or self.last
+        self.promise(said and goes_on)
 
     async def finish(self,m,text,files=(),parts=None,failed=False):
         """The answer to a message."""
@@ -420,12 +437,12 @@ class Talk:
 
     async def reply(self,turn,to,text,files):
         """Words or files for one message, at once. What the brain learns about it."""
-        m=turn.first or self.last if to is None else self.known.get(to)
+        m=turn.first or turn.about or self.last if to is None else self.known.get(to)
         if not m:raise Problem("没有这个编号的消息")
         if not text and not files:raise Problem("没有写内容，也没有附文件")
         if len(files)>8:raise Problem("一次最多 8 份文件")
         parts=dict(zip(files,await asyncio.gather(*(self.robot.delivery.carry(self.scope,f) for f in files))))
-        if m is turn.first and self.open.get(m.n) is m and not m.quiet:
+        if m is turn.first and self.open.get(m.n) is m and not m.quiet or m is turn.about and m in self.pledges and not turn.first:
             if not text:
                 turn.files+=files
                 turn.parts|=parts
@@ -517,27 +534,29 @@ class Talk:
     # --- The cards ---
 
     async def tick(self):
-        """The cards of everything that waits for an answer, as long as there is something."""
+        """The cards of everything that is not finished, as long as there is something."""
         await asyncio.sleep(.15)
-        while (self.line or self.open or self.typed) and not self.talks.down:
+        while (self.line or self.open or self.typed or self.pledges) and not self.talks.down:
             now=time.monotonic()
             if not self.robot.may(self.who,self.chat,self.group) and not self.stopping:  # The owner has taken the right away meanwhile.
                 self.drop()
                 await self.halt()
             if self.group and self.turn and self.there and now-self.heard_at>10 and self.robot.rooms.at(self.chat,self.thread).stirred>self.heard_at:spawn(self.overhear())
-            await asyncio.gather(*(self.robot.delivery.status(m,*self.view(m)) for m in [*self.line,*self.open.values(),*self.typed] if not (self.loose(m) and now-m.started<GO)))
+            await asyncio.gather(*(self.robot.delivery.status(m,*self.view(m)) for m in [*self.line,*self.open.values(),*self.typed,*self.pledges.values()] if not (self.loose(m) and now-m.started<GO)))
             await asyncio.sleep(.9)
 
     def view(self,m):
         """What the card of a message says as long as its answer is not there, and a plain line in case Feishu does not take that."""
         turn=self.turn
         if self.stopping:return "正在停止…",
+        after=bool(m.answer)  # It is what comes next below an answer.
+        if after and (not turn or turn.first or self.pledges.get(turn.about) is not m):return clock(m,"后台还在做"),
         if self.robot.program.away()>10:return OFF,
         if wait:=self.talks.trouble or self.trouble:return wait,
         if m.typed:return clock(m,"正在处理"),
         if self in self.talks.waiting:return "前面还有别的任务，正在排队",
-        if not turn or turn.first is None:return clock(m,"正在思考"),
-        if turn.first is not m:return "已看到。正在处理你的另一条消息，随后就是这条。" if m.seen else "已收到，手上这一步做完就看。",
+        if not turn or turn.first is None and not after:return clock(m,"正在思考"),
+        if turn.first is not m and not after:return "已看到。正在处理你的另一条消息，随后就是这条。" if m.seen else "已收到，手上这一步做完就看。",
         if text:=cards.draft(turn.text).strip():return text+"\n\n…","正在写回答"
         tool,about=next(reversed(turn.steps.values()),("",""))
         doing=DOING.get(tool) or (f"正在用 {tool.split('__')[1]}" if tool.startswith("mcp__") else "正在操作" if tool else "正在思考")
@@ -556,6 +575,7 @@ def listed(files):return "\n<files>\n"+"\n".join(map(str,files))+"\n</files>" if
 
 def clock(m,doing):
     minutes,seconds=divmod(int(time.monotonic()-m.started)//10*10,60)
+    if minutes>=60:return doing+f" · 已用 {minutes//60} 小时 {minutes%60} 分"
     return doing+(" · 已用 "+(f"{minutes} 分 " if minutes else "")+f"{seconds} 秒" if minutes or seconds else "…")
 
 

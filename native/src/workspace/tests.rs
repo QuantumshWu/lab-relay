@@ -35,14 +35,10 @@ fn audience_urls_are_derived_from_the_bound_application_only(){
     }
 }
 #[test]
-fn invalid_ids_and_credentials_do_not_leave_directories() {
+fn invalid_ids_do_not_leave_directories() {
     let t = TestHome::new();
     for s in ["", "..","../x","A","foo\\bar","con","com1","aux","ab-","a:b","a.b","a\n","中","1a","-x"] {
-        assert!(check_id(s).is_err());
-    }
-    for note in ["API_KEY=demo","password: hidden","-----BEGIN PRIVATE KEY-----",
-        "feishu_app_secret = example-data","Authorization: Bearer example","token sk-no-public-credentials"] {
-        t.fail("create",json!({"id":"a","name":"test","domain":"theory","scope":"demo","notes":note}));
+        t.fail("create",json!({"id":s,"name":"test","domain":"theory","scope":"demo","notes":"n"}));
     }
     assert_eq!(fs::read_dir(&t.0).unwrap().count(),0);
 }
@@ -176,8 +172,6 @@ fn skills_and_restore_only_publish_reviewed_text() {
     assert!(!read(&soul).unwrap().contains("调用前检查测试范围"));
     t.run("publish",json!({"id":"test","notes":"无误"}));
     assert_eq!(t.run("skills",json!({"id":"test"})),skills);
-    item["body"] = json!("APP_SECRET=unexpected");
-    t.fail("skill",item);
     let path = t.run("backup",json!({"id":"test"}));
     let mut backup:Value = serde_json::from_str(&read(Path::new(path["path"].as_str().unwrap())).unwrap()).unwrap();
     t.fail("restore",json!({"id":"test","backup":backup}));

@@ -32,7 +32,7 @@ def facts(begin,shared):
     where="~/Library/Application Support/LabTwin/mcp.json" if mac else r"%LOCALAPPDATA%\LabTwin\mcp.json"
     can=["用 pc run 运行脚本（"+("zsh" if mac else "PowerShell")+"），用 pc get 和 pc put 取放文件"]*begin["scripts"]+["用 pc programs 和 pc program 运行准备好的程序"]*begin["programs"]
     return "\n".join([
-        "你在一个 Linux 容器里，用户是 person。容器只属于这个对话，对话闲置一段时间后关闭，之后只有这些文件夹还在：",
+        "你在一个 Linux 容器里，用户是 person。容器只属于这个对话，对话闲置一段时间后关闭（后台还有事在做时不会），之后只有这些文件夹还在：",
         "- /workspace：这个对话的工作文件夹",
         # As Claude Code divides a private memory and that of a team.
         "- /person：关于这个人的记忆（user、feedback），只有这个人的对话用得到",
@@ -40,8 +40,8 @@ def facts(begin,shared):
         "- /references：教给你的资料，只读",
         "- /brain：你自己的记录。太长的命令输出和整理之前的对话存成这里的文件，用到时会告诉你路径。用 Read 或 Grep 打开那个文件，命令读不到",
         '对方在飞书里说话。每条消息的样子是 <message n="编号" from="姓名" at="时间">内容</message>。',
-        "对方看得到你正在写的文字和正在做的步骤。一轮结束后留下的是你在最后一次使用工具之后写的文字，它是对开始这一轮的那条消息的答复。",
-        "工具 reply 随时可以答复某一条消息，也可以发文件和图片。",
+        "对方看得到你正在写的文字和正在做的步骤。一轮结束后留下的是你在最后一次使用工具之后写的文字，它是对开始这一轮的那条消息的答复。后台的事做完以后写的，接在那条答复下面，对方就在那张卡片里等结果。",
+        "工具 reply 随时可以答复某一条消息，也可以发文件和图片。它发的是新消息，对方的手机会响，改动卡片时不会。",
         "把文件给同事：share 文件 得到取件码，24 小时有效。share get 取件码 文件名 把同事分享的取到 /workspace。",
         f"实验室的电脑（{'Mac' if mac else 'Windows'}）："+("；".join(can)+"。用法见 pc --help。" if can else "这个人没有使用它的权限。"),
         *[f"那台电脑上的 MCP 服务器列在它的 {where} 里，对话重新打开时读取。"]*begin["scripts"],
@@ -61,7 +61,8 @@ class Brain:
         self.process=None
         self.asked={}  # What Claude Code was asked and has not answered yet.
         self.words={}  # What it was given and has not taken yet, by its name there: the numbers of the messages and the line.
-        self.tasks=[]  # What runs in the background.
+        self.tasks={}  # What runs in the background, and what has ended there without the brain having read that yet: its run and its name.
+        self.ended=[]  # The latter, in the order in which it is read.
         self.rest=asyncio.Event()  # No turn is under way.
         self.rest.set()
         self.order=asyncio.Lock()
@@ -107,7 +108,7 @@ class Brain:
         self.ask("initialize").add_done_callback(ready)
         for _,line in self.words.values():self.put(line)
         if self.tasks or not self.rest.is_set():
-            self.tasks=[]
+            self.tasks,self.ended={},[]
             self.give((),"<labtwin>你的程序意外中断过，已经重新启动。当时在运行的命令和后台任务都已结束。</labtwin>")
         while line:=await self.process.stdout.readline():
             try:m=json.loads(line)
@@ -139,9 +140,9 @@ class Brain:
             "CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK":"1","CLAUDE_CODE_DISABLE_REPLAYED_THINKING_PROBE":"1",
             # The whole window. By itself it would summarize the conversation at 370,000 tokens.
             "CLAUDE_CODE_MAX_CONTEXT_TOKENS":window,"CLAUDE_CODE_AUTO_COMPACT_WINDOW":window,
-            # No limit of time for an answer, a command or a tool. After two minutes a command goes on in the background.
+            # No limit of time for an answer, a command or a tool. After 20 seconds a step goes on in the background, and what was said meanwhile is read.
             "API_TIMEOUT_MS":"0","API_FORCE_IDLE_TIMEOUT":"0","CLAUDE_ENABLE_STREAM_WATCHDOG":"0","CLAUDE_ENABLE_BYTE_WATCHDOG":"0","CLAUDE_ASYNC_AGENT_STALL_TIMEOUT_MS":"2000000000",
-            "BASH_DEFAULT_TIMEOUT_MS":"2000000000","BASH_MAX_TIMEOUT_MS":"2000000000","CLAUDE_CODE_AUTO_BACKGROUND_TIMEOUT_MS":"120000","CLAUDE_AUTO_BACKGROUND_TASKS":"1","CLAUDE_CODE_DISABLE_BG_SHELL_PRESSURE_REAP":"1",
+            "BASH_DEFAULT_TIMEOUT_MS":"2000000000","BASH_MAX_TIMEOUT_MS":"2000000000","CLAUDE_CODE_AUTO_BACKGROUND_TIMEOUT_MS":"20000","CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS":"20000","CLAUDE_AUTO_BACKGROUND_TASKS":"1","CLAUDE_CODE_DISABLE_BG_SHELL_PRESSURE_REAP":"1",
             "MCP_TOOL_TIMEOUT":"2000000000","CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT":"0","MAX_MCP_OUTPUT_TOKENS":"100000",  # What is too long is kept by hands.py.
             "MCP_TIMEOUT":"120000","CLAUDE_CODE_MCP_STARTUP_WAIT_MS":"10000",  # The first words wait so long for the servers of the PC. A slower one comes later.
             "MCP_PROTOCOL_NEGOTIATION":"legacy",  # It does not ask for the protocol of 2026-07-28 first: a server that does not answer that would never come up.
@@ -195,14 +196,14 @@ class Brain:
         facts=[line for _,line in self.words.values() if "shouldQuery" in line]  # Nobody has said them again after a stop.
         self.words.clear()
         if self.alive:
-            for task in self.tasks:self.ask("stop_task",task_id=task)
+            for task in self.tasks.values():self.ask("stop_task",task_id=task)
             try:
                 async with asyncio.timeout(5):
                     await self.ask("interrupt",cancel_queued=True)
                     await self.rest.wait()
             except TimeoutError:await self.quit()  # It does not listen any more. It is started again.
         else:self.over()
-        self.tasks=[]
+        self.tasks,self.ended={},[]
         self.desk.sweep("brain")
         for line in facts:self.give((),line["message"]["content"][-1]["text"],fact=True)
 
@@ -238,8 +239,13 @@ class Brain:
             if answer and not answer.done():answer.set_result(m["response"].get("response") or {})
         elif kind=="control_request":self.permit(m["request_id"],m["request"])
         elif kind=="result":self.result(m)
-        elif kind=="system" and sub=="background_tasks_changed":self.tasks=[t["task_id"] for t in m["tasks"] if not t.get("ambient")]
-        elif m.get("isReplay"):self.takes(m["uuid"])
+        elif kind=="system" and sub=="task_notification":  # Nothing is told to the brain of what it has stopped itself.
+            if m["run_id"] in self.tasks and m["status"]!="stopped":self.ended.append(m["run_id"])
+        elif kind=="system" and sub=="background_tasks_changed":
+            self.tasks={**{run:self.tasks[run] for run in self.ended},**{t["run_id"]:t["task_id"] for t in m["tasks"] if not t.get("ambient")}}
+        elif m.get("isReplay"):
+            self.takes(m["uuid"])
+            self.learns((m.get("origin") or {}).get("runId"))
         elif m.get("parent_tool_use_id"):pass  # A sub-agent. Its caller tells what has come of it.
         elif kind=="system" and sub=="status":
             if m.get("status")=="requesting":self.reads(m.get("user_message_uuids") or [])
@@ -283,8 +289,15 @@ class Brain:
             if self.stopped:return self.ask("interrupt",cancel_queued=True)  # A sub-agent that was stopped reports it. Nothing may follow a stop by itself.
             self.rest.clear()
             self.clear()
-            self.desk.send({"on":"begun","n":numbers})
+            self.desk.send({"on":"begun","n":numbers,**({} if numbers else {"task":self.learns(next(iter(self.ended),None))})})
         elif numbers:self.desk.send({"on":"read","n":numbers})
+
+    def learns(self,run):
+        """The brain reads that this has ended: in the middle of a turn, or in one that begins with it."""
+        if run in self.ended:
+            self.ended.remove(run)
+            del self.tasks[run]
+        return run
 
     def all(self,piece):return self.text+"\n\n"+piece if self.text and not self.stepped else piece
 
@@ -309,6 +322,7 @@ class Brain:
 
     def result(self,m):
         if not self.ready:return  # It could not go on with the old conversation and ends.
+        self.learns((m.get("origin") or {}).get("runId"))  # Of several that have ended, only the last one begins a turn. That tells the others too.
         if self.rest.is_set():  # There was no request to the model.
             if not any(name in self.words for name in m.get("user_message_uuids") or []):return  # Only a note for the next turn, such as a background task that was stopped.
             self.reads(m["user_message_uuids"])
@@ -328,5 +342,5 @@ class Brain:
         self.rest.set()
 
     def done(self,text,why=None,stopped=False):
-        self.desk.send({"on":"done","text":text,"stopped":stopped,"why":why,"open":len(self.tasks),"size":self.size})
+        self.desk.send({"on":"done","text":text,"stopped":stopped,"why":why,"open":[*self.tasks],"size":self.size})
         self.clear()

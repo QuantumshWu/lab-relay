@@ -71,6 +71,9 @@ async def files_out(r):
     same([r.feishu.files[json.loads(x["body"]["content"])["file_key"]][:2] for x in r.answers(m,"file")],[("data.csv",b"1,2\n")]*2)
     card=next(x["body"]["content"] for x in r.answers(m,"interactive") if "图在这里" in r.words(x));assert card.count('"img_key"')==2 and card.index("图在这里")<card.index("img_key")<card.index("完。"),card
     m=p.say("再来");await d.says("看 ![没有](nix.png) 这里");await r.says(m,"这里");assert "nix.png" in r.card(m)
+    # What comes later of the same message stands in the same card, with its pictures. Files follow, and a report can be sent on its own.
+    m=p.say("慢慢画");d.begun(await d.next(text="慢慢画"));d.done("在画，先看 ![频谱](out/plot.png)",open=["t"]);await r.shows(m,"后台还在做");d.begun(task="t");same(await d.reply(text="快好了。"),"已发出。");assert "一起发出" in await d.reply(files=["out/second.png","data.csv"])
+    d.done("画好了。");await r.says(m,"画好了。");await until(lambda:r.answers(m,"file"),5,"the file");same([r.words(x) for x in r.answers(m,"interactive")][1:],["快好了。"]);card=json.dumps(json.loads(r.answers(m)[0]["body"]["content"])["body"],ensure_ascii=False);assert card.count('"img_key"')==2 and card.index("在画")<card.index("img_key")<card.index("画好了")<card.rindex("img_key") and "后台" not in card,card
 
 
 PART="""## 第 %d 节
@@ -93,6 +96,8 @@ async def long(r):
     m=p.say("详细讲");await d.says("\n".join(PART%i for i in range(1,8)));await r.says(m,"第 1 节",20);await until(lambda:r.answers(m,"file"),20,"the PDF")
     name,data,_=r.feishu.files[json.loads(r.answers(m,"file")[0]["body"]["content"])["file_key"]];assert name=="完整回答.pdf" and data[:4]==b"%PDF" and len(r.answers(m,"interactive"))==2
     m=p.say("全部");await d.says("\n\n".join(f"## 第 {i} 段\n\n"+"很长的文字，"*300 for i in range(60)));await r.says(m,"第 0 段",20);await until(lambda:r.answers(m,"file"),20,"the file");assert "回答太长" in r.words(r.answers(m,"interactive")[-1])
+    # A card that is full stays as it is, and what comes later stands in the next one.
+    m=p.say("还有");much="\n\n".join(f"第 {i} 句。"*200 for i in range(6));d.begun(await d.next(text="还有"));d.done(much,open=["t"]);await r.says(m,"第 5 句");d.begun(task="t");d.done("最后一句。"*800);await until(lambda:len(r.answers(m,"interactive"))==2,10,"another card");await r.says(m,"最后一句",n=1);assert "第 0 句" in r.card(m) and "第 5 句" in r.card(m) and r.finished(m)
 
 
 @case

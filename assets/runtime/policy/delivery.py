@@ -79,10 +79,13 @@ class Delivery:
     async def status(self,m,text,line=""):
         """What the card says until the answer is there. `line` stands in for a text that Feishu does not take."""
         async with m.lock:
-            if m.quiet or m.answer or m.key not in self.inbox.open or m.gone and not m.card or m.shown==text or m.refused>2 or time.monotonic()<m.pause:return
+            if m.quiet or m.answer and not (m.above or m.stands) or m.key not in self.inbox.open or m.gone and not m.card or m.shown==text or m.refused>2 or time.monotonic()<m.pause:return
+            if m.above:
+                if m.above.key in self.inbox.open:return
+                await self.joins(m)
             known=True
             for said in dict.fromkeys((text,line or text)):
-                try:await self.show(m,cards.card(cards.sheets(said,m.pictures)[0] if said==text else cards.bare(said),cards.brief(said),open=True))
+                try:await self.show(m,cards.card(cards.sheets(said,m.pictures,m.stands)[0] if said==text else [*m.stands,*cards.bare(said)],cards.brief(said),open=True))
                 except Refused:continue
                 except OSError:
                     known=False
@@ -94,14 +97,29 @@ class Delivery:
             m.pause=time.monotonic()+min(30,2**m.failures)
             m.refused+=known
 
+    async def joins(self,m):
+        """It goes on in the card of what was said before it. What stands there is written down with it first. So whatever becomes of it,
+        also in the next run, no card is left saying that something is under way."""
+        above,m.above=m.above,None
+        if not above.last:return  # That went out without a card.
+        m.last,m.late,above.late=above.last,above.late,False
+        m.stands=above.last["body"]["elements"]
+        await self.inbox.keep(m,card=above.card,answer={**m.answer,"stands":m.stands})
+
+    async def forget(self,m):
+        """Nothing more is said in that card. It is left as it was."""
+        if m.above:return self.inbox.close(m)
+        await self.inbox.keep(m,answer={**m.answer,"text":None})
+        await self.deliver(m)
+
     async def leave(self):
         """The robot goes down, and the open cards say so if there is time. Nothing depends on it: the next run goes on with every
         message, also when the power was cut."""
         async def tell(m):
-            text=CUT if m.typed else "机器人停机了，恢复后会接着做这条。"
+            text=m.answer["text"] if m.answer else CUT if m.typed else "机器人停机了，恢复后会接着做这条。"
             m.refused=9  # No progress after this.
-            async with m.lock:await self.feishu.patch(m.card,cards.card(cards.sheets(text)[0],text,open=True))
-        left=[asyncio.create_task(tell(m)) for m in self.inbox.open.values() if m.card and not m.answer]
+            async with m.lock:await self.feishu.patch(m.card,cards.card(cards.sheets(text,None,m.stands)[0],text,open=True))
+        left=[asyncio.create_task(tell(m)) for m in self.inbox.open.values() if m.card and (not m.answer or m.stands and m.answer["text"])]
         if left:
             await asyncio.wait(left,timeout=4)
             for t in left:t.done() and t.exception()
@@ -147,11 +165,13 @@ class Delivery:
 
     async def answer(self,m,text,files=(),failed=False):
         """From now on a break can only delay it."""
-        await self.inbox.keep(m,answer={"text":text,"files":list(dict.fromkeys(files)),"also":[x.key for x in m.also],"typed":m.typed})
+        await self.inbox.keep(m,answer={"text":text,"files":list(dict.fromkeys(files)),"also":[x.key for x in m.also],"typed":m.typed,"stands":m.stands})
         spawn(self.deliver(m,failed))
 
     async def deliver(self,m,failed=False):
         """Until Feishu has it."""
+        while m.above and m.above.key in self.inbox.open:await asyncio.sleep(.2)
+        if m.above:await self.joins(m)
         pause=5
         for n in itertools.count():
             linked=self.inbox.linked_up
@@ -174,6 +194,7 @@ class Delivery:
         that the answer is put in once more, and nothing older can follow."""
         for _ in range(10):
             await asyncio.sleep(130)
+            if not m.late:return  # Something else goes on in this card.
             try:return await self.feishu.patch(m.card,m.last)
             except (OSError,Refused):pass
 
@@ -208,7 +229,9 @@ class Delivery:
     async def out(self,m,strict=True):
         """Everything an answer consists of. Raises OSError when it is not known whether it has arrived. `strict`: also when a file
         could not be brought up."""
-        text,shown=m.answer["text"],cards.pictures(m.answer["text"])
+        text=m.answer["text"]
+        if text is None:return m.card and await self.show(m,cards.card(m.stands,cards.brief(cards.said(m.stands))))
+        shown=cards.pictures(text)
         paths=[p for p in m.answer["files"] if p not in shown]
         async def carry(path):
             if path not in m.parts:m.parts[path]=await self.carry(m.scope,path)
@@ -217,7 +240,7 @@ class Delivery:
         await asyncio.wait([pictures,*going.values()],timeout=AT_ONCE)
         if m.refused<3 and not all(t.done() for t in (pictures,*going.values())):
             # Nobody should wait for a picture to read the words.
-            try:await self.show(m,cards.card([*cards.sheets(text,m.pictures)[0],{"tag":"markdown","content":"正在准备图片和附件…"}],cards.brief(text),open=True))
+            try:await self.show(m,cards.card([*cards.sheets(text,m.pictures,m.stands)[0],{"tag":"markdown","content":"正在准备图片和附件…"}],cards.brief(text),open=True))
             except (OSError,Refused):pass
         await asyncio.wait([pictures],timeout=60)  # They are worth a wait, but not for ever.
         images,files=[],[]
@@ -231,7 +254,7 @@ class Delivery:
             else:(images if m.parts[path][0]=="image" else files).append((name_of(path),*m.parts[path]))
         text=text or ("结果见附件。" if images or files else "本次没有可以显示的结果。")
         if lost:text="未能附上："+"；".join(lost)+"。\n\n"+text
-        sheets=cards.sheets(text,m.pictures)
+        sheets=cards.sheets(text,m.pictures,m.stands)
         long=len(sheets)>cards.MOST
         pdf=long or len(sheets)>1 and cards.formulas(text) and not any(name.endswith(".pdf") for name,*_ in files)
         paper=asyncio.create_task(self.whole(text,m,long)) if pdf else None
@@ -248,7 +271,7 @@ class Delivery:
             try:await self.send(m,"text",{"text":text[:30000]},"text")
             except Refused:failed.append("回答")
             if m.card:
-                try:await self.feishu.patch(m.card,cards.card(cards.bare("回答没有发出，请重发一次。" if failed else "回答见下方。")))
+                try:await self.feishu.patch(m.card,cards.card([*m.stands,*cards.bare("回答没有发出，请重发一次。" if failed else "回答见下方。")]))
                 except Refused:pass
         if paper and (made:=await paper):files.append(made)
         for n,(name,kind,key) in enumerate(files):
@@ -263,7 +286,7 @@ class Delivery:
         try:await self.show(m,cards.card(sheets[0],cards.brief(text)),True)
         except Refused as e:
             log.warning("Feishu does not take this answer as it is formatted: %s",e.code)
-            sheets=[[*cards.bare(text),*(cards.picture(key,name) for name,_,key in images)]]
+            sheets=[[*m.stands,*cards.bare(text),*(cards.picture(key,name) for name,_,key in images)]]
             await self.show(m,cards.card(sheets[0],cards.brief(text)),True)
         for n,sheet in enumerate(sheets[1:],2):
             try:await self.send(m,"interactive",cards.card(sheet),f"card{n}")

@@ -81,8 +81,8 @@ async def turn():
     async with brain() as x:
         p=await x.program();await x.up.next(on="ready",resumed=False);assert "--session-id" in p.argv and "你是机器人。" in claude.ABOUT.read_text() and "mcp.json" in claude.ABOUT.read_text();l=await spoken(x,p,1);same([c["type"] for c in l["message"]["content"]],["image","text"])
         p.asks(l);await x.up.next(on="begun",n=[1]);await p.writes("我看","一下。");await x.up.next(on="text",text="我看");await x.up.next(on="text",text="我看一下。");p.uses("Bash",command="ls -l",description="看文件夹");await x.up.next(on="step",tool="Bash",about="看文件夹");k=await spoken(x,p,2,"还有");p.got("a.csv");await x.up.next(on="step",over=True)
-        p.asks(k);await x.up.next(on="read",n=[2]);p.says("system","background_tasks_changed",tasks=[{"task_id":"b1"},{"task_id":"b2","ambient":True}]);p.says("assistant",parent_tool_use_id="t9",message={"content":[{"type":"text","text":"子 agent"}]});await p.writes("有一个文件。");await x.up.next(on="text",text="有一个文件。")
-        p.says("stream_event",event={"type":"message_delta","delta":{},"usage":{"input_tokens":5,"cache_read_input_tokens":200000,"output_tokens":7}});p.says("result","success",is_error=False);await x.up.next(on="done",text="有一个文件。",stopped=False,why=None,open=1,size=200012);assert x.up.lines.empty()
+        p.asks(k);await x.up.next(on="read",n=[2]);p.says("system","background_tasks_changed",tasks=[{"task_id":"b1","run_id":"r1"},{"task_id":"b2","run_id":"r2","ambient":True}]);p.says("assistant",parent_tool_use_id="t9",message={"content":[{"type":"text","text":"子 agent"}]});await p.writes("有一个文件。");await x.up.next(on="text",text="有一个文件。")
+        p.says("stream_event",event={"type":"message_delta","delta":{},"usage":{"input_tokens":5,"cache_read_input_tokens":200000,"output_tokens":7}});p.says("result","success",is_error=False);await x.up.next(on="done",text="有一个文件。",stopped=False,why=None,open=["r1"],size=200012);assert x.up.lines.empty()
 
 
 @case
@@ -120,10 +120,25 @@ async def long():
 async def stopped():
     """A stop ends the turn, what runs in the background and what a sub-agent would still report. The next words begin a new turn. /new begins a new conversation."""
     async with brain() as x:
-        p=await x.program();await x.up.next(on="ready");l=await spoken(x,p,2);p.asks(l);await x.up.next(on="begun");p.says("system","background_tasks_changed",tasks=[{"task_id":"b1"}]);await p.writes("一半");await x.up.next(on="text");asyncio.create_task(x.b.stop());same((await p.stdin.next(type="control_request"))["request"],{"subtype":"stop_task","task_id":"b1"})
-        q=await p.stdin.next(type="control_request");same(q["request"]["subtype"],"interrupt");p.yes(q);p.says("result","error",is_error=True,terminal_reason="aborted");await x.up.next(on="done",text="一半",stopped=True,open=0);same(x.ended,[("brain",)])
+        p=await x.program();await x.up.next(on="ready");l=await spoken(x,p,2);p.asks(l);await x.up.next(on="begun");p.says("system","background_tasks_changed",tasks=[{"task_id":"b1","run_id":"r1"}]);await p.writes("一半");await x.up.next(on="text");asyncio.create_task(x.b.stop());same((await p.stdin.next(type="control_request"))["request"],{"subtype":"stop_task","task_id":"b1"})
+        q=await p.stdin.next(type="control_request");same(q["request"]["subtype"],"interrupt");p.yes(q);p.says("result","error",is_error=True,terminal_reason="aborted");await x.up.next(on="done",text="一半",stopped=True,open=[]);same(x.ended,[("brain",)])
         p.asks();same((await p.stdin.next(type="control_request"))["request"]["subtype"],"interrupt");l=await spoken(x,p,3);p.asks(l);await x.up.next(on="begun",n=[3]);await p.writes("好");await x.up.next(on="text");p.says("result","success");await x.up.next(on="done",text="好")
         asyncio.create_task(x.b.new());p.yes(await p.stdin.next(type="control_request"));q=await x.program();assert "--session-id" in q.argv;await x.up.next(on="ready",resumed=False)
+
+
+@case
+async def goes_on():
+    """What goes on in the background is told by name, until the brain has read of its end: in a turn that begins with it, in the middle of another one, or together with others. What it has stopped itself is over at once."""
+    async with brain() as x:
+        p=await x.program();await x.up.next(on="ready");there=lambda *names:p.says("system","background_tasks_changed",tasks=[{"task_id":"t"+n,"run_id":n} for n in names])
+        def over(name,*left,status="completed"):p.says("system","task_notification",task_id="t"+name,run_id=name,status=status);there(*left)
+        async def says(*left,**more):await p.writes("好");await x.up.next(on="text");p.says("result","success",**more);await x.up.next(on="done",open=[*left])
+        ended=lambda name:{"origin":{"kind":"task-notification","runId":name}}
+        p.asks(await spoken(x,p,2));await x.up.next(on="begun",n=[2]);there(*"abcdef");over("f",*"abcde",status="stopped");over("not one of them",*"abcde");await says(*"abcde")
+        over("a",*"bcde",status="failed");p.asks();await x.up.next(on="begun",n=[],task="a");await says(*"bcde",**ended("a"))
+        p.asks();await x.up.next(on="begun",n=[],task=None);await says(*"bcde")  # A report of one that still runs.
+        p.asks(await spoken(x,p,3));await x.up.next(on="begun",n=[3]);over("b",*"cde");p.says("user",isReplay=True,uuid="x",message={"content":"over"},**ended("b"));await says(*"cde")
+        p.asks(await spoken(x,p,4));await x.up.next(on="begun",n=[4]);over("c",*"de");over("d","e");await says(*"cde");p.says("result","success",**ended("c"));p.asks();await x.up.next(on="begun",n=[],task="d");await says("e",**ended("d"))
 
 
 @case

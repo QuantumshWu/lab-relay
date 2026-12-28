@@ -258,9 +258,9 @@ def cut(piece,room=LIMIT):
     return [x for x in (*out,now) if x.strip()]
 
 
-def sheets(text,pictures=None):
-    """The elements of every card that this answer needs."""
-    out=[[]];size=tables=0
+def sheets(text,pictures=None,above=()):
+    """The elements of every card that this answer needs. The first one goes on below what stands `above`."""
+    out=[[*above]];size,tables=sum(map(weight,above)),sum(x["tag"]=="table" for x in above)
     for piece in (p for whole in Flow(text,pictures or {}).out for p in cut(whole)):
         item={"tag":"markdown","content":piece.strip("\n")} if isinstance(piece,str) else piece
         if isinstance(piece,str) and not item["content"].strip():continue

@@ -43,11 +43,11 @@ class Desk:
     async def quiet(self,seconds=1):
         with contextlib.suppress(TimeoutError):raise AssertionError(f"nothing was expected, {await asyncio.wait_for(self.lines.get(),seconds)} came")
     def up(self,**line):self.rig.send({"desk":self.id,"line":line})
-    def begun(self,*lines):self.up(on="begun",n=[n for l in lines for n in l["n"]])
+    def begun(self,*lines,task=None):self.up(on="begun",n=[n for l in lines for n in l["n"]],task=task)
     def read(self,*lines):self.up(on="read",n=[n for l in lines for n in l["n"]])
     def text(self,text):self.up(on="text",text=text)
     def step(self,tool,about="",id="a"):self.up(on="step",id=id,tool=tool,about=about)
-    def done(self,text,why=None,stopped=False,open=0,size=0):self.up(on="done",text=text,stopped=stopped,why=why,open=open,size=size)
+    def done(self,text,why=None,stopped=False,open=(),size=0):self.up(on="done",text=text,stopped=stopped,why=why,open=[*open],size=size)
     async def says(self,text,*lines):
         """A whole turn that answers these lines, or the next one."""
         lines=lines or [await self.next()];self.begun(*lines);self.done(text);return lines[0]
