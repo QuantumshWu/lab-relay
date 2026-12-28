@@ -173,6 +173,10 @@ fn open_portal(url:&str)->bool{
     true
 }
 """+gates[gates.index("pub(super) fn ensure("):]
+    # The address inside the code that the window shows.
+    shown='format!("{}/page/scope-apply?clientID={}&scopes={list}",self.origin,self.app)'
+    assert gates.count(shown)==1
+    gates=gates.replace(shown,"let url="+shown+";open_portal(&url);url")
     audit.write_text(gates,encoding="utf8")
     if pilot in ("study","study-claude","study-live"):
         evidence=src/"evidence.rs"

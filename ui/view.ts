@@ -9,7 +9,8 @@ export function say(text:string,state:StatusWord="idle"){
   strip.show(text,state)
   strip.root.hidden=!text
 }
-export function fail(error:unknown){say(error instanceof Error?error.message:String(error),"error")}
+export const reason=(e:unknown)=>e instanceof Error?e.message:String(e)
+export function fail(error:unknown){say(reason(error),"error")}
 export function action(label:string,cb:()=>unknown,role:Role="standard",title?:string){
   return command(label,()=>{Promise.resolve().then(cb).catch(fail)},{role,title}).root
 }

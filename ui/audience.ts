@@ -1,5 +1,5 @@
 import {api} from "./api.js"
-import {action,ask,input,note,row,space,words,wrap} from "./view.js"
+import {action,ask,input,note,reason,row,space,words,wrap} from "./view.js"
 import {checkBox,ComboBox,Dialog,ruledList,Segmented,setChecked,switchButton} from "./zlc/fluent/index.js"
 
 type Kind="users"|"groups"
@@ -66,7 +66,7 @@ function audienceEditor(initial:Access,id:string,name:string,load:(query?:string
   const duplicates=new Set<string>(),candidates=new Map<string,Names>(),matched=new Set<string>()
   let tenant=initial.tenant,primary=initial.owner||"",sandbox=initial.sandbox!==false
   let kind:Kind="users",directory:Directory|undefined
-  let loading=false,saving=false,checking=false,failed=false,watchUntil=0
+  let loading=false,saving=false,checking=false,failed="",watchUntil=0
   let first=setup&&!!initial.suggestAll&&!initial.configured
   let compact=first&&!!primary
   let checkedTerm="",searchProblem=""
@@ -267,10 +267,10 @@ function audienceEditor(initial:Access,id:string,name:string,load:(query?:string
     lookup.disabled=loading||checking||search.value.trim().length>80
     const limited=directory?.scope?.onlyBound
     const partial=directory?.issues?.some(i=>kind==="groups"?i.part==="groups":i.part!=="groups")??directory?.partial
-    help.hidden=compact||loading||kind!=="users"||(!failed&&!limited&&!partial&&!!directory?.users.length&&!search.value.trim())
+    help.hidden=compact||loading||!!failed||kind!=="users"||(!limited&&!partial&&!!directory?.users.length&&!search.value.trim())
     info.hidden=compact
     source.textContent=loading?"正在读取飞书通讯录…":checking&&kind==="users"?"正在搜索飞书通讯录…":
-      failed?"通讯录更新失败，请检查网络后刷新。":
+      failed?failed:
       kind==="groups"?(partial?"群聊列表未完整加载，请刷新。":"只列出机器人已加入的群。"):
       searchProblem?searchProblem:
       partial?"部分成员未能读取，请刷新或按姓名在飞书搜索。":
@@ -348,14 +348,14 @@ function audienceEditor(initial:Access,id:string,name:string,load:(query?:string
       if(!root.isConnected)return
       if(!data.partial&&directory&&data.users.some(x=>!directory!.users.some(y=>y.id===x.id)))watchUntil=0
       directory=data
-      failed=false
+      failed=""
       if(first&&data.tenant){tenant=data.tenant;first=false}
       if(!data.tenant)compact=false
       if(!data.partial)candidates.clear()
       for(const x of data.users)candidates.delete(x.id)
       names.clear();phonetics.clear();aliases.clear()
       for(const entry of [...data.users,...data.groups,...candidates.values()])remember(entry)
-    }catch{failed=true;compact=false}
+    }catch(e){failed=reason(e);compact=false}
     finally{
       loading=false
       if(root.isConnected){render();recheck()}

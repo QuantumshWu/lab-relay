@@ -210,7 +210,7 @@ fn application(job:&Session,id:&str)->Res<()>{
 /// A robot that is already in use answers again before its permissions are
 /// checked. That check may wait for an administrator for days.
 fn plan(title:&str,back:bool)->Value{
-    let mut steps=vec!["检查本机环境",title,"绑定飞书","一次申请全部应用权限","选择使用成员","启动机器人","试用机器人"];
+    let mut steps=vec!["检查本机环境",title,"绑定飞书","开通全部应用权限","选择使用成员","启动机器人","试用机器人"];
     if back{steps[3..6].rotate_left(1)}
     json!({"steps":steps})
 }
@@ -224,7 +224,7 @@ fn a_robot_in_use_is_back_before_its_permissions_are_checked(){
     job.dispatch("set_plan",plan("连接",true)).unwrap();
     let steps=job.snapshot()["steps"].clone();
     let titles:Vec<_>=steps.as_array().unwrap().iter().map(|s|field(s,"title")).collect();
-    assert_eq!(titles[2..],["绑定飞书","选择使用成员","启动机器人","一次申请全部应用权限","试用机器人"]);
+    assert_eq!(titles[2..],["绑定飞书","选择使用成员","启动机器人","开通全部应用权限","试用机器人"]);
     assert!((0..7).all(|i|(steps[i]["state"]=="done")==(i<3)));
 }
 
@@ -284,7 +284,7 @@ pub(super) fn run(job:&Session)->Res<()>{
         application(job,&id)?;
         info=workspace::indicators(&id)?;
         if info["appReady"]!=true{return Err("尚未完成飞书应用绑定，已保留本机进度。".into())}
-    }
+    }else if let Some(why)=docker::refused(&id){return Err(why)}
     progress(job,3,"done","已绑定飞书应用。")?;
     let members=||workspace::deployment_audience("audienceGet",&json!({"id":id}));
     let empty=info["userCount"].as_u64().unwrap_or(0)==0;
@@ -293,14 +293,14 @@ pub(super) fn run(job:&Session)->Res<()>{
     let back=!first_binding&&!empty&&!fresh;
     let (scopes,people,start)=if back{(6,4,5)}else{(4,5,6)};
     let permit=||->Res<()>{
-        progress(job,scopes,"running",if back{"机器人已经在运行。正在核对整批飞书权限…"}else{"正在核对整批飞书权限…"})?;
-        permissions::ensure(job,&id)?;
+        progress(job,scopes,"running",if back{"机器人已经在运行。正在核对飞书权限…"}else{"正在核对飞书权限…"})?;
+        permissions::ensure(job,&id,first_binding)?;
         progress(job,scopes,"done","全部标配应用权限已生效。")
     };
     if back{job.dispatch("set_plan",plan(&title,true))?;}else{permit()?}
     // The QR flow owns the name. Resolve it before the first gateway
     // starts so its profile, welcome prompt and picker all agree.
-    if field(c,"name").starts_with("待绑定飞书 · ")&&let Ok(bot)=docker::refresh_bot_name(&id){
+    if field(c,"name").starts_with("待绑定飞书 · ")&&let Ok(bot)=docker::standing(&id){
         let ver=job.lock().knowledge_version;
         if bot["name"].as_str().is_some_and(|s|s.encode_utf16().count()<=80){
             let row=workspace::handle("profile",&json!({"id":id,"version":ver,"name":bot["name"]}))?;

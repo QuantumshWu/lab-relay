@@ -1,18 +1,23 @@
 """Run locally or inside a sealed QA container with LABRELAY_TEST_ONLY=sealed-fixture."""
+import base64
 import contextlib
+import gzip
 import io
+import json
 import os
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
+import urllib.parse
 
 sealed = os.getenv("LABRELAY_TEST_ONLY") == "sealed-fixture"
 policy = Path("/opt/lab/policy") if sealed else Path(__file__).resolve().parents[1] / "assets/runtime/policy"
 sys.path.insert(0, str(policy))
 import guard
 import bind_feishu as binding
+import permission_batch
 
 
 class Binding(unittest.TestCase):
@@ -50,6 +55,20 @@ class Binding(unittest.TestCase):
         with self.assertRaises(binding.SetupError):
             self.submit("2")
         self.register.assert_called_once()
+
+    def test_the_scan_brings_every_permission(self):
+        plugin, shown = Mock(), []
+        plugin._begin_registration.return_value = dict(device_code="d", interval=1, expire_in=600,
+            qr_url="https://open.feishu.cn/page/launcher?user_code=A&from=hermes&tp=hermes")
+        plugin._poll_registration.return_value = self.demo
+        with patch.object(guard, "HOME", self.path.parent):
+            binding.connect({"mode": "qr"}, plugin, shown.append)
+        asked = urllib.parse.parse_qs(urllib.parse.urlsplit(shown[0]).query)
+        self.assertEqual((asked["user_code"], asked["tp"]), (["A"], ["hermes"]))
+        packed = asked["addons"][0]
+        wanted = json.loads((policy / "feishu-scopes.json").read_text("utf-8"))["scopes"]["tenant"]
+        self.assertEqual(json.loads(gzip.decompress(base64.urlsafe_b64decode(packed + "=" * (-len(packed) % 4)))),
+                         {"scopes": {"tenant": wanted}})
 
     def test_reuse_and_narrow(self):
         self.original(self.base + "FEISHU_APP_ID=cli_test\nFEISHU_GROUP_POLICY=open\nFEISHU_ALLOWED_USERS=ou_member\n")
@@ -90,6 +109,25 @@ class Binding(unittest.TestCase):
             with self.assertRaises(binding.SetupError):
                 self.submit("2")
             self.assertEqual(self.path.read_bytes(), self.base.encode())
+
+
+class Grants(unittest.TestCase):
+    """What is missing has to be confirmed by somebody, unless an administrator already has it."""
+
+    def look(self, granted, me):
+        def api(method, path):
+            self.assertEqual(method, "GET")
+            if path == "/application/v6/scopes":
+                return dict(code=0, data=dict(scopes=[dict(scope_type="tenant", scope_name=n, grant_status=1) for n in granted]))
+            return me
+        return permission_batch.audit(api, ["a", "b"], "cli_test", "feishu").get("approval")
+
+    def test_a_request_in_review(self):
+        waiting = dict(code=0, data=dict(app=dict(unaudit_version_id="oav_1")))
+        self.assertEqual(self.look("a", waiting), "review")
+        self.assertIsNone(self.look("ab", waiting))
+        self.assertIsNone(self.look("a", dict(code=0, data=dict(app=dict(online_version_id="oav_1")))))
+        self.assertIsNone(self.look("a", dict(code=99991672, msg="no permission")))
 
 
 if __name__ == "__main__":

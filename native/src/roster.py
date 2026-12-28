@@ -19,6 +19,20 @@ class ApiError(Exception):
     def __init__(self,code):
         self.code=code
 
+class Refused(Exception):
+    """Feishu answered, and does not take this application. The text is its own reason."""
+
+# https://open.feishu.cn/document/client-docs/bot-v3/obtain-bot-info
+OFF={1:"已停用",5:"许可到期，已停用",6:"套餐到期或降级，已停用"}
+
+def heard(response):
+    """What Feishu says to the application itself. A deleted one keeps its long connection, only an answer tells.
+    A server that is overloaded or down has said nothing about it."""
+    if response.status_code==429 or response.status_code>=500:response.raise_for_status()
+    answer=response.json()
+    if answer.get("code"):raise Refused(str(answer.get("msg") or answer["code"])[:200])
+    return answer
+
 def search_key(value):
     return "".join(unicodedata.normalize("NFKC",str(value or "")).lower().split())
 
@@ -150,14 +164,14 @@ def fetch(tenant_only=False,query="",bot_name=False):
         # A failed TLS handshake is common when Docker's network wakes up.
         s.mount("https://",HTTPAdapter(max_retries=Retry(total=2,connect=2,read=2,redirect=0,backoff_factor=0.3,
             allowed_methods=frozenset(["GET","POST"]),status_forcelist=(502,503,504),respect_retry_after_header=False)))
-        token=s.post(base+"auth/v3/tenant_access_token/internal",json={"app_id":cfg["FEISHU_APP_ID"],
-            "app_secret":cfg["FEISHU_APP_SECRET"]},timeout=(4,8),allow_redirects=False).json()["tenant_access_token"]
+        token=heard(s.post(base+"auth/v3/tenant_access_token/internal",json={"app_id":cfg["FEISHU_APP_ID"],
+            "app_secret":cfg["FEISHU_APP_SECRET"]},timeout=(4,8),allow_redirects=False))["tenant_access_token"]
         if bot_name:
-            resp=s.get(base+"bot/v3/info",headers={"Authorization":"Bearer "+token},timeout=(3,5),allow_redirects=False)
-            result=resp.json()
-            bot=result.get("bot") or {}
+            bot=heard(s.get(base+"bot/v3/info",headers={"Authorization":"Bearer "+token},timeout=(3,5),
+                allow_redirects=False)).get("bot") or {}
+            if bot.get("activate_status") in OFF:raise Refused(OFF[bot["activate_status"]])
             name=bot.get("app_name") or bot.get("bot_name") or bot.get("name")
-            if result.get("code")!=0 or not isinstance(name,str) or not name.strip():raise ValueError("bot name")
+            if not isinstance(name,str) or not name.strip():raise ValueError("bot name")
             return {"name":name.strip()}
         def get(path,**params):
             if time.monotonic()-started>38:raise TimeoutError()
@@ -174,5 +188,7 @@ if __name__=="__main__":
         if "--search" in sys.argv:
             query=sys.stdin.buffer.read(512).decode("utf8").strip()
             if not query:raise ValueError()
-        print(json.dumps(fetch("--tenant" in sys.argv,query,"--name" in sys.argv),ensure_ascii=False))
+        try:found=fetch("--tenant" in sys.argv,query,"--name" in sys.argv)
+        except Refused as e:found={"refused":str(e)}
+        print(json.dumps(found,ensure_ascii=False))
     except Exception:sys.exit(1)

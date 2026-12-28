@@ -562,17 +562,31 @@ pub fn directory_request(id:&str,request:&Value)->Res<Value>{
     directory_read(id,false,term)
 }
 
-pub fn refresh_bot_name(id:&str)->Res<Value>{
+/// What Feishu says about the robot's application now: its name, or in `refused` why it does not take it any more.
+/// The long connection stands even for a deleted application, so the robot looks fine and only this answer tells.
+/// It stays with the robot until the next one.
+pub fn standing(id:&str)->Res<Value>{
     let dir=workspace::path_for(id)?;
     workspace::audience_portal(id,"appOwner")?;
     let mut cmd=lookup_command(id)?;
     let r=hidden(cmd.arg("--name"),15)?;
     if !r.success()||r.truncated{return Err("飞书名称暂时无法刷新，保留上次名称。".into())}
     let data:Value=serde_json::from_str(&r.out).map_err(|_|"飞书名称无效。")?;
-    let name=workspace::display_name(&data["name"]).ok_or("未获得飞书名称。")?;
-    let result=json!({"name":name});
-    workspace::replace(&dir,&workspace::child(&dir,"state/.labtwin-name.json")?,result.to_string().as_bytes())?;
+    let why=refusal(&data);
+    let name=workspace::display_name(&data["name"]).or_else(||why.as_ref().and_then(|_|workspace::bot_name(&dir)));
+    if name.is_none()&&why.is_none(){return Err("未获得飞书名称。".into())}
+    let result=json!({"name":name,"refused":why});
+    workspace::replace(&dir,&workspace::child(&dir,workspace::STANDING)?,result.to_string().as_bytes())?;
     Ok(result)
+}
+/// Feishu's own reason, in one sentence.
+fn refusal(data:&Value)->Option<String>{
+    let why:String=data["refused"].as_str()?.chars().filter(|c|!c.is_control()).take(200).collect();
+    Some(format!("飞书不接受这个应用：{}。",why.trim().trim_end_matches(['.','。'])))
+}
+/// For whoever has just failed with Feishu: whether it is the application itself.
+pub fn refused(id:&str)->Option<String>{
+    standing(id).ok()?["refused"].as_str().map(str::to_owned)
 }
 fn lookup_command(id:&str)->Res<Command>{
     let target=Target{exe:executable().ok_or(NOT_INSTALLED)?,root:workspace::path_for(id)?,project:format!("labrelay-{id}")};
@@ -608,6 +622,7 @@ fn directory_read(id:&str,tenant_only:bool,term:&str)->Res<Value>{
     };
     if !r.success()||r.truncated{return Err("读取飞书成员和群组失败，请检查网络及应用通讯录权限。".into())}
     let data:Value=serde_json::from_str(&r.out).map_err(|_|"目录响应无效。")?;
+    if let Some(why)=refusal(&data){return Err(why)}
     if !data["users"].is_array()||!data["groups"].is_array()||!data["tenant"].is_string(){return Err("未能核对飞书机构。".into())}
     Ok(data)
 }
@@ -987,6 +1002,7 @@ pub fn handle(op:&str, args:&Value) -> Res<Value> {
             v["workRunning"]=json!(project.work.as_ref().is_some_and(|v|v.state=="running"));
             v["modelOnline"]=json!(crate::model::online(id));
             v["busy"]=json!(busy(&target.root));
+            v["refused"]=json!(workspace::refused(&target.root));
             if let Some(c)=current.as_ref(){
                 let link=link_status(&target,id,c);
                 v["feishu"]=link["feishu"].clone();
@@ -1072,6 +1088,11 @@ mod tests {
             assert!(check_runtime_identity(&row.replace("bundled-v1",""),&c).is_err());
         }
         assert!(check_runtime_identity(&format!("{prefix}sha256:{}", "a".repeat(64)),&c).is_err());
+    }
+    #[test] fn feishu_says_in_its_own_words_why_an_application_is_refused(){
+        assert_eq!(refusal(&json!({"refused":"app has been deleted"})).unwrap(),"飞书不接受这个应用：app has been deleted。");
+        assert_eq!(refusal(&json!({"refused":"已停用。\u{7}"})).unwrap(),"飞书不接受这个应用：已停用。");
+        assert!(refusal(&json!({"name":"甲"})).is_none());
     }
     #[test]
     fn download_handles_cached_layers_and_retries() {

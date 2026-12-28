@@ -848,17 +848,22 @@ pub(crate) fn display_name(v:&Value)->Option<String>{
     (!name.is_empty()&&name.chars().count()<=100&&!name.chars().any(char::is_control)&&!looks_private(name))
         .then(||name.to_owned())
 }
+/// The last answer of Feishu about the application, see `docker::standing`.
+pub(crate) const STANDING:&str="state/.labtwin-name.json";
+fn said(dir:&Path,file:&str)->Option<(Option<std::time::SystemTime>,Value)>{
+    let p=child(dir,file).ok()?;
+    let m=fs::metadata(&p).ok()?;
+    if !m.is_file()||m.len()>4096{return None}
+    Some((m.modified().ok(),serde_json::from_slice(&fs::read(&p).ok()?).ok()?))
+}
 // A name is presentation metadata, never an identifier or a permission.
 pub(crate) fn bot_name(dir:&Path)->Option<String>{
-    let mut candidates=vec![];
-    for file in ["state/.labrelay-link.json","state/.labtwin-name.json"]{
-        let Ok(p)=child(dir,file)else{continue};
-        let Ok(m)=fs::metadata(&p)else{continue};
-        if !m.is_file()||m.len()>4096{continue}
-        let Some(data)=fs::read(&p).ok().and_then(|b|serde_json::from_slice::<Value>(&b).ok())else{continue};
-        if let Some(name)=display_name(&data["name"]){candidates.push((m.modified().ok(),name))}
-    }
-    candidates.into_iter().max_by_key(|r|r.0).map(|r|r.1)
+    ["state/.labrelay-link.json",STANDING].iter().filter_map(|file|said(dir,file))
+        .filter_map(|(at,data)|Some((at,display_name(&data["name"])?))).max_by_key(|r|r.0).map(|r|r.1)
+}
+/// Why Feishu does not take the robot's application any more, if that was its last answer.
+pub(crate) fn refused(dir:&Path)->Option<String>{
+    said(dir,STANDING)?.1["refused"].as_str().map(str::to_owned)
 }
 
 fn summary(dir:&Path,mut p:Value) -> Value {
@@ -868,7 +873,7 @@ fn summary(dir:&Path,mut p:Value) -> Value {
     p["users"] = json!(users);
     p["appReady"] = json!(ready);
     p["permitted"] = json!(crate::jobs::permissions::complete(dir));
-    if ready{p["feishuName"]=json!(bot_name(dir));}
+    if ready{p["feishuName"]=json!(bot_name(dir));p["refused"]=json!(refused(dir));}
     p["selectedClient"] = child(dir,"assistant.json").and_then(|f|read(&f)).ok()
         .and_then(|raw|serde_json::from_str::<Value>(&raw).ok())
         .filter(|v|matches!(v["kind"].as_str(),Some("codex"|"claude"))).map(|v|v["kind"].clone()).unwrap_or(Value::Null);

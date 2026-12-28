@@ -50,7 +50,7 @@ fn run(op:&str,a:&Value)->Result<Value,String>{
       "draft"=>workspace::allocate_draft(a),
       "localRobots"|"robotRemovalPreview"|"removeLocalRobot"|"localImages"|"removeLocalImage"=>cleanup::handle(op,a),
       "audienceGet"|"audienceSave"|"audienceDirectory"=>workspace::audience(op,a),
-      "refreshBotName"=>docker::refresh_bot_name(id),
+      "standing"=>docker::standing(id),
       "instrumentFolder"=>{
           workspace::verify_runtime(id)?;
           let dir=workspace::child(&workspace::path_for(id)?,"instruments")?;
@@ -198,7 +198,7 @@ fn boot()->Result<(),String>{
           break;
         }
         if smoke && !matches!(req["op"].as_str(),Some("manual"|"create"|"list"|"skills"|"publish"|"rollback"|"skill"|"backup"|"restore"|"access")){continue}
-        if matches!(req["op"].as_str(),Some("chatCatalog"|"chatSync"|"refreshBotName"|"status"|"probe"|"start"|"stop"|"setup"|"checkUpdate"|"installUpdate"|"updateRobot"|"permissions"|"models"|"claudeStatus"
+        if matches!(req["op"].as_str(),Some("chatCatalog"|"chatSync"|"standing"|"status"|"probe"|"start"|"stop"|"setup"|"checkUpdate"|"installUpdate"|"updateRobot"|"permissions"|"models"|"claudeStatus"
           |"agentDiscover"|"agentLocate"|"agentVerifyEntry"|"agentTest")){
           // ZIP indexing, Docker, GitHub and the clients can take time. Keep window messages responsive.
           let dest=proxy.clone();
@@ -289,6 +289,7 @@ fn inspect_instance(id:&str)->Result<Value,String>{
             Ok(ok)=>state["imageReady"]=json!(ok),
             Err(e)=>state["imageProblem"]=json!(e),
         }
+        let _=docker::standing(id);
         let c=docker::handle("status",&args)?;
         if c["running"]==true {state["diagnostics"]=docker::handle("logs",&args).unwrap_or(Value::Null);}
         state["container"]=c;

@@ -4,16 +4,17 @@ import {api,type Instance,type Release,type Result} from "./api.js"
 import {behind,checkUpdate,installUpdate,permit,updateRobots} from "./updates.js"
 import {Preferences,Review,type Saved} from "./personal.js"
 import {manageLocal,robotState} from "./manage.js"
+import {standing} from "./removal.js"
 import {deploymentAudience,type Access} from "./audience.js"
 import {action,area,ask,clearNotice,diff,el,fail,info,input,link,note,row,say,show,space,status,studyLog,summaryLabel,words,wrap} from "./view.js"
 import {ComboBox,Dialog,Segmented,command,form,row as setting,titleRow} from "./zlc/fluent/index.js"
 import {privateTest,recordPrivateReceipt} from "./operations.js"
 import qr from "qrcode-generator"
-import {joinPanel,applicationPanel,type Invitation} from "./feishu.js"
+import {joinPanel,applicationPanel,permissionPanel,type Invitation} from "./feishu.js"
 
 type Agent={kind:string;available:boolean;version:string;path:string;detail:string;moved?:boolean}
 type Question={organization?:Invitation;organizationName?:string;access?:Access;interview?:boolean;number?:number;limit?:number;preview?:string;nonce:number;type:string;question:string;options?:string[];details?:string[];action?:string;notes?:string;old?:string;title?:string;body?:string;url?:string;users?:string[];feishuName?:string}
-type ScopeCheck={total:number;granted?:number;state:string;message:string;missing?:string[];pending?:string[]}
+type ScopeCheck={total:number;granted?:number;state:string;message:string;missing?:string[];pending?:string[];url?:string|null}
 type Preview={epoch:number;from:number;next:number;append:string;tail:string}
 type Snapshot={readingChats?:boolean;retryStudy?:boolean;chatIssues?:string[];studyWork?:number;studyIncremental?:boolean;studyBase?:number;profileDraft?:Partial<Draft>;materialsApplied?:boolean;creating?:boolean;created?:boolean;study?:{cited:number;total:number;chapters:number;questions:number;chats?:number;uncited?:number};scopeCheck?:ScopeCheck;quick?:boolean;draft?:string;mode?:string;modeWarning?:string;preview?:Preview;environment?:HostState;lastText?:string;run:string;rev:number;kind:string;task:string;id:string;active:boolean;status:string;
  activity?:string;steps:{title:string;state:string;detail?:string}[];events:{seq?:number;time:number;text:string;kind:string}[];
@@ -188,7 +189,7 @@ export class AgentPanel{
   private submit=action("发送",()=>this.submitText(),"primary")
   private stopButton=action("停止任务",()=>this.stop(),"destructive")
   private memory=action("选择记忆与技能",()=>this.selectMemory())
-  private permissions=action("开通新权限",()=>this.work(async()=>{await permit([this.current()!]);await this.refresh()}))
+  private permissions=action("开通新权限",()=>this.work(async()=>{await permit([this.current()!],this.forget);await this.refresh()}))
   private updateSelection=action("应用更新",()=>this.applySelection(),"primary")
   private counter=note("")
   private logs=action("详情",()=>this.details())
@@ -316,14 +317,21 @@ export class AgentPanel{
     if(!valid()||Date.now()-this.looked<pause)return
     this.looked=Date.now()
     let state=p?.appReady?await robotState(p):undefined
+    if(state&&!state.stopped&&!state.offline&&await standing(p!.id))state=await robotState(p!)
     // The model and Feishu come back by themselves a moment after a start.
-    if(state?.fault&&!state.stopped&&!state.offline&&state.fault!==this.fault&&valid()){
+    if(state?.fault&&!state.refused&&!state.stopped&&!state.offline&&state.fault!==this.fault&&valid()){
       this.flag()
       await new Promise(done=>window.setTimeout(done,20000))
       if(!valid()||this.busy)return
       state=await robotState(p!)
     }
-    if(valid())this.flag(state?.fault)
+    if(!valid())return
+    this.flag(state?.fault)
+    if(p&&state&&!p.refused!==!state.refused){p.refused=state.refused;if(!this.busy)this.idle()}
+    if(state?.refused&&!this.told.has(p!.id)){
+      this.told.add(p!.id)
+      this.message("LabTwin","「"+p!.name+"」收不到飞书消息。"+state.refused+"不再用的话，可以在「管理」中删除本地实例。")
+    }
   }
   private told=new Set<string>()
   // A robot that fails verification is missing from the list. Say so once.
@@ -378,31 +386,32 @@ export class AgentPanel{
     await look()
   }
   private async renew(asked=""){
-    if(!this.active)await this.work(async()=>{await updateRobots(asked);await this.refresh()})
+    if(!this.active)await this.work(async()=>{await updateRobots(asked,this.forget);await this.refresh()})
   }
   private async update(release:Release){
     if(!this.active&&!this.busy&&await this.close())await installUpdate(release)
+  }
+  private forget=async(id:string)=>{
+    this.selections.delete(id);this.unstarted.delete(id)
+    recordPrivateReceipt(id,false)
+    if(this.last?.id===id)this.last=undefined
+    try{
+      localStorage.removeItem("labtwin.left."+id)
+      if(localStorage.getItem("labtwin.draft")===id)localStorage.removeItem("labtwin.draft")
+    }catch{}
+    if(this.selected===id){
+      this.selected="";this.snap=undefined;this.turns=[]
+      this.reply.value="";this.beforeStudy=""
+      this.history.replaceChildren();this.live.replaceChildren();this.content.replaceChildren()
+      await this.freshDraft()
+    }
   }
   private async manage(){
     if(this.active||this.busy)return
     this.busy=true
     let release:Release|undefined
     try{
-      release=await manageLocal(this.selected,async id=>{
-        this.selections.delete(id);this.unstarted.delete(id)
-        recordPrivateReceipt(id,false)
-        if(this.last?.id===id)this.last=undefined
-        try{
-          localStorage.removeItem("labtwin.left."+id)
-          if(localStorage.getItem("labtwin.draft")===id)localStorage.removeItem("labtwin.draft")
-        }catch{}
-        if(this.selected===id){
-          this.selected="";this.snap=undefined;this.turns=[]
-          this.reply.value="";this.beforeStudy=""
-          this.history.replaceChildren();this.live.replaceChildren();this.content.replaceChildren()
-          await this.freshDraft()
-        }
-      })
+      release=await manageLocal(this.selected,this.forget)
       await this.refresh()
     }finally{this.free()}
     if(release)await this.update(release)
@@ -414,12 +423,12 @@ export class AgentPanel{
     this.bar.inert=false;this.templates.root.hidden=false
     if(!this.reply.value){this.template="";this.memoryRequest=undefined;this.reply.rows=2}
     this.templates.setCurrent(this.template||null)
-    this.deploy.title="绑定后将一次申请标配飞书应用权限，包括群消息、文档管理与成员信息。"
+    this.deploy.title="扫码时会一起开通标配的飞书应用权限，包括群消息、文档管理与成员信息。"
     const late=!!this.current()&&behind(this.current()!)
     this.deploy.textContent=this.resume?"续办":this.current()?.appReady?"重新部署":"部署"
     this.reply.hidden=false;this.reply.disabled=false
     this.reply.placeholder="告诉 "+agentName(this.operator.kind)+" 要做什么…"
-    const unpermitted=this.current()?.appReady&&!this.current()!.permitted&&!late&&!this.resume
+    const unpermitted=this.current()?.appReady&&!this.current()!.permitted&&!this.current()!.refused&&!late&&!this.resume
     const pendingUpdate=this.current()?.appReady&&(this.review?.dirty||this.unstarted.has(this.selected))
     this.footer.replaceChildren(this.memory,this.counter,space(),...(this.snap?[this.logs]:[]),...(unpermitted?[this.permissions]:[]),
       ...(pendingUpdate?[this.updateSelection]:!late&&(!this.current()?.appReady||this.resume)?[this.deploy]:[]),this.submit)
@@ -789,7 +798,7 @@ export class AgentPanel{
         foot(action("上一步",()=>this.pending(q,j)),save)
         id.focus()
       }
-      const permissions=disclosure("权限说明",note("绑定后会一次申请所需的飞书权限，包括群消息、通讯录和云文档管理。"),
+      const permissions=disclosure("权限说明",note("扫码时会一起开通所需的飞书权限，包括群消息、通讯录和云文档管理。"),
         row(action("复制飞书权限清单",()=>this.copyScopes(),"quiet")))
       this.content.replaceChildren(joinPanel(q.organization,permissions))
       this.footer.replaceChildren(action("稍后绑定",()=>this.send(q,{mode:"later"}),"quiet"),space(),
@@ -956,15 +965,16 @@ export class AgentPanel{
       meter.max=c.total
       if(c.granted!==undefined)meter.value=c.granted
       const title=c.granted===undefined?"正在核实飞书权限":"飞书权限已生效 "+c.granted+" / "+c.total
-      this.content.append(el("h1","question",title),meter,words(c.message))
+      const about:HTMLElement[]=[meter,words(c.message)]
       if(c.missing&&c.pending){
         const groups:HTMLElement[]=[]
         if(c.missing.length)groups.push(note("待开通 "+c.missing.length),words(c.missing.join("\n")))
         if(c.pending.length)groups.push(note("待审核 "+c.pending.length),words(c.pending.join("\n")))
-        this.content.append(disclosure("查看权限明细",...groups,row(action("复制整批清单",()=>this.copyScopes()))))
+        about.push(disclosure("查看权限明细",...groups,row(action("复制整批清单",()=>this.copyScopes()))))
       }
+      this.content.append(...c.url?[permissionPanel(c.url,title,...about)]:[el("h1","question",title),...about])
       this.footer.replaceChildren(this.stopButton,space(),...(c.state==="retry"?[]:[
-        action(c.state==="declare"?"打开整批申请":"查看飞书发布",()=>recheck(true))]),action("立即复查",()=>recheck(false),"primary"))
+        action(c.url?"在电脑上打开":"查看飞书发布",()=>recheck(true))]),action("立即复查",()=>recheck(false),"primary"))
       this.content.scrollIntoView({block:"nearest"})
       return
     }

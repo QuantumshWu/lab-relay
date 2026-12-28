@@ -594,10 +594,11 @@ fn execute(job:&Session)->Res<()>{
         let status=crate::inspect_instance(&id)?;
         let mut state=job.lock();
         state.completed=Some(true);
-        state.ui["summary"]=json!(format!("Docker {}，网关 {}，飞书 {}。{}",
+        state.ui["summary"]=json!(format!("Docker {}，网关 {}，飞书 {}。{}{}",
             if status["engine"]==true{"已启动"}else{"未就绪"},
             if status["container"]["running"]==true{"运行中"}else{"未运行"},
-            if status["container"]["feishu"]=="connected"{"已连接"}else{"未连接"},
+            if status["container"]["refused"].is_string(){"不可用"}else if status["container"]["feishu"]=="connected"{"已连接"}else{"未连接"},
+            field(&status["container"],"refused"),
             field(&status["diagnostics"],"detail")));
         return Ok(())
     }

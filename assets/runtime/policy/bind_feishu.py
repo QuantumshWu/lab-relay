@@ -1,6 +1,8 @@
 """Interactive setup for one dedicated home. Never run through the agent's pipes."""
 from __future__ import annotations
+import base64
 import getpass
+import gzip
 import contextlib
 import io
 import json
@@ -121,6 +123,14 @@ def api():
     return qr_register, probe_bot
 
 
+def equipped(url):
+    """The address of the scan with our list in it. Feishu then creates the application with these permissions, for the person
+    who scans, and nothing is left to ask for afterwards. `addons` is what Feishu's own SDK sends (lark_oapi.scene.registration)."""
+    wanted = json.loads(Path(__file__).with_name("feishu-scopes.json").read_text("utf-8"))["scopes"]["tenant"]
+    packed = gzip.compress(json.dumps({"scopes": {"tenant": wanted}}, separators=(",", ":")).encode(), mtime=0)
+    return url + ("&" if "?" in url else "?") + "addons=" + base64.urlsafe_b64encode(packed).decode().rstrip("=")
+
+
 def connect(request, api_module, send_qr):
     """The desktop sends a single request on stdin. Secrets stay in this process."""
     mode = request.get("mode")
@@ -141,7 +151,7 @@ def connect(request, api_module, send_qr):
             raise SetupError("已有应用或授权记录，请复用本实例原应用。")
         api_module._init_registration("feishu")
         begin = api_module._begin_registration("feishu")
-        url = begin["qr_url"]
+        url = equipped(begin["qr_url"])
         parsed = urllib.parse.urlsplit(url)
         if (parsed.scheme != "https" or parsed.netloc not in ("accounts.feishu.cn", "open.feishu.cn")
                 or not url.isascii() or len(url) > 2300 or "\\" in url or any(c.isspace() for c in url)):

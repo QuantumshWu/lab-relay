@@ -40,7 +40,12 @@ def audit(api, wanted, app, domain, submit=False):
     missing = [s for s in wanted if s not in tenant]
     pending = [s for s in wanted if tenant.get(s)==2]
     result = dict(app=app,domain=domain,granted=granted,missing=missing,pending=pending)
-    if pending and not missing:
+    if missing:
+        # What was asked for last can lie with an administrator: a version of the application waits for the review.
+        row = api("GET", "/application/v6/applications/me?lang=zh_cn").get("data") or {}
+        if (row.get("app") or {}).get("unaudit_version_id"):
+            result["approval"]="review"
+    elif pending:
         if any(v==2 and k not in wanted for k,v in tenant.items()):
             result["approval"]="outside"
         elif submit:
