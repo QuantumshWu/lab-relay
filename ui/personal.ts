@@ -285,8 +285,8 @@ export class Review {
     // Count only the fresh local scan. A previous publication or older AI draft
     // is never another source when the user asks to process everything.
     const {memory,skill}=this.available
-    const found=words("已筛选 "+memory+" 条记忆和 "+skill+" 项技能")
-    const sourceHint=(client.kind==="codex"?"Codex":"Claude Code")+" 直接查阅本机原件，已排除系统和插件模板。"+(this.countsForStudy?.limited?"另有 "+this.countsForStudy.limited+" 项超过读取范围。":"")
+    const found=words("找到 "+memory+" 条记忆和 "+skill+" 项技能")
+    const sourceHint=(client.kind==="codex"?"Codex":"Claude Code")+" 直接查阅本机原件。"+(this.countsForStudy?.limited?"另有 "+this.countsForStudy.limited+" 项超过读取范围。":"")
     const sourceNote=note(sourceHint)
     const deployed=note(robot?"「"+robot+"」已部署 "+this.saved.size+" 项。勾选仅用于这台机器人。":"本机成果可供任何机器人选择。部署时才会应用。")
     type Source={title:string;hash?:string;kind?:string;approved?:boolean;missing?:boolean;status?:string;origin:string}

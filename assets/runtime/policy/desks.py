@@ -104,7 +104,7 @@ class Program:
         if "id" in line:self.asked.settle(line)
         elif "source" in line:self.source=line["source"]
         elif desk and "gone" in line:desk.over(str(line["gone"] or ""))
-        elif desk:desk.take(line["line"])
+        elif desk:desk.heard(line["line"])
 
     async def ask(self,do,**more):
         """Raises Refusal, or Broken when nobody knows what has become of it."""
@@ -130,7 +130,6 @@ class Desk:
         self.opened=False
         self.held=[]  # Lines for it that wait for the program.
         self.answers=[]
-        self.asked=Asked()
         self.ended=asyncio.Event()
 
     async def open(self,**what):
@@ -170,26 +169,10 @@ class Desk:
         self.flush()
         self.again()
 
-    async def run(self,command,seconds):
-        """A command that a person has typed: its exit code and its output."""
-        asked=[]
-        def send(i):
-            asked.append(i)
-            self.say(do="run",id=i,command=command,seconds=seconds)
-        try:return await self.asked.ask(send)
-        except asyncio.CancelledError:
-            self.say(do="halt",id=asked[0])
-            raise
-
-    def take(self,line):
-        if line.get("on")=="ran":self.asked.settle(line)
-        else:self.heard(line)
-
     def over(self,why=""):
         if self.ended.is_set():return
         self.program.desks.pop(self.id,None)
         self.ended.set()
-        self.asked.lose()
         self.left(why)
 
     def close(self):

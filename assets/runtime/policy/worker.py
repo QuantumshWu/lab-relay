@@ -14,7 +14,7 @@ import time
 LINK=Path("/run/lab-work")
 WORK=Path("/workspace")
 SOCK=LINK/"command.sock"
-SPACES,PEOPLE,SHARES,SYSTEM=(WORK/(".labtwin-"+name) for name in ("spaces","people","shares","system"))
+SPACES,PEOPLE,KNOWLEDGE,SHARES,SYSTEM=(WORK/(".labtwin-"+name) for name in ("spaces","people","knowledge","shares","system"))
 PERSON=20000  # Owns the files in every desk. Each desk is only given its own folders.
 BRAIN=19999  # The group of the brain in a desk.
 ROBOT=10000
@@ -39,6 +39,7 @@ def initialize():
     folder(WORK,0o711)
     folder(SPACES,0o711)
     folder(PEOPLE,0o711)
+    folder(KNOWLEDGE,0o700,PERSON,PERSON)  # Every desk has it.
     folder(SHARES,0o700)
     folder(SYSTEM,0o700)
     folder(SYSTEM/("home"+ARM),0o700)
@@ -46,7 +47,6 @@ def initialize():
     folder(state/"objects",0o700)
     os.close(os.open(state/"lock",os.O_CREAT|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_RDWR,0o600))
     folder(LINK/(".labtwin-python"+ARM),0o755)
-    folder(LINK/".labtwin-knowledge",0o755,ROBOT,ROBOT)  # The robot writes it, every desk reads it.
 
 
 def key(value):
@@ -135,7 +135,7 @@ def request(task):
         space(task["scope"])
         person(task["actor"])
         return {"ok":True}
-    top=person(task["person"]) if "person" in task else space(task["scope"])
+    top=KNOWLEDGE if "knowledge" in task else person(task["person"]) if "person" in task else space(task["scope"])
     with SLOTS:
         if "token" in task:task={**task,"put":shared(task["token"])}
         result=transfer(task,top)

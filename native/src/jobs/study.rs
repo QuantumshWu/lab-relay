@@ -312,9 +312,21 @@ fn serialize(rows:&BTreeMap<String,Value>)->String{
     out
 }
 
+/// Versions before 2.0 changed some of what the assistant had written before they stored it. What they stored is what the owner
+/// has seen and published, so it becomes the newest file, once.
+fn take_over(dir:&Path)->Res<()>{
+    let mut data=knowledge::load(dir)?;
+    if data["older"]!=true||data["framework"]!=5{return Ok(())}
+    let rows=data["topics"].as_array().into_iter().flatten().filter(|r|r["section"].is_string()&&r["kind"]!="asset").map(|r|(field(r,"key"),r.clone())).collect::<BTreeMap<_,_>>();
+    if !rows.is_empty(){workspace::replace(dir,&workspace::child(dir,&format!("Twin-{}.md",stamp()))?,serialize(&rows).as_bytes())?;}
+    data["older"]=Value::Null;
+    knowledge::checkpoint(dir,&data)
+}
+
 /// The owner's text of one chapter. It becomes the newest file of the notebook,
 /// so that it wins over the original at every later reading, export and run.
 pub(crate) fn edit(dir:&Path,a:&Value)->Res<()>{
+    take_over(dir)?;
     let mut study=Study::open(dir)?;
     if study.data["framework"]!=5||study.data["revision"]!=a["revision"]{return Err("本机笔记已有变化。请复制这段文字，重新打开后再改。".into())}
     study.collect(true)?;
@@ -456,7 +468,7 @@ impl Changes{
             let modified=!added&&(old["missing"]==true||old["hash"]!=s.hash||s.kind=="folder");
             if added{change.added+=1}
             if modified{change.modified+=1}
-            let pending=resume&&old["pending"].as_bool().unwrap_or(old["status"]!="已引用");
+            let pending=old["pending"].as_bool().unwrap_or(resume&&old["status"]!="已引用");
             let needed=added||modified||new_request||pending;
             if needed{change.work.insert(s.id.clone());}
             let status=if !added&&old["status"]=="已引用"{"已引用"}else{"已列出"};
@@ -581,6 +593,7 @@ pub(super) fn run(job:&Session)->Res<()>{
     let dir=workspace::child(&base,"Drafts")?;
     knowledge::create(&dir)?;
     let _lease=knowledge::lock(&base)?;
+    take_over(&dir)?;
     let mut data=knowledge::load(&dir)?;
     if cfg["revision"]!=data["revision"]{return Err("草稿已变化，请重新打开。".into())}
     if data["revision"]!=0&&data["framework"]!=5{return Err("请先归档旧版草稿，再用本机助手整理。".into())}
@@ -701,7 +714,7 @@ pub(super) fn run(job:&Session)->Res<()>{
     let chapters=study.data["topics"].as_array().map_or(0,Vec::len);
     if ok{
         let mut summary=if fresh{format!("已整理 {chapters} 章")}else{format!("本轮新增或修订 {} 章，共 {chapters} 章",updated.len())};
-        if !fresh&&updated.is_empty(){summary="本轮无新增研究内容，已保留原稿".into()}
+        if !fresh&&updated.is_empty(){summary="助手这一轮没有写新的章节，原稿没有变".into()}
         let domains=study.data["topics"].as_array().into_iter().flatten()
             .filter(|v|updated.contains(&v["key"])).map(|v|field(v,"domain")).filter(|s|!s.is_empty()).collect::<BTreeSet<_>>();
         if !fresh&&!domains.is_empty(){
@@ -718,14 +731,14 @@ pub(super) fn run(job:&Session)->Res<()>{
         st.ui["notice"]=st.ui["summary"].clone();
         study.data["unfinished"]=Value::Null;
     }
-    study.data["updatedKeys"]=json!(updated);
+    study.data["updatedKeys"]=json!(&updated);
     study.data["finished"]=json!(ok);
     study.data["report"]=json!(tidy(&field(&st.ui,"lastText"),12000));
     study.data["feedback"]=json!(tidy(&field(&st.ui,"summary"),1200));
     drop(st);
     let unfinished=field(&study.data,"unfinished");
     for (id,meta) in study.data["sources"].as_object_mut().unwrap(){
-        if meta["approved"]==true&&meta["pending"]==true&&(ok||meta["status"]=="已引用"&&!unfinished.contains(id.as_str())&&fresh){
+        if meta["approved"]==true&&meta["pending"]==true&&(ok&&!updated.is_empty()||meta["status"]=="已引用"&&!unfinished.contains(id.as_str())&&fresh){
             meta["pending"]=json!(false)
         }
     }
@@ -770,6 +783,8 @@ mod tests{
         lib.sources.insert("s1".into(),evidence::Source{id:"s1".into(),title:"笔记".into(),kind:"memory".into(),origin:"Codex".into(),path:"a.md".into(),hash:"h".into(),characters:2,note:String::new()});
         let work=|cfg:&Value|Changes::scan(cfg,&mut json!({"revision":3,"finished":true,"guide":"保留推导","sources":{"s1":{"hash":"h","status":"已引用"}}}),&lib).work.len();
         assert_eq!((work(&quick),work(&set(json!({"instructions":"补上 MOT"})))),(0,1));
+        // What a round has read without writing anything belongs to the next one too.
+        assert_eq!(Changes::scan(&quick,&mut json!({"revision":3,"finished":true,"guide":"保留推导","sources":{"s1":{"hash":"h","status":"已列出","pending":true}}}),&lib).work.len(),1);
         let text=study_prompt(&quick,&json!({"revision":3}),&Changes::default(),"","Twin-1.md").unwrap();
         assert!(text.contains("本人要求：保留推导\n本轮另外的要求，可据此修订已有章节：补上 MOT\n"));
     }
@@ -831,6 +846,23 @@ mod tests{
         assert!(again.contains("写进对应专题\n问：换成 Cs 还这样吗？\n答：没试过\n")&&!again.contains("再问一次\n"));
         assert_eq!(asked(),(LIMIT as u64,3,0));
         assert!(!round(false).contains("本轮本人已经回答")&&asked()==(0,3,0));
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]fn what_an_older_version_has_stored_stays_as_the_owner_knows_it(){
+        let dir=crate::os::temp().join(format!("twin-older-{}-{}",std::process::id(),stamp()));
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("Twin.md"),"# 冷原子 | 成像\n依据：s1234567890abcdef\n## MEMORY\n联系 [已隐藏]。\n## SKILL\n先测背景。").unwrap();
+        let mut study=Study::open(&dir).unwrap();
+        study.data["framework"]=json!(5);study.data["sources"]=json!({"s1234567890abcdef":{"approved":true}});
+        study.collect(true).unwrap();study.data["query"]=json!("MOT");study.store().unwrap();
+        let before=topic_hashes(&study.data);
+        fs::write(dir.join("Twin.md"),"# 冷原子 | 成像\n依据：s1234567890abcdef\n## 背景\n联系 li@example.cn。\n## 方法\n先测背景。").unwrap();
+        for _ in 0..2{
+            take_over(&dir).unwrap();
+            let mut study=Study::open(&dir).unwrap();study.collect(true).unwrap();
+            assert_eq!(topic_hashes(&study.data),before);
+            assert!(files(&dir).unwrap().len()==2&&study.data["guide"]=="只整理：MOT"&&study.data["topics"][0]["sources"].as_array().unwrap().len()==1);
+        }
         fs::remove_dir_all(dir).unwrap();
     }
     #[test]fn owner_text_wins_until_he_accepts_a_later_one(){

@@ -39,13 +39,6 @@ async def audit(there,submit=False):
     return found
 
 
-async def words(there):
-    """The answer to !feishu."""
-    found=await audit(there)
-    lacking=sorted(found["missing"]+found["pending"])
-    return f"已核对 {len(found['granted'])} 项应用权限。"+("以下权限未确认开通，请在飞书后台核对并发布。\n"+"\n".join(lacking) if lacking else "")
-
-
 if __name__=="__main__":
     try:found=asyncio.run(audit(feishu.Feishu(),sys.argv[1]=="apply"))
     except Exception:

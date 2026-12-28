@@ -18,10 +18,10 @@ const tests={
   'The robot, without Docker, a network or a model. Python with websockets, requests, markdown-it-py and pillow':{
     test_feishu:['11 s','what Feishu gets and gives, a scan, the permissions, against a made-up Feishu'],
     test_rights:['2 s','who may read and do what in Feishu, and the ways round that'],
-    test_robot:['13 s','one message, one card, one answer; words, edits, stop, files, many at once'],
+    test_robot:['13 s','one message, one card, one answer; words, stop, files, many at once'],
     test_breaks:['15 s','a kill, a restart, a lost link to Feishu, the program or the model, damaged files, and the inbox of 1.7.13'],
     test_room:['12 s','groups: when it speaks, and what it knows of the talk'],
-    test_learning:['5 s','shared experience: evidence, removal, nothing lost'],
+    test_knowledge:['4 s','the shared experience: what is kept, and what comes over from 1.7.13'],
     test_cards:['1 s','tables, formulas and long answers'],
     test_desk:['1 s','the way to the model, turns of Claude Code, the tools for the PC'],
     test_roster:['1 s','names of people and groups for the window'],

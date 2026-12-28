@@ -15,7 +15,7 @@ pub(crate) fn allowed_path(p:&Path)->bool{
         !raw.split(['\\','/']).any(|s|s==".."||s==".")&&p.ancestors().all(|a|workspace::check_link(a).is_ok())
 }
 pub fn valid_filename(n:&str)->bool{
-    !n.is_empty()&&n.encode_utf16().count()<=152&&n.trim()==n&&!n.starts_with('.')&&
+    !n.is_empty()&&n.encode_utf16().count()<=152&&n.trim()==n&&!n.starts_with('.')&&!n.eq_ignore_ascii_case(workspace::LIBRARY)&&
         n.chars().all(|c|!c.is_control()&&!"/\\:*?\"<>|".contains(c))&&
         {let stem=n.split('.').next().unwrap_or_default().trim_end().to_ascii_lowercase();
         !["con","aux","nul","prn","conin$","conout$"].contains(&stem.as_str())&&
@@ -186,7 +186,8 @@ pub fn pin(a:&Value,study:&Value)->Res<Value>{
         let data=read_file(&path)?;
         let hash=digest(&data);
         let file=label(f,"file");
-        if f["hash"]!=hash || !valid_filename(&file)||path.file_name().and_then(|s|s.to_str())!=Some(&file){
+        if !valid_filename(&file){return Err(format!("「{file}」这个文件名不能用作原件，请改名后重新选择。"))}
+        if f["hash"]!=hash||path.file_name().and_then(|s|s.to_str())!=Some(&file){
             return Err("原件已变化，请先重新学习并核对，未发布。".into())
         }
         let stored=blob(&dir,&hash)?;

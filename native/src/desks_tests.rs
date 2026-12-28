@@ -144,7 +144,7 @@ impl Service{
     up(json!({"on":"begun","n":[]}));up(json!({"on":"done","open":0}));
     free();
     assert!(desk.rests());
-    service.tell(1,json!({"do":"run","id":4,"command":"x"}));service.hear();
+    service.tell(1,json!({"do":"say","n":[2],"text":"x"}));service.hear();
     assert!(busy());
     // It dies. Its last words say why, and nothing of it stays.
     service.tell(1,json!({"up":{"pc":"run","id":1,"script":MINUTE}}));
@@ -208,6 +208,14 @@ impl Trial{
         trial
     }
     fn image(&self)->&str{&self.desks.image.get().unwrap().0}
+    /// As Claude Code runs one: its code and what it has printed.
+    fn command(&self,desk:&str,command:&str)->(i32,String){
+        // Made by the desk itself, a moment after its container is there.
+        let run=|more:&[&str]|hidden(cli(&executable().unwrap()).args(["exec","--user","20000:20000","--workdir","/workspace",desk]).args(more),120).unwrap();
+        wait("the desk is ready",||run(&["/bin/test","-S","/run/labtwin/desk.sock"]).success());
+        let out=run(&["/opt/labtwin/bin/command",&format!("exec 2>&1; {command}")]);
+        (out.code.unwrap_or(-1),out.out.trim().to_owned())
+    }
 }
 #[test] #[ignore="Needs Docker and an image. Its containers and volumes are named lt-… and go at the end."]
 fn a_desk_works_in_a_real_container(){
@@ -230,15 +238,14 @@ fn a_desk_works_in_a_real_container(){
         v
     };
     let run=|desk:u8,command:&str|{
-        let (i,start)=(number(),Instant::now());
-        service.tell(desk,json!({"do":"run","id":i,"command":command,"seconds":120}));
-        let v=until(&|v|v["line"]["on"]=="ran"&&v["line"]["id"]==i)["line"].take();
+        let start=Instant::now();
+        let v=trial.command(&format!("{}-desk-{}",desks.project(),id(desk)),command);
         eprintln!("{command}: {:?}",start.elapsed());
-        (v["code"].as_i64().unwrap(),v["output"].as_str().unwrap().trim().to_owned())
+        v
     };
     assert_eq!(open(1,&one,&robot.actor)["ok"],json!({}));
     let (code,said)=run(1,"id -u; pwd; date +%Z; touch /workspace/a /person/notes.md; touch /references/x /knowledge/x /opt/labtwin/policy/x /opt/brains/x /brain/x; ls /brain; sudo id -u");
-    assert!(code==0&&said.lines().filter(|l|l.contains("Read-only")).count()==4&&said.lines().filter(|l|l.contains("Permission denied")).count()==2&&said.ends_with("\n0"),"{said}");
+    assert!(code==0&&said.lines().filter(|l|l.contains("Read-only")).count()==3&&said.lines().filter(|l|l.contains("Permission denied")).count()==2&&said.ends_with("\n0"),"{said}");
     // The one that was left there has gone.
     assert_eq!(trial.there(),[format!("{}-desk-{}",desks.project(),id(1))]);
     // The PC and back.
@@ -276,7 +283,7 @@ fn a_desk_outlives_a_break_of_the_real_connection_but_not_the_service(){
     let trial=Trial::new("link");
     let (desks,robot)=(&trial.desks,&trial.robot);
     let service=r#"
-import asyncio,sys
+import asyncio,os,sys
 sys.path.insert(0,"/opt/lab/policy")
 from desks import Desk,Program,Refusal
 async def main():
@@ -288,9 +295,7 @@ async def main():
     desk=Desk(program,lambda line:print("heard",line),lambda:print("again"),left)
     await desk.open(scope="1"*64,actor=sys.argv[1],about="")
     print("opened",program.source)
-    print("ran",await desk.run("echo hi > a; pc run 'echo there'",60))
-    # The connection breaks in the middle of a command.
-    print("ran",await desk.run("sleep 6; cat a",60))
+    while sys.argv[2]=="1" and not os.path.exists("/run/labtwin/go"):await asyncio.sleep(.2)
     # An empty question is refused on the PC, so this asks nobody's subscription.
     try:print("thought",await program.think("x",""))
     except Refusal as no:print("refused",no.why,no)
@@ -318,15 +323,21 @@ asyncio.run(main())
         });
         let done=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||{
             begin("1");
-            wait("the first command has run",||logs().contains("there"));
+            wait("the desk is open",||logs().contains("opened"));
+            let (desk,trial)=(trial.there().remove(0),&trial);
+            // The connection breaks in the middle of a command.
+            let command=s.spawn(move||trial.command(&desk,"echo hi > a; pc run 'echo there'; sleep 6; cat a"));
+            thread::sleep(Duration::from_secs(3));
             let was=lock(&desks.post.mail).link;
             // Only this one: it is ours.
             let id=lock(&link).unwrap().to_string();
             let _=os::quiet(Command::new(if cfg!(windows){"taskkill"}else{"kill"}).args(if cfg!(windows){vec!["/F","/PID",&id]}else{vec!["-9",&id]})).output();
             wait("it is connected again",||{let mail=lock(&desks.post.mail);mail.up&&mail.link>was});
+            assert_eq!(command.join().unwrap(),(0,"there\nhi".into()));
+            trial.docker(&["exec",&own,"/bin/touch","/run/labtwin/go"]);
             wait("the desk has left",||logs().contains("over"));
             let said=logs();
-            assert!(said.contains("again")&&said.matches("'code': 0").count()==2&&said.contains("'output': 'hi\\n'")&&said.contains("refused")&&said.contains("left ''"),"{said}");
+            assert!(said.contains("again")&&said.contains("refused")&&said.contains("left ''"),"{said}");
             wait("nothing is left",||trial.there().is_empty());
             // The service itself ends, and a new one knows no desk.
             trial.docker(&["rm","--force",&own]);

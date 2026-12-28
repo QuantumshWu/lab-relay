@@ -917,7 +917,7 @@ pub fn stage_materials(id:&str)->Res<()>{
     lock.lock().map_err(io_error)?;
     stage_at(&dir,id)
 }
-/// No original has such a name, all of them have an ending.
+/// No original may have this name, see evidence::valid_filename.
 pub(crate) const LIBRARY:&str="library";
 fn entries(p:&Value)->Vec<(String,String)>{
     let items=p["materials"].as_array().map(Vec::as_slice).unwrap_or_default();

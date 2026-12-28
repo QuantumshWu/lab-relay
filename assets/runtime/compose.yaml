@@ -36,7 +36,7 @@ services:
         target: /opt/lab/policy
         read_only: true
         bind: {create_host_path: false}
-      # The way to `work`, and the shared experience as files.
+      # The way to `work`.
       - type: volume
         source: work-link
         target: /run/lab-work

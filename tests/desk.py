@@ -81,7 +81,7 @@ def step(what,ok,seen=""):
 
 def main():
     made=docker("run","--rm","--pull","never","--network","none","--mount",f"type=volume,src={NAME},dst=/v","--entrypoint","/bin/sh",IMAGE,"-c","cd /v && mkdir -p "+" ".join(FOLDERS)+" layer/objects && : >layer/lock && "
-        "chown 20000:20000 work person && chmod 700 work person layer/objects && chgrp 19999 brain && chmod 770 brain && chmod 600 layer/lock");step("the folders of a conversation",not made.returncode,made.stderr)
+        "chown 20000:20000 work person knowledge && chmod 700 work person knowledge layer/objects && chgrp 19999 brain && chmod 770 brain && chmod 600 layer/lock");step("the folders of a conversation",not made.returncode,made.stderr)
     d=Desk();x=d.until("ready");step(f"Claude Code {x['version']} begins a new conversation",x["resumed"] is False,x)
 
     d.say(1,"!!say 我先看看。",bash("id -un; pwd; echo hi >a.txt; sudo sh -c 'echo kept >/etc/lab.conf'; cat /etc/lab.conf; ls /brain",description="看一下"),"!!slow 1 都 做 完 了")
@@ -103,16 +103,19 @@ def main():
     step("once it is open the server is there in the same turn, and it may do what it asks for","已启动" in d.told(-3) and "accept" in d.told(-2),(d.told(-3),d.told(-2)[:600]))
     step("its picture, its file and its long text can be used by commands","/workspace/mcp/camera-" in d.told(-2) and d.told().startswith("person\nperson\nperson\n") and "PNG" in d.told() and d.told().rstrip().endswith("H559999"),(d.told(-2)[:600],d.told()))
 
-    d.say(4,bash("sleep 301",run_in_background=True),bash("sleep 302"),"!!say never");d.until("step",over=True);d.until("step");d.say(5,bash("sleep 303"),"!!say never");d.until("read",n=[5]);d.until("step");time.sleep(1);t=time.time();d.send(do="stop");x=d.until("done")
-    left=docker("exec",NAME,"ps","ax","-o","args").stdout;step("new words are read while a command runs, a stop ends all that runs",x["stopped"] and not x["open"] and time.time()-t<4 and "claude" in left and "sleep" not in left,(x,left))
+    d.say(4,bash("sleep 301",run_in_background=True),bash("sleep 5; echo finished"),"!!say never");d.until("step",over=True);d.until("step");d.say(5,bash("sleep 303"),"!!say never");d.until("step",over=True);d.until("read",n=[5]);d.until("step")
+    step("new words are read when the command that runs is over",d.told()=="finished",d.told());time.sleep(1);t=time.time();d.send(do="stop");x=d.until("done")
+    left=docker("exec",NAME,"ps","ax","-o","args").stdout;step("a stop ends all that runs",x["stopped"] and not x["open"] and time.time()-t<4 and "claude" in left and "sleep" not in left,(x,left))
 
     x=d.turn(6,"!!fail 429 这台电脑的额度用完了");step("without a model the reason reaches the robot",(x["why"],x["text"])==("quota","这台电脑的额度用完了"),x)
 
     n=len(d.asked);d.send(do="say",n=[],text="<labtwin>NOTE</labtwin>",see=[]);time.sleep(2);step("a fact begins no turn",len(d.asked)==n)
     d.say(61,"!!slow 6 a b c d e f g h i j k l");d.until("text");time.sleep(1);d.send(do="say",n=[],text="<labtwin>MORE</labtwin>",see=[]);x=d.until("done");step("a fact does not break off an answer",x["text"]=="a b c d e f g h i j k l",x)
-    d.say(62,bash("sleep 20; echo finished"),"!!say x");d.until("step");t=time.time();d.send(do="say",n=[],text="<room>SOON</room>",see=[],soon=True);d.until("done");step("what should be known soon does not wait for a long command",time.time()-t<8 and "SOON" in json.dumps(d.asked[-1]["messages"][-1]),(time.time()-t,str(d.asked[-1]["messages"][-1])[-600:]))
+    d.say(62,bash("sleep 4; echo finished"),"!!say x");d.until("step");d.send(do="say",n=[],text="<room>THERE</room>",see=[]);d.until("done");step("a fact is read after the step under way",d.told()=="finished" and "THERE" in json.dumps(d.asked[-1]["messages"][-1]),str(d.asked[-1]["messages"][-1])[-600:])
+    d.turn(63,bash("cp /workspace/a.txt /knowledge/a.txt; cat /knowledge/MEMORY.md; stat -c %U /knowledge/a.txt"),'!!tool Write {"file_path":"/knowledge/b.md","content":"everybody"}',bash("cat /knowledge/b.md"),"!!say x");step("the shared experience can be written by commands and by its own tools",d.told(-3).endswith("person") and d.told()=="everybody",[d.told(-3),d.told(-2),d.told()])
     docker("exec",NAME,"pkill","-9","-f","claude.exe");x=d.until("ready");step("a brain that has died goes on with the same conversation",x["resumed"] is True,x)
     d.turn(7,bash("cat a.txt"),"!!say x");x=json.dumps(d.asked[-1]["messages"],ensure_ascii=False);step("it knows what was said",d.told()=="hi" and "都 做 完 了" in x and "NOTE" in x,(d.told(),x[-900:]))
+    d.send(do="compact");d.until("compacting",over=True);x=d.until("done");step("it is summarized when it is told",x["text"]=="" and x["size"]==0,x)
     d.send(do="leave");step("it goes when it is told",d.process.wait(25)==0)
 
 

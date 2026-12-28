@@ -1,6 +1,6 @@
 """Opt-in. Runs one synthetic study with the signed-in Codex CLI. Uses model quota.
 No original memories, research data, chat logs, Feishu traffic or deployment."""
-import sys,os,uuid,json,tempfile,shutil
+import sys,os,uuid,json,shutil
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 from local_codex import test_profile
@@ -11,9 +11,9 @@ def main():
     many=sys.argv[1:]==["--synthetic-topics"]
     chats=sys.argv[1:]==["--synthetic-chatgpt"]
     if not many and not chats and sys.argv[1:]!=["--synthetic-codex"]:raise SystemExit("Explicit opt-in required")
-    with tempfile.TemporaryDirectory(dir=journey.ROOT,prefix="synthetic-optics-") as temporary,test_profile() as tmp:
-        root=Path(tmp);project=Path(temporary)
-        os.environ["LABTWIN_STUDY_FOLDER"]=temporary
+    with test_profile() as tmp:
+        root=Path(tmp);project=root/"project"
+        os.environ["LABTWIN_STUDY_FOLDER"]=str(project)
         os.environ["LABRELAY_QA_PREFIX"]="live-study-"
         exe=journey.build(root,pilot="study-live",study_all=chats)
         if chats:
@@ -34,7 +34,7 @@ M2 单独以机械角度 +0.10 mrad 微调时，两处偏差增量 +0.04 mm 和 
 先前把反射角和机械角都乘过 2，导致修正不足。后续直接用机械旋钮 mrad 做标定，代码在 align.py。
 最后一次 M2 回零后 D1 仍有 +0.03 mm 的差别。怀疑回差或光源漂移，未确定。
 一般希望对齐后两处绝对残差都小于 20 微米。我习惯输出先结论和单位，再列复测方法，原始记录与推导分开。""",encoding="utf8")
-        (project/"Research").mkdir()
+        (project/"Research").mkdir(parents=True)
         (project/"Research/align.py").write_text("""# Recorded increments per 0.10 mrad of mechanical tilt
 import numpy as np
 def correction():
@@ -55,11 +55,12 @@ def correction():
 我希望同图列出基态和激发态，两周期 401 个采样点，图上注明模型与单位。
 这里的角频率换算和实验机械转角没有任何等价关系。没有提供这台仪器的 Γ、γφ 数字或真实数据。""",encoding="utf8")
         work=root/"Knowledge"/"library"/"Drafts"
-        env={k:os.environ.get(k,"") for k in ("HTTP_PROXY","HTTPS_PROXY","ALL_PROXY","NO_PROXY")}
+        # As in real use Codex finds the proxy by itself. With these variables its sandbox wants to be set up again.
+        env={k:"" for k in ("HTTP_PROXY","HTTPS_PROXY","ALL_PROXY")}
         env["CODEX_HOME"]=os.environ.get("CODEX_HOME",str(Path.home()/".codex"))
         if many:env["JOURNEY_RESUME"]="1"
         name="LabTwinLiveStudy-"+uuid.uuid4().hex
-        desk=win.checked(win.create_desk(name,None,None,0,0x8F,None))
+        desk=win.open_to_all(win.checked(win.create_desk(name,None,None,0,0x600CF,None)))
         try:
             with ThreadPoolExecutor(max_workers=1) as pool:
                 pool.submit(exercise,desk,name,exe,root,env).result(timeout=1440)

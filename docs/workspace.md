@@ -6,7 +6,7 @@ Windows 上是 `%LOCALAPPDATA%\LabTwin\robots\<编号>`，Mac 上是 `~/Library/
 
 | 位置 | 内容 |
 | --- | --- |
-| `state/` | 飞书应用的密钥、收到的消息、共享经验。不要发给别人 |
+| `state/` | 飞书应用的密钥和收到的消息。不要发给别人 |
 | `published/SOUL.md`、`resources/` | 交给机器人的资料和原件 |
 | `history/` | 这些资料的每个版本 |
 | `access/` | 成员的档位和沙盒开关 |
@@ -16,9 +16,9 @@ Windows 上是 `%LOCALAPPDATA%\LabTwin\robots\<编号>`，Mac 上是 `~/Library/
 | `compose.yaml`、`policy/` | LabTwin 写入的程序文件，不要手工改 |
 | `runtime-backups/` | 更新时换下来的程序文件 |
 
-大家的文件和对话不在这个文件夹里，在 Docker 的卷 `labrelay-<编号>_workspace` 里；共享经验的文件和共用的 Python 环境在 `labrelay-<编号>_work-link` 里。所有机器人共用的 Claude Code 在 `labtwin-programs` 里，删除后会自动重新下载。
+大家的文件、对话和共享经验不在这个文件夹里，在 Docker 的卷 `labrelay-<编号>_workspace` 里；共用的 Python 环境在 `labrelay-<编号>_work-link` 里。所有机器人共用的 Claude Code 在 `labtwin-programs` 里，删除后会自动重新下载。
 
-更新、重启和重新部署都保留这些内容。在「管理」里删除机器人，或者清理 Docker 的卷，会把大家的文件一起删除。
+更新、重启和重新部署都保留这些内容。在「管理」里删除机器人，或者清理 Docker 的卷，会把大家的文件和共享经验一起删除。
 
 ## 资料的版本
 

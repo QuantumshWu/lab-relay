@@ -157,7 +157,7 @@ function audienceEditor(initial:Access,id:string,name:string,load:(query?:string
   const details=row(risk,space(),programs)
   if(!setup)root.append(row(identity,space(),total))
   root.append(settings,compactInfo,details,primaryHint,controls,finder,list,warning,info,error)
-  if(setup)root.append(note("机器人会从对话里整理经验，使用它的人都能看到。不想留下的，直接告诉它。"))
+  if(setup)root.append(note("机器人会把大家用得上的事记进共享经验。能用它的人都能看到，也都可以请它改。"))
   if(setup)controls.insertBefore(total,reload)
   let timer=0,detached=false
   const onReturn=()=>{

@@ -170,7 +170,7 @@ export class AgentPanel{
   }
   private async copyScopes(){
     const {manifest}=await api<{manifest:string}>("feishuScopes")
-    try{await navigator.clipboard.writeText(manifest);this.message("飞书","已复制应用权限清单。在飞书开发者后台批量导入并发布后，可向机器人发送 !feishu 核对。")}
+    try{await navigator.clipboard.writeText(manifest);this.message("飞书","已复制应用权限清单。请在飞书开发者后台批量导入并发布。")}
     catch{const d=new Dialog("飞书应用权限");const t=area(manifest,"权限清单","",30000);t.readOnly=true;t.rows=10;d.content.classList.add("settings-dialog");d.content.append(t);d.addAction("关闭","close");const result=d.open();t.select();await result}
   }
   private deploy=action("部署",()=>this.start(true))

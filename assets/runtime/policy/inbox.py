@@ -19,7 +19,6 @@ import os
 from pathlib import Path
 import sqlite3
 import time
-from attachments import resources,words
 from feishu import Refused
 
 log=logging.getLogger(__name__)
@@ -131,12 +130,9 @@ class Message:
     after:str=""
     seen:bool=False  # The brain has read it.
     again:bool=False  # It was under way when something broke down.
-    edited:bool=False  # Its author has changed it since the brain has read it.
     told:bool=False  # Something was said to it already, besides its answer.
     aside:str=""  # What the brain wrote about it in the middle of a turn that began with another one.
-    gone:bool=False  # Its author has taken it back.
-    looked:float=field(default_factory=time.monotonic)  # How it stands in Feishu was looked up last.
-    looks:int=0  # So often the brain was shown that others have spoken before it could (room.py).
+    gone:bool=False  # It is not there any more, so nothing can stand below it.
     # Its card (delivery.py):
     started:float=field(default_factory=time.monotonic)
     lock:asyncio.Lock=field(default_factory=asyncio.Lock)
@@ -280,24 +276,6 @@ class Inbox:
     async def items(self,mid):
         """A message as it stands now, with those that a forwarded record consists of."""
         return (await self.ask("messages/"+mid,card_msg_content_type="user_card_content")).get("items") or []
-
-    async def changed(self,m):
-        """Nobody tells the robot when somebody changes a message, and not every robot is told when one is taken back. Whether that
-        is so since the last look. Its words are then written down as they stand now."""
-        try:item=((await self.ask("messages/"+m.mid)).get("items") or [{}])[0]
-        except Refused as e:item={"deleted":e.gone}  # Otherwise the robot may not look, and it counts as it came.
-        if item.get("deleted"):
-            m.gone=True
-            return True
-        known=m.raw
-        # A card is not changed by a person, but by its program, for as long as that runs.
-        if not item.get("updated") or item.get("msg_type")=="interactive" or known.get("update_time")==item.get("update_time"):return False
-        new={"message_type":item.get("msg_type"),"content":(item.get("body") or {}).get("content"),"mentions":called(item),"update_time":item.get("update_time")}
-        def form(x):return words(x.get("message_type"),x.get("content"),x.get("mentions"),m.mid),list(resources(x.get("message_type"),x.get("content")))
-        same=form(new)==form(known)
-        known.update(new)
-        self.keep(m,event=m.event)
-        return not same
 
     def linked(self):
         """At every new connection, before the first event that comes through it."""

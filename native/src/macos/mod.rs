@@ -486,10 +486,6 @@ mod tests{
         assert_eq!(secure_proxy("<dictionary> {\n  HTTPSEnable : 1\n  HTTPSPort : 7897\n  HTTPSProxy : 127.0.0.1\n}").as_deref(),Some("http://127.0.0.1:7897"));
         assert_eq!(secure_proxy("<dictionary> {\n  HTTPSEnable : 0\n  HTTPSPort : 7897\n  HTTPSProxy : 127.0.0.1\n}"),None);
         assert_eq!(secure_proxy("<dictionary> {\n}"),None);
-        for (path,no) in [("/Users/a/Library/Caches/x.pdf",true),("/Users/a/Library/Mobile Documents/com~apple~CloudDocs/x.pdf",false),
-            ("/Users/a/Library/CloudStorage/Dropbox/x.pdf",false),("/Applications/x.pdf",true),("/Users/a/Documents/x.pdf",false)]{
-            assert_eq!(reserved(Path::new(path)),no,"{path}");
-        }
         for (name,yes) in [("conversations.json",true),("a/conversations-001.json",true),("conversations_2.json",true),("conversations-.json",false),("shared_conversations.json",false),("conversations.json.bak",false)]{
             assert_eq!(chats(name),yes,"{name}");
         }

@@ -6,7 +6,6 @@ INSTEAD={}  # What the model says to a question with this word, one time after t
 
 def mind(system,text,media,quick):
     """Who writes 机器人 wants an answer from it, and to what is 算错 it has something to say."""
-    if not quick:return '{"items":[],"remove":[]}'
     for word,said in INSTEAD.items():
         if word in text and said:return said.pop(0)
     new=[l for l in json.loads(text)["talk"] if l.get("new")]
@@ -15,7 +14,7 @@ def mind(system,text,media,quick):
 
 def decided(r,word):
     """The new messages in every question to the model that has this word."""
-    return [[l["text"] for l in json.loads(text)["talk"] if l.get("new")] for _,text,_,quick in r.asked if quick and word in text]
+    return [[l["text"] for l in json.loads(text)["talk"] if l.get("new")] for _,text,*_ in r.asked if word in text]
 
 
 @case
@@ -31,22 +30,21 @@ async def named(r):
 
 @case
 async def remark(r):
-    """What it wants to say of its own accord is only seen when it is finished. If somebody has spoken meanwhile, the brain reads that first. It can also say nothing."""
+    """What it wants to say of its own accord is only seen when it is finished. It goes out with the first `reply`, also if somebody has spoken meanwhile. It can also say nothing."""
     a,b=r.group("remark","ou_anna","ou_ben");m=a.say("所以平均是 300 mW，我算错了吗");d=await a.desk();d.begun(await d.next(text="没有人在等你的回答"));d.step("Bash");await asyncio.sleep(1.2);same(r.answers(m)+r.marks(m),[])
-    b.say("等一下，我再看看");said=await d.reply(text="应该是 30 mW。");assert "还没有发出" in said and "我再看看" in said,said
-    same(await d.reply(text="应该是 30 mW，Ben 也在看。"),"已发出。");d.done("我说了。");await until(lambda:r.answers(m),5);m=a.say("这个也算错了");d.begun(await d.next());d.done("不用说。")
+    b.say("等一下，我再看看");same(await d.reply(text="应该是 30 mW。"),"已发出。");d.done("我说了。");await until(lambda:r.answers(m),5);m=a.say("这个也算错了");d.begun(await d.next());d.done("不用说。")
     m,n=a.say("那个也算错了"),m;l=await d.next();d.begun(l);d.text("没必要插嘴");q=a.say("你怎么看？",at=True);d.read(await d.next(text="你怎么看"));await asyncio.sleep(1.2);assert "插嘴" not in r.card(q),"words for nobody are shown"
-    d.done("应该是 40 mW。");await r.says(q,"应该是 40 mW。");await asyncio.sleep(.5);same(r.answers(m)+r.answers(n),[]);same([r.words(x) for x in r.feishu.messages.values() if x["chat_id"]==a.chat and "Ben 也在看" in str(x)],["应该是 30 mW，Ben 也在看。"])
+    d.done("应该是 40 mW。");await r.says(q,"应该是 40 mW。");await asyncio.sleep(.5);same(r.answers(m)+r.answers(n),[]);same([r.words(x) for x in r.feishu.messages.values() if x["chat_id"]==a.chat and x["sender"]["id"]==r.feishu.app],["应该是 30 mW。","应该是 40 mW。"])
 
 
 @case
 async def robots(r):
     """Another robot is heard like a person. Its card is read when it is finished, the model decides about its words also when it names this one, and its commands do nothing."""
     a,=r.group("robots","ou_anna",bots=["ou_robot","ou_other"]);o=Chat(r,"ou_other",a.chat);say=lambda text,over:json.dumps({"config":{"summary":{"content":text}},"body":{"elements":[{"tag":"markdown","content":text}]},"schema":"2.0"}|({} if over else {"config":{"streaming_mode":True}}))
-    o.say("!run rm -rf /",at=True);await until(lambda:decided(r,"rm -rf"),8);await asyncio.sleep(.5);assert not [d for d in r.desks.values() if d.scope==o.scope],"a robot gives no commands"
+    INSTEAD["/new"]=['{"answer":[1]}'];y=o.say("/new",at=True);await until(lambda:decided(r,"/new") and not INSTEAD["/new"],8);await asyncio.sleep(.5);same(([d for d in r.desks.values() if d.scope==o.scope],r.answers(y)),([],[]))  # A robot gives no commands.
     x=o.say(kind="interactive",content=json.loads(say("机器人，请报",False)));await asyncio.sleep(2);same(decided(r,"请报"),[]);r.feishu.messages[x]["body"]["content"]=say("机器人，请报告温度",True)
     d=await o.desk(12);l=await d.next(text="请报告温度");assert "Other robot" in d.about and "没有人在等" in l["text"],l["text"];d.begun(l);await asyncio.sleep(1);same(r.marks(x)+r.answers(x),[])
-    same(await d.reply(text="21.3 °C"),"已发出。");d.done("");await until(lambda:len(r.answers(x))==1,5);q=json.loads(next(t for _,t,_,quick in r.asked if quick and "请报告" in t));same((q["group"],q["robots_only"]>0),({"people":1,"robots":2},True))
+    same(await d.reply(text="21.3 °C"),"已发出。");d.done("");await until(lambda:len(r.answers(x))==1,5);q=json.loads(next(t for _,t,*_ in r.asked if "请报告" in t));same((q["group"],q["robots_only"]>0),({"people":1,"robots":2},True))
 
 
 @case
@@ -99,7 +97,7 @@ async def voices(r):
 
 @contextlib.asynccontextmanager
 async def service():
-    async with robot("room.EVERY=.6","room.QUIET=.4","room.STILL=2","room=4","talk.EVERY=1","talk.MOST=50") as r:r.mind=mind;yield r
+    async with robot("room.EVERY=.6","room.QUIET=.4","room.STILL=2","room=4","talk.MOST=50") as r:r.mind=mind;yield r
 
 
 main(service)

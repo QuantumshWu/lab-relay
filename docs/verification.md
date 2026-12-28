@@ -5,7 +5,7 @@
 | 改了什么 | 运行什么 |
 | --- | --- |
 | `native/src` | `pwsh -NoProfile -File tools/native.ps1 test docker::tests`，名字换成改动所在的模块 |
-| `assets/runtime/policy` | `python -B tests/test_learning.py`，每个文件对应一个模块，不需要 Docker 和网络 |
+| `assets/runtime/policy` | `python -B tests/test_room.py`，每个文件对应一个模块，不需要 Docker 和网络 |
 | `ui/` | `npm run ui` 检查类型并生成页面，`python -B tests/render.py` 在浏览器里检查布局 |
 | `assets/image` | `python -B tools/image.py build labtwin:trial`，构建镜像并试画图和排版 |
 

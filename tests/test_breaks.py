@@ -7,11 +7,11 @@ from rig import *
 async def killed():
     """The power is cut in the middle of the work. The next run goes on, in the same card, and answers what was written meanwhile. A command is not carried out twice. What was under way three times may be the reason."""
     async with robot() as r:
-        p,q=r.person("killed"),r.person("later");m=q.say("你好");e=await q.desk();await e.says("你好。");await r.says(m,"你好。")
-        m,d,l=await p.begin("长任务");d.begun(l);d.text("做到一半");await r.shows(m,"做到一半");a=p.say("还有这个");await d.next();c=p.say("!run make");await d.next("run");await until(lambda:r.card(c),5)
-        await r.kill();b=q.say("你在吗");await r.start();same((await r.connect())["desks"],[]);assert d.id in r.closed
+        p,q,s=(r.person(n) for n in ("killed","later","types"));m=q.say("你好");e=await q.desk();await e.says("你好。");await r.says(m,"你好。");r.refuse[s.scope]="电脑的磁盘满了";c=s.say("/new");await r.shows(c,"磁盘满了")
+        m,d,l=await p.begin("长任务");d.begun(l);d.text("做到一半");await r.shows(m,"做到一半");a=p.say("还有这个");await d.next()
+        await r.kill();r.refuse.clear();b=q.say("你在吗");await r.start();same((await r.connect())["desks"],[]);assert d.id in r.closed
         await r.says(c,"可能没有执行完");d,e=await p.desk(),await q.desk();l,k=await d.next(text="刚才中断过"),await d.next(text="刚才中断过");assert "长任务" in l["text"] and "还有这个" in k["text"]
-        await d.says("都做完了。",l,k);await r.says(m,"都做完了。");await r.says(a,"上面的回答");l=await e.next(text="你在吗");assert "中断" not in l["text"];await e.says("在。",l);await r.says(b,"在。");same([len(r.answers(x)) for x in (m,a,b,c)],[1]*4)
+        await d.says("都做完了。",l,k);await r.says(m,"都做完了。");await r.says(a,"上面的回答");l=await e.next(text="你在吗");assert "中断" not in l["text"];await e.says("在。",l);await r.says(b,"在。");same([len(r.answers(x)) for x in (m,a,b,c)],[1]*4);assert s.scope not in [x.scope for x in r.desks.values()],"the command once more"
         m=p.say("会让程序崩溃的一条");await d.next(text="崩溃")
         for n in range(3):
             await r.kill();await r.start();await r.connect()
@@ -30,11 +30,10 @@ async def member():
 
 @case
 async def promised():
-    """Work goes on after the answer, by the brain or typed. If it is cut off, the person hears of it, from the next run if need be. What came to its end is not spoken of."""
+    """Work goes on after the answer. If it is cut off, the person hears of it, from the next run if need be. What came to its end is not spoken of."""
     async with robot() as r:
-        p,q=r.person("kept"),r.person("typed");below=lambda mid,text:sum(text in r.words(x) for x in r.answers(mid))
-        m,d,l=await p.begin("在后台做");d.begun(l);d.done("在后台做了。",open=1);await r.says(m,"在后台做了。");c=q.say("!bg make");e=await q.desk();await e.next(text="已提交后台任务");await e.next("run");await until(lambda:"已提交后台任务" in r.card(c),5)
-        await r.kill();await r.start();await r.connect();await until(lambda:below(m,"中断了，没有做完")==below(c,"中断了，没有做完")==1,10,"what was cut off")
+        p=r.person("kept");below=lambda mid,text:sum(text in r.words(x) for x in r.answers(mid))
+        m,d,l=await p.begin("在后台做");d.begun(l);d.done("在后台做了。",open=1);await r.says(m,"在后台做了。");await r.kill();await r.start();await r.connect();await until(lambda:below(m,"中断了，没有做完")==1,10,"what was cut off")
         m=p.say("再来");d=await p.desk();d.begun(await d.next());d.done("又在后台做。",open=1);await r.says(m,"又在后台做。");d.gone("out of memory");await until(lambda:below(m,"中断了，没有做完")==1,10,"the end of the container")
         m=p.say("第三次");d=await p.desk();d.begun(await d.next());d.done("还在后台做。",open=1);await r.says(m,"还在后台做。");d.begun({"n":[]});d.done("做完了。");await until(lambda:below(m,"做完了。")==1,5)
         await r.kill();await r.start();await r.connect();await asyncio.sleep(1.5);same(below(m,"中断"),0)
@@ -76,21 +75,29 @@ async def model_gone():
 async def ended():
     """Docker ends the container in the middle of the work: the cards say so, the desks end in an orderly way, and the next run goes on."""
     async with robot() as r:
-        p=r.person("ended");m,d,l=await p.begin("长任务");d.begun(l);d.text("一半");await r.shows(m,"一半");a=p.say("!run sleep 100");await d.next("run")
-        ending=asyncio.create_task(r.stop());await d.next("leave");d.gone();took=await ending;assert took<6 and r.robot.returncode==0 and "停机" in r.card(m) and not r.finished(m),(took,r.robot.returncode,r.card(m))
+        p,q=r.person("ended"),r.person("types");m,d,l=await p.begin("长任务");d.begun(l);d.text("一半");await r.shows(m,"一半");r.refuse[q.scope]="电脑的磁盘满了";a=q.say("/new");await r.shows(a,"磁盘满了")
+        ending=asyncio.create_task(r.stop());await d.next("leave");d.gone();took=await ending;assert took<6 and r.robot.returncode==0 and "停机" in r.card(m) and "可能没有执行完" in r.card(a) and not r.finished(m),(took,r.robot.returncode,r.card(m),r.card(a))
         await r.start();await r.connect();await r.says(a,"可能没有执行完");d=await p.desk();await d.says("做完了。",await d.next(text="刚才中断过"));await r.says(m,"做完了。");same(len(r.answers(m)),1)
 
 
 @case
 async def places():
-    """More people than desks: who waits is told so, and gets the first desk that has nothing to do. A desk at rest ends, also after a command in the background, and the conversation goes on in another one."""
+    """More people than desks: who waits is told so, and gets the first desk that has nothing to do. A desk at rest ends, one that still works in the background does not, and the conversation goes on in another one."""
     async with robot("talk.MOST=2","talk.REST=1","talk=10") as r:
         a,b,c=(r.person(n) for n in "abc");x,d,l=await a.begin("一");y,e,k=await b.begin("二");d.begun(l);e.begun(k);z=c.say("三");await r.shows(z,"排队")
         d.done("好了。");await r.says(x,"好了。");await d.next("leave");d.gone();f=await c.desk();await f.says("三好了。");await r.says(z,"三好了。");await f.next("leave");f.gone()
-        e.done("在后台做。",open=1);await r.says(y,"在后台做。");z=c.say("!bg make");f=await c.desk();await f.next(text="已提交后台任务");l=await f.next("run");await asyncio.sleep(3);assert not any(m["do"]=="leave" for m in e.all+f.all),"something is still running"
-        f.up(on="ran",id=l["id"],code=0,output="fertig");await until(lambda:len(r.answers(z))==2,5);await f.next("say","fertig");await f.next("leave");f.gone()
+        e.done("在后台做。",open=1);await r.says(y,"在后台做。");await e.quiet(4)
         e.begun({"n":[]});e.done("后台做完了。");await until(lambda:any("后台做完了" in r.words(m) for m in r.answers(y)),5,"a turn that nobody has asked for");await e.next("leave");e.gone()
         y=b.say("还记得吗");await (await b.desk()).says("记得。");await r.says(y,"记得。")
+
+
+@case
+async def compact():
+    """A desk at rest with a long conversation has it summarized first, and nobody hears of that, even if it fails. It ends after another rest, that of a short one at once."""
+    async with robot("talk.REST=3","talk=20") as r:
+        p,q=r.person("long"),r.person("short");(m,d,l),(n,e,k)=await p.begin(),await q.begin();d.begun(l);e.begun(k);d.done("好。",size=200_001);e.done("好。",size=200_000);await e.next("leave");e.gone();same(await d.next("compact"),{"do":"compact"});began=time.monotonic()
+        d.up(on="compacting",over=False);d.begun({"n":[]});d.up(on="compacting",over=True);d.done("Error during compaction",why="other");await d.next("leave");assert time.monotonic()-began>2.9;d.gone();same([(len(r.answers(x)),r.card(x)) for x in (m,n)],[(1,"好。")]*2)
+        m=p.say("还记得吗");await (await p.desk()).says("记得。");await r.says(m,"记得。")
 
 
 @case
@@ -118,11 +125,11 @@ async def early():
 
 @case
 async def broken():
-    """Both databases are damaged: the robot starts, answers, and keeps the old files."""
-    r=Rig();files=[r.folder/f"labtwin-{n}.sqlite3" for n in ("inbox","learning")]
-    for f in files:f.write_bytes(b"SQLite format 3\0"+os.urandom(9000))
+    """Its database and that of the version before are damaged: the robot starts, answers, and keeps the old files."""
+    r=Rig();files=[r.folder/f"labtwin-{n}.sqlite3" for n in ("inbox","learning")];old=[b"SQLite format 3\0"+os.urandom(9000) for _ in files]
+    for f,data in zip(files,old):f.write_bytes(data)
     await r.up()
-    try:m,d,l=await r.person("b").begin();await d.says("在。",l);await r.says(m,"在。");assert all(f.with_suffix(".broken").exists() for f in files)
+    try:m,d,l=await r.person("b").begin();await d.says("在。",l);await r.says(m,"在。");same([files[0].with_suffix(".broken").read_bytes()==old[0],files[1].read_bytes()==old[1]],[True,True])
     finally:await r.down()
 
 
@@ -147,9 +154,9 @@ async def from_1_7_13():
         db.execute("insert into preferences values(?,'plot','用蓝色，线宽 1.5')",(actor(p.who),))
     q.write("notes.txt",b"alt");await r.up()
     try:
-        x,y,z=(m["message_id"] for m in rows);d=await p.desk();l=await d.next(text="offene Frage");assert "刚才中断过" in l["text"] and "MOT 的磁场梯度" in d.about and "真空读数（听说，未核实）" in d.about,d.about;await d.says("beantwortet",l);await r.says(x,"beantwortet")
-        await r.says(y,"Die fertige Antwort.");await until(lambda:r.answers(y,"file"),5,"the file of the old answer");await r.says(z,"可能没有执行完");assert "40 G/cm" in (r.folder/"knowledge/00000000000000aa.md").read_text("utf8")
-        await until(lambda:(f:=r.folder/"people"/actor(p.who)/"MEMORY.md").exists() and "蓝色" in f.read_text("utf8"),5,"what somebody liked is in the memory of the brain")
+        x,y,z=(m["message_id"] for m in rows);d=await p.desk();l=await d.next(text="offene Frage");assert "刚才中断过" in l["text"],l["text"];await d.says("beantwortet",l);await r.says(x,"beantwortet")
+        await r.says(y,"Die fertige Antwort.");await until(lambda:r.answers(y,"file"),5,"the file of the old answer");await r.says(z,"可能没有执行完")
+        for file,text in (("knowledge/00000000000000aa.md","40 G/cm"),("knowledge/MEMORY.md","[MOT 的磁场梯度]"),("knowledge/MEMORY.md","[真空读数](00000000000000bb.md)（听说，未核实）"),(f"people/{actor(p.who)}/MEMORY.md","蓝色")):assert text in (r.folder/file).read_text("utf8"),text
     finally:await r.down()
 
 

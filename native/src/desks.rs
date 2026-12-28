@@ -91,30 +91,28 @@ struct Desk{id:String,person:Person,words:Sender<Value>,to:Arc<Mutex<Option<Chil
     /// What it was opened with and the MCP servers of this PC at that time, and the right of its person at the last look.
     made:OnceLock<(Value,Vec<Value>)>,seen:Mutex<(Role,Reach)>,
     /// What goes on in it, and the sign for everybody else in LabTwin that this robot is at work.
-    work:Mutex<(BTreeSet<String>,Option<File>)>,
+    work:Mutex<(bool,Option<File>)>,
     /// It has been told to end, it is taken away for this reason, it has ended.
     leaving:AtomicBool,over:OnceLock<String>,ended:AtomicBool}
 impl Desk{
     fn ended(&self)->bool{self.ended.load(Ordering::Acquire)}
-    fn rests(&self)->bool{lock(&self.work).0.is_empty()}
+    fn rests(&self)->bool{!lock(&self.work).0}
     fn say(&self,line:Value){
         self.note(&line);
         if line["do"]=="stop"{self.hands.halt()}
         let _=self.words.send(line);
     }
-    /// What goes on in it: a turn with what it has left running, and commands that somebody has typed.
+    /// A turn goes on in it, or what one has left running.
     fn note(&self,line:&Value){
-        let (what,on)=match (line["do"].as_str(),line["on"].as_str()){
-            (Some("say"),_) if line["n"]!=json!([])=>(String::new(),true),
-            (_,Some("begun"))=>(String::new(),true),
-            (_,Some("done"))=>(String::new(),line["open"].as_u64()>Some(0)),
-            (Some("run"),_)=>(line["id"].to_string(),true),
-            (_,Some("ran"))=>(line["id"].to_string(),false),
+        let on=match (line["do"].as_str(),line["on"].as_str()){
+            (Some("say"),_) if line["n"]!=json!([])=>true,
+            (_,Some("begun"))=>true,
+            (_,Some("done"))=>line["open"].as_u64()>Some(0),
             _=>return
         };
         let mut work=lock(&self.work);
-        if on{work.0.insert(what);}else{work.0.remove(&what);}
-        if work.0.is_empty(){work.1=None}else if work.1.is_none(){work.1=job_lease(&self.person.root,false).ok()}
+        work.0=on;
+        if !on{work.1=None}else if work.1.is_none(){work.1=job_lease(&self.person.root,false).ok()}
     }
 }
 fn send(to:&Mutex<Option<ChildStdin>>,line:&Value)->bool{
@@ -264,7 +262,7 @@ impl Desks{
             volume("workspace",&format!(".labtwin-spaces/{scope}/work"),"/workspace",true),
             volume("workspace",&format!(".labtwin-spaces/{scope}/brain"),"/brain",true),
             volume("workspace",&format!(".labtwin-people/{actor}"),"/person",true),
-            volume("work-link",".labtwin-knowledge","/knowledge",false),
+            volume("workspace",".labtwin-knowledge","/knowledge",true),
             volume("workspace",&of(".labtwin-system/state"),"/.labtwin",admin),
             volume("work-link",&of(".labtwin-python"),"/.labtwin-python",admin),
             bind(&workspace::child(&self.root,"resources")?,"/references"),

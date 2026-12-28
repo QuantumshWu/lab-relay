@@ -28,9 +28,9 @@ async def three(r):
 @case
 async def question(r):
     """A question in between gets its own answer, while the work goes on. Something said in between ends nothing."""
-    p=r.person("question");m,d,l=await p.begin("做一个长任务");d.begun(l);d.text("开始了")
+    p=r.person("question");m,d,l=await p.begin("做一个长任务");d.begun(l);d.text("开始了");await r.shows(m,"开始了")
     q=p.say("现在到哪一步了？");k=await d.next();d.read(k);same(await d.reply(to=k["n"][0],text="第三步，一共五步。"),"已发出。");await r.says(q,"第三步，一共五步。");assert not r.finished(m)
-    same(await d.reply(text="先说一句：看起来不错。"),"已发出。");await until(lambda:any("先说一句" in r.words(x) for x in r.answers(m)),5);assert not r.finished(m)
+    same(await d.reply(text="先说一句：看起来不错。"),"已发出。");await until(lambda:any("先说一句" in r.words(x) for x in r.answers(m)),5)
     d.done("五步都做完了。");await r.says(m,"五步都做完了。");assert "第三步" in r.card(q) and "没有这个编号" in await d.reply(to=9999,text="x")
     same(await d.reply(to=k["n"][0],text="补充一句。"),"已发出。");await until(lambda:len(r.answers(q))==2,5,"a later word to an old question")
 
@@ -64,7 +64,7 @@ async def files_out(r):
     from PIL import Image
     p=r.person("out");m,d,l=await p.begin("给我图和数据");Image.new("RGB",(300,200),"red").save(b:=io.BytesIO(),"PNG")
     for name,data in (("out/plot.png",b.getvalue()),("out/second.png",b.getvalue()),("data.csv",b"1,2\n"),("empty.txt",b"")):p.write(name,data)
-    d.begun(l);assert "一起发出" in await d.reply(files=["data.csv","out/second.png"])
+    d.begun(l);await r.shows(m,"正在思考");assert "一起发出" in await d.reply(files=["data.csv","out/second.png"])
     for name,why in (("nothing.csv","没有这个文件"),("empty.txt","空的"),("../../../etc/passwd","无效")):assert why in (said:=await d.reply(files=[name])),said
     same(await d.reply(files=["/workspace/data.csv"],text="数据先给你。"),"已发出。");await until(lambda:r.answers(m,"file"),5,"the file comes at once")
     d.done("图在这里：\n\n![频谱](out/plot.png)\n\n完。");await r.says(m,"图在这里");await until(lambda:len(r.answers(m,"file"))==2,5,"the file with the answer")
@@ -104,28 +104,25 @@ async def two(r):
 
 @case
 async def typed(r):
-    """The commands. What a person starts with them runs in their desk, also while the brain works."""
-    p=r.person("typed");assert "/stop" in await p.typed("/help") and "ou_typed" in await p.typed("/whoami") and "输入" in await p.typed("!run")
-    m=p.say("!run echo hi");d=await p.desk();l=await d.next("run");same((l["command"],l["seconds"]),("echo hi",180));d.up(on="ran",id=l["id"],code=0,output="hi\n");await r.says(m,"退出码 0");assert "hi" in r.card(m)
-    l=await d.next(text="<bash-input>echo hi</bash-input>");assert l["n"]==[] and "退出码 0\n```\nhi\n```</bash-stdout>" in l["text"]  # The brain knows it too.
-    m=p.say("!bg sleep 5");await d.next(text="sleep 5</bash-input>");l=await d.next("run");await r.says(m,"已提交后台任务");job=re.search("[0-9a-f]{12}",r.card(m))[0];assert "运行中" in await p.typed("!jobs")
-    d.up(on="ran",id=l["id"],code=3,output="坏了\n");await until(lambda:len(r.answers(m))==2,5,"the result of the job");await d.next(text="坏了");said=await p.typed("!job "+job);assert "已完成" in said and "坏了" in said
-    p.write("a.txt",b"abc");code=re.search("!get ([0-9a-f]{32})",await p.typed("!share a.txt"))[1];q=r.person("second");assert "已保存" in await q.typed(f"!get {code} b.txt");same((q.folder/"b.txt").read_bytes(),b"abc")
-    code=re.search("!get ([0-9a-f]{32})",(await d.call("share",file="a.txt"))["text"])[1];assert "c.txt" in (await d.call("share",file="c.txt",token=code))["text"];same((p.folder/"c.txt").read_bytes(),b"abc")  # The brain can do both too.
-    assert "应用权限" in await p.typed("!feishu") and await p.typed("!共享记忆") and "只有 Owner 级成员" in await p.typed("!遗忘 0123456789abcdef")
-    m=p.say("/new");await d.next("new");await r.says(m,"新的对话");m=p.say("!run sleep 99");l=await d.next("run");s=p.say("/stop");await d.next("stop");same((await d.next("halt"))["id"],l["id"]);d.done("",stopped=True);await r.says(m,"已停止");await r.says(s,"已停止")
+    """The commands are carried out at once, also while the brain works, and it is not asked about them."""
+    p=r.person("typed");assert "/stop" in await p.typed("/help") and "ou_typed" in await p.typed("/whoami")
+    m,d,l=await p.begin("长任务");d.begun(l);assert "oc_typed" in await p.typed("/WhoAmI");d.done("好了。");await r.says(m,"好了。");m=p.say("/new");await d.next("new");await r.says(m,"新的对话")
 
 
 @case
-async def edited(r):
-    """A message that is changed counts as it stands now, and its old answer does not go out. One that is taken back gets none."""
-    p=r.person("edited");m,d,l=await p.begin("把功率设为 30");d.begun(l);r.feishu.edit(m,"把功率设为 20");k=await d.next(text="功率设为 20");same(k["n"],l["n"]);assert "改过" in k["text"]
-    d.read(k);d.done("设为 20 了。");await r.says(m,"设为 20 了。");same(len(r.answers(m)),1)
-    m=p.say("把温度设为 30");l=await d.next();d.begun(l);q=p.say("今天周几？");j=await d.next();d.read(j);r.feishu.edit(m,"把温度设为 20");k=await d.next(text="温度设为 20");same(k["n"],l["n"]);d.read(k)  # While another one is open.
-    same(await d.reply(to=j["n"][0],text="周一。"),"已发出。");d.done("20 度了。");await r.says(q,"周一。");await r.says(m,"20 度了。")
-    m=p.say("删掉所有数据");l=await d.next();d.begun(l);r.feishu.take_back(m);k=await d.next(text="撤回了消息 "+str(l["n"][0]));same(k["n"],[]);d.done("没有删。")
-    m=p.say("今天周几？");d.begun(await d.next());q=p.say("重启电脑");d.read(await d.next());await r.shows(q,"已看到");r.feishu.take_back(q);await d.next(text="撤回了消息");d.done("周一。");await r.says(m,"周一。");await r.says(q,"已撤回")
-    m=p.say("还在吗");await d.says("在。");await r.says(m,"在。")
+async def words(r):
+    """Whatever else looks like a command goes to the brain like any other word, also those of the versions before."""
+    p=r.person("words");m,d,l=await p.begin("!run ls");assert "\n!run ls\n</message>" in l["text"] and l["n"],l;await d.says("a.csv",l);await r.says(m,"a.csv")
+    for text in ("!共享记忆","/new 看看这个"):m=p.say(text);await d.says("好。",await d.next(text=text));await r.says(m,"好。")
+
+
+@case
+async def shared(r):
+    """A file gets a code, and whoever is told it can fetch the file into a conversation of their own."""
+    p,q=r.person("shares"),r.person("fetches");(m,d,l),(n,e,k)=await p.begin(),await q.begin();d.begun(l);e.begun(k);p.write("out/a.csv",b"1,2\n")
+    code,name=re.search("取件码：([0-9a-f]{32})\n文件名：(.+)\n",(await d.call("share",file="out/a.csv"))["text"]).groups();same(name,"a.csv")
+    assert "/workspace：a.csv" in (await e.call("share",file=name,token=code))["text"];same((q.folder/name).read_bytes(),b"1,2\n");assert "没有" in await e.call("share",file="b.csv",token="0"*32)
+    d.done("取件码是……");e.done("取到了。");await r.says(m,"取件码");await r.says(n,"取到了")
 
 
 @case
@@ -141,7 +138,7 @@ async def refused(r):
 async def calls(r):
     """What the brain wants to do in Feishu, the robot allows or refuses (test_rights.py has all of that)."""
     p=r.person("calls");m,d,l=await p.begin();d.begun(l);said=await d.call("feishu",argv=["calendar","+agenda"],stdin=None);same((said["argv"],said["app"],said["token"] in r.feishu.tokens),(["calendar","+agenda"],"cli_madeup",True))
-    assert "不能用" in await d.call("feishu",argv=["im","+chat-messages-list","--chat-id","oc_ben"],stdin=None);d.done("ok");await r.says(m,"ok")
+    assert "不能用" in await d.call("feishu",argv=["im","+chat-messages-list","--chat-id","oc_ben4711ben4711"],stdin=None);d.done("ok");await r.says(m,"ok")
 
 
 @case
@@ -154,7 +151,8 @@ async def taken_away(r):
 @case
 async def lost(r):
     """Feishu refuses a card, loses answers on their way, or the message is gone: the answer goes out all the same, and only once."""
-    f=r.feishu;p=r.person("lost");m,d,l=await p.begin();card=await until(lambda:r.answers(m),5);f.take_back(m);d.begun(l);d.done("trotzdem fertig");await asyncio.sleep(1.5)
+    f=r.feishu;p=r.person("lost");m,d,l=await p.begin();await until(lambda:r.answers(m),5);f.take_back(m);d.begun(l);d.done("trotzdem fertig");await r.says(m,"trotzdem fertig");same(len(r.answers(m)),1)
+    m=p.say("eins");f.take_back(m);await d.says("eins fertig");loose=lambda:[r.words(x) for x in f.messages.values() if x["chat_id"]==p.chat and x["sender"]["id"]==f.app and not x.get("parent_id")];await until(loose,5,"an answer that stands below nothing");same((loose(),r.answers(m)),(["eins fertig"],[]))
     m=p.say("zwei");l=await d.next();card=(await until(lambda:r.answers(m),5))[0]["message_id"];f.fail(card,3,method="PATCH",code=230099,text="bad card");await d.says("**fett** und | Tabelle |",l);await until(lambda:any("fett" in r.words(x) for x in r.answers(m)),10,"in another form")
     m=p.say("drei");l=await d.next();card=(await until(lambda:r.answers(m),5))[0]["message_id"];f.fail(card,2,method="PATCH",drop="after");await d.says("drei fertig",l);await r.says(m,"drei fertig",20);same(len(r.answers(m)),1)
     f.fail("/reply",0);m=p.say("vier");f.fail(m+"/reply",2,drop="after");await d.says("vier fertig");await r.says(m,"vier fertig",20);same(len(r.answers(m)),1)
@@ -168,4 +166,4 @@ async def kinds(r):
     m=p.say(kind="sticker",content={"file_key":"s"});await d.says("Gruß",await d.next(text="[表情]\\n</message>"));await r.says(m,"Gruß");m=p.say(kind="location",content={"name":"Labor","longitude":"8.6","latitude":"49.4"});await d.says("da",await d.next(text="Labor"));await r.says(m,"da")
 
 
-main(lambda:robot("talk.EVERY=.5","talk.MOST=50"))
+main(lambda:robot("talk.MOST=50"))

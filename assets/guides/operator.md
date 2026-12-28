@@ -24,7 +24,7 @@
 - 每台机器人有一个文件夹。`.env` 和 `state/` 里有飞书应用的密钥和机器人的记录，不要显示内容。`compose.yaml`、`policy/` 和 `published/SOUL.md` 由 LabTwin 写入并核对，手工改动以后机器人不能启动。知识、成员和版本都在窗口里改。
 - Docker 里每台机器人是一个 Compose 项目，有两个长期运行的容器：`robot` 连接飞书，`work` 管理大家的文件夹。每段对话另有一个名为 `labtwin-desk-…` 的容器，Claude Code 在里面做事，由 LabTwin 打开和收走。
 - 模型的回答来自这台电脑上已经登录的 Codex 或 Claude Code，用哪一个、哪个模型在窗口里按机器人设置。容器里没有账号，也不需要登录。
-- 大家的文件在卷 `<项目>_workspace`，共享经验在 `<项目>_work-link`，所有机器人共用的 Claude Code 在 `labtwin-programs`。这些卷不能删。
+- 大家的文件和共享经验在卷 `<项目>_workspace`，共用的 Python 环境在 `<项目>_work-link`，所有机器人共用的 Claude Code 在 `labtwin-programs`。这些卷不能删。
 - 谁能用机器人、能不能操作这台电脑，只由本人在成员页设置。
 
 本人想从本机的记忆、技能和对话整理经验时，请本人在窗口点「选择记忆与技能」。选好的内容在本人点「部署」或「应用更新」以后才会生效。

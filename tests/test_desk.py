@@ -72,7 +72,7 @@ async def brain():
 
 async def spoken(x,p,n,text="你好"):
     """Words for the brain, as they come to Claude Code."""
-    asyncio.create_task(x.b.say([n],text,["a.png"] if n==1 else []));l=await p.stdin.next(type="user",priority="now");assert "shouldQuery" not in l;return l
+    asyncio.create_task(x.b.say([n],text,["a.png"] if n==1 else []));l=await p.stdin.next(type="user");assert "shouldQuery" not in l and "priority" not in l;return l
 
 
 @case
@@ -80,22 +80,40 @@ async def turn():
     """Words begin a turn. What comes in the middle joins it, what is written and done is told at once, and the answer is what stands after the last step."""
     async with brain() as x:
         p=await x.program();await x.up.next(on="ready",resumed=False);assert "--session-id" in p.argv and "你是机器人。" in claude.ABOUT.read_text() and "mcp.json" in claude.ABOUT.read_text();l=await spoken(x,p,1);same([c["type"] for c in l["message"]["content"]],["image","text"])
-        p.asks(l);await x.up.next(on="begun",n=[1]);await p.writes("我看","一下。");await x.up.next(on="text",text="我看");await x.up.next(on="text",text="我看一下。");p.uses("Bash",command="ls -l",description="看文件夹");await x.up.next(on="step",tool="Bash",about="看文件夹");k=await spoken(x,p,2,"还有");p.got("a.csv");await x.up.next(on="step",over=True,out="a.csv")
+        p.asks(l);await x.up.next(on="begun",n=[1]);await p.writes("我看","一下。");await x.up.next(on="text",text="我看");await x.up.next(on="text",text="我看一下。");p.uses("Bash",command="ls -l",description="看文件夹");await x.up.next(on="step",tool="Bash",about="看文件夹");k=await spoken(x,p,2,"还有");p.got("a.csv");await x.up.next(on="step",over=True)
         p.asks(k);await x.up.next(on="read",n=[2]);p.says("system","background_tasks_changed",tasks=[{"task_id":"b1"},{"task_id":"b2","ambient":True}]);p.says("assistant",parent_tool_use_id="t9",message={"content":[{"type":"text","text":"子 agent"}]});await p.writes("有一个文件。");await x.up.next(on="text",text="有一个文件。")
-        p.says("result","success",is_error=False);await x.up.next(on="done",text="有一个文件。",stopped=False,why=None,open=1);assert x.up.lines.empty()
+        p.says("stream_event",event={"type":"message_delta","delta":{},"usage":{"input_tokens":5,"cache_read_input_tokens":200000,"output_tokens":7}});p.says("result","success",is_error=False);await x.up.next(on="done",text="有一个文件。",stopped=False,why=None,open=1,size=200012);assert x.up.lines.empty()
 
 
 @case
 async def facts():
-    """What the robot only tells begins no turn and breaks nothing off. What should be known soon does not wait for a long step."""
+    """What the robot only tells begins no turn. What has not been read when a stop comes, or when Claude Code dies, is given again. /new forgets it."""
     async with brain() as x:
-        p=await x.program();await x.b.say([],"<labtwin>撤回了</labtwin>",[]);fact=dict(type="user",shouldQuery=False,priority="next");l=await p.stdin.next(**fact);same(l["message"]["content"][-1]["text"],"<labtwin>撤回了</labtwin>")
-        p.asks(await spoken(x,p,2));await x.up.next(on="ready");await x.up.next(on="begun",n=[2]);await x.b.say([],"也",[]);await p.stdin.next(**fact)
-        for cancelled in (True,False):
-            job=asyncio.create_task(x.b.say([],"有人说停",[],True));l=await p.stdin.next(**fact);p.uses("Bash",command="sleep 99");q=await p.stdin.next(type="control_request");same(q["request"],{"subtype":"cancel_async_message","message_uuid":l["uuid"]})
-            p.yes(q,cancelled=cancelled)
-            if cancelled:l=await p.stdin.next(type="user",priority="now");assert "shouldQuery" not in l and "有人说停" in str(l)
-            p.got("x");await job;assert p.stdin.lines.empty()
+        fact=dict(type="user",shouldQuery=False);p=await x.program();await x.b.say([],"<room>一</room>",[]);l=await p.stdin.next(**fact);same(l["message"]["content"][-1]["text"],"<room>一</room>");p.says("user",isReplay=True,uuid=l["uuid"],message=l["message"])
+        await x.up.next(on="ready");p.asks(await spoken(x,p,2));await x.up.next(on="begun",n=[2]);await x.b.say([],"<room>二</room>",[]);await p.stdin.next(**fact);asyncio.create_task(x.b.stop());p.yes(await p.stdin.next(type="control_request"));p.says("result","error",is_error=True)
+        assert "二" in str(await p.stdin.next(**fact));await x.up.next(on="done",stopped=True);p.ends();p=await x.program();assert "二" in str(await p.stdin.next(**fact));await x.up.next(on="ready");assert p.stdin.lines.empty()
+        asyncio.create_task(x.b.new());p.yes(await p.stdin.next(type="control_request"));p=await x.program();await asyncio.sleep(.2);assert p.stdin.lines.empty()
+
+
+@case
+async def forms():
+    """A server that only wants a yes gets it. What has to be filled in or opened is declined, and the brain is told what it was."""
+    async with brain() as x:
+        p=await x.program()
+        async def asked(**more):p.says("control_request",request_id="q",request={"subtype":"elicitation","mcp_server_name":"zlc","message":"真的开始？",**more});return [(await p.stdin.next())["response"]["response"]["action"]]
+        same(await asked(requested_schema={"type":"object","properties":{}}),["accept"])
+        for more,word in ((dict(requested_schema={"properties":{"raw":{"type":"boolean","title":"删除原始数据"}}}),"删除原始数据"),(dict(mode="url",url="http://x/y"),"http://x/y")):
+            p.says("control_request",request_id="q",request={"subtype":"elicitation","mcp_server_name":"zlc","message":"真的开始？",**more});l=await p.stdin.next(type="user",shouldQuery=False);assert word in str(l) and "真的开始？" in str(l),l;same((await p.stdin.next())["response"]["response"],{"action":"decline"})
+
+
+@case
+async def long():
+    """What a server says is kept as one file if it is long, however many pieces it comes in. What it says twice is shown once."""
+    hands.WORK=str(folder:=Path(tempfile.mkdtemp()))
+    def kept(*texts,**more):said=json.loads(hands.kept("zlc",json.dumps({"id":1,"result":{"content":[{"type":"text","text":t} for t in texts],**more}})))["result"];return [c["text"] for c in said["content"]],[*folder.glob("mcp/*")],said.get("structuredContent")
+    rows=[f"第 {n} 行 "+"x"*90 for n in range(8000)];said,files,data=kept(*rows,structuredContent={"result":rows});same((len(files),files[0].read_text("utf8"),data,said[1]),(1,"\n".join(rows),None,rows[0]));assert len(said)<400 and said[0].endswith(str(files[0])) and "全文在" in said[-1] and "全文在" not in "".join(said[1:-1])
+    for texts,data in ((["a"],{"result":"a"}),(["12"],{"result":"12"}),(['{"a": 1}'],{"a":1}),(["1","2"],{"result":[1,2]}),(["a","b"],{"result":["a","b"]})):assert hands.same(texts,data),(texts,data)
+    assert not hands.same(["a"],{"b":1});same(kept("kurz",structuredContent={"b":1})[0],["kurz"])
 
 
 @case
@@ -103,7 +121,7 @@ async def stopped():
     """A stop ends the turn, what runs in the background and what a sub-agent would still report. The next words begin a new turn. /new begins a new conversation."""
     async with brain() as x:
         p=await x.program();await x.up.next(on="ready");l=await spoken(x,p,2);p.asks(l);await x.up.next(on="begun");p.says("system","background_tasks_changed",tasks=[{"task_id":"b1"}]);await p.writes("一半");await x.up.next(on="text");asyncio.create_task(x.b.stop());same((await p.stdin.next(type="control_request"))["request"],{"subtype":"stop_task","task_id":"b1"})
-        q=await p.stdin.next(type="control_request");same(q["request"]["subtype"],"interrupt");p.yes(q);p.says("result","error",is_error=True,terminal_reason="aborted");await x.up.next(on="done",text="一半",stopped=True,open=0);same(x.ended,[("brain","typed")])
+        q=await p.stdin.next(type="control_request");same(q["request"]["subtype"],"interrupt");p.yes(q);p.says("result","error",is_error=True,terminal_reason="aborted");await x.up.next(on="done",text="一半",stopped=True,open=0);same(x.ended,[("brain",)])
         p.asks();same((await p.stdin.next(type="control_request"))["request"]["subtype"],"interrupt");l=await spoken(x,p,3);p.asks(l);await x.up.next(on="begun",n=[3]);await p.writes("好");await x.up.next(on="text");p.says("result","success");await x.up.next(on="done",text="好")
         asyncio.create_task(x.b.new());p.yes(await p.stdin.next(type="control_request"));q=await x.program();assert "--session-id" in q.argv;await x.up.next(on="ready",resumed=False)
 

@@ -32,8 +32,9 @@ pub fn load(root:&Path)->Res<Value>{
     if !value["done"].is_object()||!value["revision"].is_u64(){return Err("蒸馏断点格式无效。".into())}
     value["topics"]=materials::validate(&value["topics"])?;
     // Before 2.0 the program itself picked the sources by these words. Now the assistant reads them with the rest of the request.
-    if let Some(words)=value["query"].take().as_str().filter(|s|!s.is_empty()){
-        value["guide"]=json!(format!("只整理：{words}\n{}",value["guide"].as_str().unwrap_or("")).trim_end())
+    if let Some(words)=value["query"].take().as_str(){
+        if !words.is_empty(){value["guide"]=json!(format!("只整理：{words}\n{}",value["guide"].as_str().unwrap_or("")).trim_end())}
+        value["older"]=json!(true); // See study.rs, take_over.
     }
     Ok(value)
 }

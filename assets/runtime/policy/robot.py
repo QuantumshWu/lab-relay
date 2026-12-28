@@ -22,7 +22,7 @@ from delivery import Delivery
 from desks import Program
 from feishu import Feishu,Refused
 from inbox import OLD,Inbox,either,spawn
-from learning import Learner
+import knowledge
 from research import Paper
 from room import Rooms
 from talk import GIVEN_UP,TRIES,Talks
@@ -39,7 +39,6 @@ class Robot:
         self.inbox=Inbox(self.feishu,self.take)
         self.delivery=Delivery(self.feishu,self.inbox,Paper(self.program))
         self.rooms=Rooms(self)
-        self.learner=Learner(self)
         self.talks=Talks(self)
         self.began=False
 
@@ -69,8 +68,6 @@ class Robot:
         if kind=="im.message.receive_v1":
             self.take(what)
             self.inbox.settled()
-        elif kind.startswith("im.message.") and (m:=self.inbox.open.get(what.get("message_id") or (what.get("message") or {}).get("message_id"))):
-            if talk:=self.talks.all.get(m.scope):spawn(talk.look(m))
 
     def take(self,event):
         """A message, as it comes or from the history."""
@@ -97,8 +94,6 @@ class Robot:
         if not self.began:
             self.began=True
             for m in list(self.inbox.open.values()):self.resume(m)
-            self.rooms.start()
-            spawn(self.learner.run())
             spawn(self.talks.rest())
 
     def resume(self,m):
@@ -134,6 +129,7 @@ async def run(feishu):
     down=asyncio.Event()
     for s in (signal.SIGTERM,signal.SIGINT):asyncio.get_running_loop().add_signal_handler(s,down.set)
     robot=Robot(feishu)
+    await knowledge.carry_over()
     server=await robot.program.listen()
     await robot.feishu.start(event=robot.event,linked=robot.linked)
     beat=asyncio.create_task(alive())

@@ -32,7 +32,6 @@ LARK="/usr/local/bin/lark-cli"
 SHARED="/.labtwin-python"  # The Python environment of `sudo`. Its packages are there for everybody.
 SCIENCE="/opt/labtwin/science"
 SYSTEM="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
-MOST=64*1024  # Bytes of what a typed command has printed.
 KINDS={400:"invalid_request_error",401:"authentication_error",403:"permission_error",413:"request_too_large",429:"rate_limit_error"}
 OLD_STYLE=b"font.family : Noto Sans SC, DejaVu Sans\naxes.unicode_minus : True\nfigure.dpi : 125\nsavefig.dpi : 160\n"
 TASKS=set()
@@ -60,23 +59,12 @@ def python(venv):
         (site/"labtwin-science.pth").write_text("".join(f"{p}\n" for p in (f"{SHARED}/lib/{site.parent.name}/site-packages",SCIENCE) if not str(site).startswith(p)))
 
 
-def both_ends(output):
-    """What a command has printed. The end says how it went, so of more than fits the middle is left out."""
-    size=output.seek(0,2)
-    output.seek(0)
-    if size<=MOST:return output.read().decode("utf8","replace")
-    first=output.read(MOST//4)
-    output.seek(size-MOST*3//4)
-    return first.decode("utf8","replace")+f"\n〔这里省略了约 {(size-MOST)//1024+1} KB。需要全部时让命令写进工作文件〕\n"+output.read().decode("utf8","replace")
-
-
 class Desk:
     def __init__(self):
         self.numbers=itertools.count(1)
         self.jobs={}  # Requests to the PC that are not over yet: who gets their lines.
         self.calls={}  # Questions to the robot service: who waits for the answer.
-        self.typed={}  # Commands that a person has typed, by the number of the service.
-        self.sessions={}  # Of the programs in here: `brain` for its MCP servers, `typed` for what a person has typed.
+        self.sessions={}  # Of the programs in here: `brain` for its MCP servers.
         self.secret=secrets.token_urlsafe(32)
         self.fault=None  # Why the model has not answered the last request: the status and the sentence.
         self.away=None
@@ -122,11 +110,10 @@ class Desk:
             if "pc" in m:
                 heard=self.jobs.pop(m["id"],None) if m["pc"]=="end" else self.jobs.get(m["id"])
                 if heard:heard(m)
-            elif do=="say":spawn(self.brain.say(m["n"],m["text"],m.get("see") or [],m.get("soon",False)))
+            elif do=="say":spawn(self.brain.say(m["n"],m["text"],m.get("see") or []))
             elif do=="stop":spawn(self.brain.stop())
             elif do=="new":spawn(self.brain.new())
-            elif do=="run":self.typed[m["id"]]=spawn(self.run(m["id"],m["command"],m["seconds"]))
-            elif do=="halt" and m["id"] in self.typed:self.typed[m["id"]].cancel()
+            elif do=="compact":spawn(self.brain.compact())
             elif do=="answer" and (waiting:=self.calls.pop(m["id"],None)):waiting.set_result(m)
             elif do=="leave":return
 
@@ -364,21 +351,6 @@ class Desk:
                 except OSError:pass  # It has just ended.
             if not found:return
             time.sleep(.005)
-
-    async def run(self,i,command,seconds):
-        """A command that a person has typed."""
-        try:await self.ready()
-        except Refusal as no:return self.send({"on":"ran","id":i,"error":str(no)})
-        with tempfile.TemporaryFile() as output:
-            process=await self.launch(["/bin/bash","-c",command],self.environment(),part="typed",cwd=WORK,stdin=subprocess.DEVNULL,stdout=output,stderr=subprocess.STDOUT)
-            late=""
-            try:await asyncio.wait_for(process.wait(),seconds)
-            except TimeoutError:late=f"\n〔超过 {seconds} 秒，已停止〕"
-            finally:
-                with contextlib.suppress(ProcessLookupError):os.killpg(process.pid,signal.SIGKILL)
-                self.typed.pop(i,None)
-            code=await process.wait()
-            self.send({"on":"ran","id":i,"code":code if code>=0 else 128-code,"output":both_ends(output)+late})
 
     async def read(self,path):
         """A file of the person, with the rights of the person."""

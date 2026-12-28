@@ -129,28 +129,35 @@ def pc(argv):
 
 
 def kept(server,text):
-    """Pictures, files and long texts from a server are laid into the work folder, where the brain and its commands can open them. Of a long
-    text the brain sees the beginning. Claude Code itself would keep it where no command gets at it."""
+    """Pictures and files from a server are laid into the work folder, and so is all that it says if that is long. There the brain and its
+    commands can open them. Of a long text the brain sees the beginning. Claude Code itself would keep it where no command gets at it."""
     import mimetypes
+    paths=[]
+    def lay(data,about,end):
+        kind="" if (mime:=about.get("mimeType") or "")=="application/octet-stream" else mimetypes.guess_extension(mime) or ""
+        os.makedirs(WORK+"/mcp",exist_ok=True)
+        fd,path=tempfile.mkstemp(kind or os.path.splitext(about.get("uri") or "")[1] or end,server+"-",WORK+"/mcp")
+        with open(fd,"wb") as f:f.write(data)
+        paths.append(path)
+        return path
     try:
         m=json.loads(text)
         result=m["result"]
-        given,paths,more,left=result["content"],[],result.get("structuredContent"),LONG
+        given,more=result["content"],result.get("structuredContent")
         # Claude Code shows only this part if there is one. Most servers say the same in words.
-        if more is not None and not any(same(c.get("text"),more) for c in given):given.append({"type":"text","text":json.dumps(more,ensure_ascii=False)})
-        for c in [c.get("resource") or c for c in given]:
-            words=c.get("text") or ""
-            if data:=c.get("data") or c.get("blob"):data=base64.b64decode(data)
-            elif len(words)>left:data=words.encode("utf8","replace")
-            else:
-                left-=len(words)
-                continue
-            kind="" if (mime:=c.get("mimeType") or "")=="application/octet-stream" else mimetypes.guess_extension(mime) or ""
-            os.makedirs(WORK+"/mcp",exist_ok=True)
-            fd,path=tempfile.mkstemp(kind or os.path.splitext(c.get("uri") or "")[1] or (".txt" if words else ".bin"),server+"-",WORK+"/mcp")
-            with open(fd,"wb") as f:f.write(data)
-            paths.append(path)
-            if words:c["text"],left=words[:left]+f"\n…（共 {len(words)} 个字符，全文在 {path}）",0
+        if more is not None and not same([c["text"] for c in given if c.get("text")],more):given.append({"type":"text","text":json.dumps(more,ensure_ascii=False)})
+        parts=[c.get("resource") or c for c in given]
+        for c in parts:
+            if data:=c.get("data") or c.get("blob"):lay(base64.b64decode(data),c,".bin")
+        said=[c for c in parts if c.get("text")]
+        if (size:=sum(len(c["text"]) for c in said))>LONG:
+            path,left=lay("\n".join(c["text"] for c in said).encode("utf8","replace"),said[0] if len(said)==1 else {},".txt"),LONG
+            for n,c in enumerate(said,1):
+                c["text"],left=c["text"][:left],left-len(c["text"])
+                if left<=0:break
+            c["text"]+=f"\n…（共 {size} 个字符，全文在 {path}）"
+            beyond={id(c) for c in said[n:]}
+            result["content"]=given=[c for c,part in zip(given,parts) if id(part) not in beyond]
     except (ValueError,LookupError,TypeError,AttributeError,OSError):return text  # It goes on as it is.
     if not paths:return text
     result.pop("structuredContent",None)
@@ -158,10 +165,13 @@ def kept(server,text):
     return json.dumps(m)
 
 
-def same(words,data):
-    if data=={"result":words}:return True
-    try:return json.loads(words)==data
-    except (ValueError,TypeError):return False
+def same(texts,data):
+    """A server often gives a list also as one text for each of its elements."""
+    def read(text):
+        try:return json.loads(text)
+        except ValueError:return text
+    whole=[read(t) for t in texts]
+    return any(data in (x,{"result":x}) for x in (*whole,whole,*texts))
 
 
 def message(line):

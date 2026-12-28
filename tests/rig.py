@@ -12,11 +12,10 @@ from made_up_feishu import Feishu
 
 def service(folder,url,pipe,work,*times):
     """What the process of the service runs. `times`: talk.REST=1 for a constant, talk=5 for a module whose clock runs five times as fast."""
-    import attachments,audience,desks,feishu,inbox,learning,robot,talk
+    import attachments,audience,desks,feishu,inbox,knowledge,robot
     folder=Path(folder)
-    feishu.HOME,feishu.settings.__defaults__,audience.FILE,robot.ALIVE,learning.TAUGHT=folder,(folder/".env",),folder/"members.json",folder/"alive",folder/"SOUL.md"
-    desks.SOCKET,attachments.SOCKET,talk.Path=str(folder/"pipe"),str(folder/"work"),lambda path:folder/Path(path).name
-    inbox.Inbox.__init__.__defaults__=(folder/"labtwin-inbox.sqlite3",);learning.Learner.__init__.__defaults__=(folder/"labtwin-learning.sqlite3",folder/"knowledge")
+    feishu.HOME,feishu.settings.__defaults__,audience.FILE,robot.ALIVE,knowledge.SOUL,knowledge.BEFORE=folder,(folder/".env",),folder/"members.json",folder/"alive",folder/"SOUL.md",folder/"labtwin-learning.sqlite3"
+    desks.SOCKET,attachments.SOCKET,inbox.Inbox.__init__.__defaults__=str(folder/"pipe"),str(folder/"work"),(folder/"labtwin-inbox.sqlite3",)
     asyncio.start_unix_server=lambda take,path,limit:asyncio.start_server(take,"127.0.0.1",int(pipe),limit=limit)
     asyncio.open_unix_connection=lambda path,limit:asyncio.open_connection("127.0.0.1",int(work),limit=limit)
     def ends(loop,which,do):  # Also when the test is gone.
@@ -48,7 +47,7 @@ class Desk:
     def read(self,*lines):self.up(on="read",n=[n for l in lines for n in l["n"]])
     def text(self,text):self.up(on="text",text=text)
     def step(self,tool,about="",id="a"):self.up(on="step",id=id,tool=tool,about=about)
-    def done(self,text,why=None,stopped=False,open=0):self.up(on="done",text=text,stopped=stopped,why=why,open=open)
+    def done(self,text,why=None,stopped=False,open=0,size=0):self.up(on="done",text=text,stopped=stopped,why=why,open=open,size=size)
     async def says(self,text,*lines):
         """A whole turn that answers these lines, or the next one."""
         lines=lines or [await self.next()];self.begun(*lines);self.done(text);return lines[0]
@@ -85,7 +84,7 @@ class Rig:
         self.feishu=Feishu(**f);self.folder=Path(tempfile.mkdtemp());(self.folder/"knowledge").mkdir()
         self.desks,self.closed,self.held,self.asked,self.shares,self.jobs={},[],[],[],{},set()
         self.robot=self.reader=self.writer=None;self.source="codex";self.refuse={}  # The conversations whose desks cannot be opened, and why.
-        self.mind=lambda system,text,media,quick:'{"answer":[],"join":[],"items":[],"remove":[]}'  # The model for questions that belong to no conversation.
+        self.mind=lambda system,text,media,quick:'{"answer":[],"join":[],"remember":[]}'  # The model for questions that belong to no conversation.
         (self.folder/".env").write_text(f"FEISHU_APP_ID={self.feishu.app}\nFEISHU_APP_SECRET={self.feishu.secret}\nFEISHU_DOMAIN={self.feishu.url}\n")
         (self.folder/"SOUL.md").write_text("你是冷原子组的数字分身。\n\n资料目录\n- v3-12 [讲义] 双程 AOM 的对准\n","utf8")
         self.members={"users":[],"groups":[],"operators":[],"admins":["ou_anna"],"blocked":[],"tenant":"t"};self.allow()  # Everybody of the organisation.
@@ -165,9 +164,9 @@ class Rig:
         if "token" in task:task["put"]=self.shares[task["token"]]
         path=PurePosixPath(task["file"]);path=path.relative_to("/workspace") if path.is_relative_to("/workspace") else path
         if path.is_absolute() or ".." in path.parts:raise ValueError
-        file=(self.folder/"people"/task["person"] if "person" in task else self.folder/"spaces"/task["scope"])/path
+        file=(self.folder/"knowledge" if "knowledge" in task else self.folder/"people"/task["person"] if "person" in task else self.folder/"spaces"/task["scope"])/path
         if "put" in task:
-            if file.exists() and not task.get("more"):raise FileExistsError
+            if file.exists()!=bool(task.get("more")):raise FileNotFoundError if task.get("more") else FileExistsError
             file.parent.mkdir(parents=True,exist_ok=True)
             with open(file,"ab") as f:f.write(base64.b64decode(task["put"]))
             return {"file":str(path)}

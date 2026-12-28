@@ -66,7 +66,7 @@ enabled=false
         import hashlib
         def key(s):return hashlib.sha256(s.encode()).hexdigest()[:16]
         source_id="s"+key("Claude Code:projects/demo/memory/detail.md")
-        for sub in ("plugins/cache/vendor/demo","skills/.system","skills/artifact-template-operating-calendar"):
+        for sub in ("plugins/cache/vendor/demo","skills/.system"):
             folder=home/sub
             folder.mkdir(parents=True)
             (folder/"SKILL.md").write_text("# INSTALLED_ONLY\nINSTALLATION_SHOULD_NOT_ENTER",encoding="utf8")
@@ -146,7 +146,7 @@ enabled=false
         def respond(body,answers):
             prompt=json.dumps(body,ensure_ascii=False)
             if 'Twin' not in prompt:return None
-            assert all(v not in prompt for v in ("study_next","study_catalog","mcp__labrelay__","artifact-template-operating-calendar","INSTALLED_ONLY","RAW_CHAT_SHOULD_NOT_ENTER","synthetic@example","镜子小角扰动"))
+            assert all(v not in prompt for v in ("study_next","study_catalog","mcp__labrelay__","INSTALLED_ONLY","RAW_CHAT_SHOULD_NOT_ENTER","synthetic@example","镜子小角扰动"))
             assert not any(n in prompt for n in ("past.jsonl","claude-history.jsonl","synthetic-chat.zip","不选的聊天","归档中的接线图","探测器标定","UNSELECTED_QUESTION","read_thread","DesktopChats","CHATGPT_VERSION_"))
             if not all_scope and not claude and server.turn:
                 assert server.turn==1 and "桌面端实验笔记" in prompt and "变化 1 份" in prompt
