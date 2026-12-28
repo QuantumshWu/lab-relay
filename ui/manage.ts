@@ -1,15 +1,14 @@
 import {api,type Probe,type Release,type Result} from "./api.js"
 import {checkUpdate} from "./updates.js"
 import {action,ask,note,row,space,status,words,wrap} from "./view.js"
+import {removeRobot,standing,type Removed,type Robot} from "./removal.js"
 import {Dialog,Segmented,StatusLine,ruledList,type StatusWord} from "./zlc/fluent/index.js"
 import {manageAudience} from "./audience.js"
 import {restore} from "./operations.js"
 
-type Robot={id:string;name:string;feishuName?:string;version?:number;hasBackups?:boolean;bound?:boolean;runtimeCurrent?:boolean;issue?:string}
-type Preview=Robot&{ticket:string;containers:number;running:boolean;volumes:number;networks:number;offline:boolean}
 type LocalImage={tag:string;id:string;bytes:number;usedBy:string[]}
 type Op="start"|"stop"|"setup"
-type State={text:string;word:StatusWord;op?:Op;hint?:string;fault?:string;stopped?:boolean;busy?:boolean;offline?:boolean;late?:boolean;pending?:boolean}
+type State={text:string;word:StatusWord;op?:Op;hint?:string;fault?:string;stopped?:boolean;busy?:boolean;offline?:boolean;late?:boolean;pending?:boolean;refused?:string}
 // What settles by itself is asked again every few seconds, for two minutes at most.
 const PAUSE=3000,PATIENCE=120_000,SOON="连上后，这里会自动更新。",LATER="稍后点「刷新」再看。"
 const ops:Record<Op,[string,string]>={start:["启动","正在启动…"],stop:["停止","正在停止…"],setup:["重新连接","正在连接…"]}
@@ -48,6 +47,8 @@ export async function robotState({id,runtimeCurrent,issue}:{id:string;runtimeCur
   // A changed template or text makes start and setup fail on purpose.
   if(runtimeCurrent===false||issue)state.op=stopped?undefined:"stop"
   if(runtimeCurrent===false)state={...state,text:state.text+" · 还是旧版",word:"warning",hint:"在主窗口点「全部更新」。"}
+  if(s.refused)state={...state,text:(stopped?"已停止":"运行中")+" · 收不到飞书消息",word:"warning",fault:"飞书不接受此应用",pending:false,refused:s.refused,
+    hint:s.refused+"如果只是停用，在飞书里重新启用后点「刷新」。不再用的话，可以删除本地实例。"}
   return state
 }
 
@@ -55,7 +56,7 @@ export async function robotState({id,runtimeCurrent,issue}:{id:string;runtimeCur
 
 // Administrative operations stay in this dialog. The model never receives
 // a deletion tool, an authority to confirm, or a Docker command string.
-export async function manageLocal(selected:string,onRemoved:(id:string)=>Promise<void>){
+export async function manageLocal(selected:string,onRemoved:Removed){
   const d=new Dialog("管理")
   d.content.classList.add("settings-dialog","local-manager")
   let tab="robots",generation=0,changing=false
@@ -68,7 +69,7 @@ export async function manageLocal(selected:string,onRemoved:(id:string)=>Promise
   },"管理对象")
   tabs.setChoices([["robots","机器人"],["images","镜像"]])
   tabs.setCurrent(tab)
-  const refresh=action("刷新",()=>load("",true),"quiet","重新读取飞书名称和本机状态")
+  const refresh=action("刷新",()=>load(),"quiet","重新读取飞书名称和本机状态")
   const portals=row(
     action("机构全部应用 ↗",()=>api("link",{target:"adminApps"}),"quiet","在飞书管理后台选择任意应用"),
     action("我的飞书应用 ↗",()=>api("link",{target:"feishu"}),"quiet","打开飞书开发者后台"),
@@ -90,7 +91,7 @@ export async function manageLocal(selected:string,onRemoved:(id:string)=>Promise
   about.classList.add("about")
   d.actions.prepend(about)
   const names=new Map<string,string>()
-  type Slot={item:Robot;line:StatusLine;row:HTMLElement;hint:HTMLElement;op?:Op;button?:HTMLElement;until?:number}
+  type Slot={item:Robot;entry:HTMLElement;pages?:HTMLElement;line:StatusLine;row:HTMLElement;hint:HTMLElement;op?:Op;button?:HTMLElement;until?:number}
   const slots=new Map<string,Slot>()
   // One question at a time, whoever asks it.
   let last:Promise<unknown>=Promise.resolve()
@@ -121,6 +122,8 @@ export async function manageLocal(selected:string,onRemoved:(id:string)=>Promise
     slot.until=s.pending?slot.until??Date.now()+PATIENCE:undefined
     slot.line.show(s.text,s.word)
     if(slot.hint.textContent!==hint)slot.hint.textContent=hint
+    // The pages of an application that Feishu does not take any more do not open.
+    if(slot.pages)slot.pages.hidden=!!s.refused
     if(op===slot.op)return
     const held=slot.button===document.activeElement
     slot.button?.remove();slot.button=undefined;slot.op=op
@@ -174,7 +177,17 @@ export async function manageLocal(selected:string,onRemoved:(id:string)=>Promise
       const state=down??await read(bot)
       if(rev!==generation)return
       paint(bot,state)
-      if(state.offline||state.late)down=state
+      if(state.offline||state.late){down=state;continue}
+      const app=await standing(bot.id)
+      if(rev!==generation)return
+      if(!app||changing)continue
+      if(app.name&&app.name!==bot.feishuName){
+        bot.feishuName=app.name;names.set(bot.id,app.name)
+        slots.get(bot.id)?.entry.replaceWith(robotRow(bot))
+      }
+      const now=await read(bot)
+      if(rev!==generation)return
+      paint(bot,now)
     }
     if(down?.offline&&down.hint&&!changing)feedback.textContent+=down.hint
     void follow(rev)
@@ -188,20 +201,7 @@ export async function manageLocal(selected:string,onRemoved:(id:string)=>Promise
     }))
     members.setAttribute("aria-label","管理成员 "+name)
     const remove=action("删除本地实例",()=>change(async()=>{
-      doing("正在核对这台机器人的资源…")
-      const plan=await api<Preview>("robotRemovalPreview",{id:item.id})
-      if(plan.id!==item.id||plan.name!==item.name||plan.feishuName!==item.feishuName||plan.version!==item.version)throw Error("配置已变化，请先刷新。")
-      const parts=[
-        name+"（"+plan.id+"）",
-        "将永久删除本机配置、飞书凭据、会话、实验程序、本机任务文件、实例内知识历史"+(plan.hasBackups?"和实例内备份":"")+"。",
-        ...(plan.containers||plan.volumes||plan.networks?[
-          (plan.running?"将先停止服务。":"")+"同时移除 "+plan.containers+" 个容器、"+plan.volumes+" 个数据卷和 "+plan.networks+" 个专用网络。工作文件、已安装的包和 Hermes 修改会一并删除。"
-        ]:[]),
-        "保留 Knowledge 目录、原始资料、公共镜像和飞书云端应用。"
-      ]
-      if(!await ask("删除本机机器人？",parts.join("\n\n"),"确认删除",true))return ""
-      doing("正在删除 "+name+"…")
-      await api("removeLocalRobot",{id:item.id,ticket:plan.ticket,confirmed:true})
+      if(!await removeRobot(item,doing))return ""
       names.delete(item.id)
       await onRemoved(item.id)
       return "已删除本机机器人「"+name+"」。"
@@ -218,7 +218,7 @@ export async function manageLocal(selected:string,onRemoved:(id:string)=>Promise
       note("请保留这个目录。有知识备份时，可用「导入知识备份」建立新机器人。")))
     if(item.bound||!item.issue){
       const line=new StatusLine(),bar=row(line.root,space()),hint=note("")
-      slots.set(item.id,{item,line,row:bar,hint});entry.append(wrap("robot-state",bar,hint))
+      slots.set(item.id,{item,entry,line,row:bar,hint});entry.append(wrap("robot-state",bar,hint))
       paint(item,item.bound?{text:"正在读取状态…",word:"idle"}:{text:"尚未绑定飞书",word:"idle",hint:"在主窗口选中它后继续部署。"})
     }
     if(item.bound){
@@ -230,8 +230,9 @@ export async function manageLocal(selected:string,onRemoved:(id:string)=>Promise
         button.setAttribute("aria-label",label+" "+name)
         return button
       }
-      entry.append(row(link("管理员 · 范围与启停","audienceAdmin","管理此应用的可用人员范围和启停状态"),
-        link("Owner · 应用设置","appOwner","凭证与基础信息。已发布的应用须先由管理员停用，再在页面底部删除。")))
+      const pages=row(link("管理员 · 范围与启停","audienceAdmin","管理此应用的可用人员范围和启停状态"),
+        link("Owner · 应用设置","appOwner","凭证与基础信息。已发布的应用须先由管理员停用，再在页面底部删除。"))
+      entry.append(pages);slots.get(item.id)!.pages=pages
     }
     return entry
   }
@@ -255,7 +256,7 @@ export async function manageLocal(selected:string,onRemoved:(id:string)=>Promise
     const status=used.length?"正在使用 · "+used.join("、"):"未占用"
     return wrap("list-row",row(wrap("row-txt",label,note([bytes(item.bytes),status].filter(Boolean).join(" · "))),space(),remove))
   }
-  async function load(done="",sync=false){
+  async function load(done=""){
     const rev=++generation
     list.replaceChildren();slots.clear()
     feedback.textContent=done||"正在读取…"
@@ -265,16 +266,6 @@ export async function manageLocal(selected:string,onRemoved:(id:string)=>Promise
       if(tab==="robots"){
         const bots=await api<Robot[]>("localRobots")
         if(rev!==generation)return
-        if(sync){
-          feedback.textContent="正在从飞书更新名称…"
-          let failed=0
-          await Promise.all(bots.filter(b=>b.bound).map(async b=>{
-            try{b.feishuName=(await api<{name:string}>("refreshBotName",{id:b.id})).name}
-            catch{failed++}
-          }))
-          if(rev!==generation)return
-          if(failed)done=failed+" 个应用暂时无法刷新，沿用上次名称。"
-        }
         names.clear()
         for(const bot of bots)names.set(bot.id,bot.feishuName||bot.name)
         bots.sort((a,b)=>Number(b.id===selected)-Number(a.id===selected))

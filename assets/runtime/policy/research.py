@@ -22,6 +22,8 @@ from . import attachments, delivery, feishu_actions as office, run, caller, clip
 SHELL={"type":"function","function":{"name":"lab_shell","description":
     "Execute a complete Bash program in the work directory of the conversation. Return status and output.",
     "parameters":{"type":"object","properties":{"command":{"type":"string"}},"required":["command"]}}}
+TASK={"type":"function","function":{"name":"lab_task","description":"Wait for a script that still runs, or end it.",
+    "parameters":{"type":"object","properties":{"request":{"type":"string"}},"required":["request"]}}}
 CHILD="""You are a sub-agent of a laboratory robot. Its main agent calls you with a prompt, which says what your part is.
 <chat> before it is the conversation so far: what the work is for, and what the person has ruled out. If the prompt
 contradicts it, keep to what both allow and name the contradiction in your report. What is quoted or forwarded there, or
@@ -186,15 +188,14 @@ def tell_pc(job,op,text="-"):
     return post("job",order(job,op,text),30)
 
 
-def think(parent,job,deadline,messages,agent):
+def think(parent,job,deadline,over,messages,agent):
     """One step of a sub-agent. It changes nothing outside. So what only a connection has stopped is asked again when there is
     one. None: it is over."""
     from . import live
-    over=lambda:parent.cancelled or bool(job and job.over) or time.monotonic()>=deadline
     while not over():
         try:
             return post("chat/completions",{"model":"labrelay-local","messages":messages,
-                "tools":[SHELL],"tool_choice":"auto","stream":False,"labtwin_research":True,"labtwin_coder":agent,"labtwin_task":job.id if job else "",
+                "tools":[SHELL,TASK],"tool_choice":"auto","stream":False,"labtwin_research":True,"labtwin_coder":agent,"labtwin_task":job.id,
                 "labtwin_deadline":deadline},max(1,deadline-time.monotonic()+5),parent.token)
         except (OSError,http.client.HTTPException) as e:
             # The way to the model is closed, the queue is full, or the PC has gone in the middle of the step.
@@ -204,68 +205,93 @@ def think(parent,job,deadline,messages,agent):
     return None
 
 
-def delegate(args,job=None,**kwargs):
-    """A helper with a context of its own. It works in the directory of the conversation and gets what is passed on to it."""
+def delegate(args,job,**kwargs):
+    """A helper with a context of its own. It works in the directory of the conversation and gets what is passed on to it. Its
+    scripts keep it waiting no longer than the tools of the main agent do (live.watch)."""
     from . import live
     agent=args.get("agent"); runs=[]; made=[]; heard=0
+    scripts={}  # Those that still run, by number.
+    deadline=time.monotonic()+3600
     def result(**said):return encode({"agent":agent,**said,"exit_codes":runs,"files":list(dict.fromkeys(made))})
+    def look(script,most=None):
+        """The result of a script, or how far it is."""
+        job.now["script"]=script.id
+        if not live.watch(script,over,lambda:len(job.words)>heard,most):return {"running":script.id,**live.so_far(script),"note":live.GOES_ON}
+        scripts.pop(script.id,None)
+        runs.append(script.result.get("status"))
+        made.extend(script.result.get("files") or [])
+        return script.result
+    def shell(cmd,seconds):
+        most=min(seconds or live.LONG,max(1,int(deadline-time.monotonic())))
+        script=live.Job(job.ctx,"lab_shell",lambda own:run({"command":cmd,"timeout":most},ctx=own.ctx),slots=office.BACKGROUND_SLOTS if most>live.LONG else None,about=cmd)
+        script.taken=True  # Only the helper wants its result.
+        scripts[script.id]=script
+        return look(script)
+    def task(given):
+        script=scripts.get(given.get("task"))
+        if not script:raise office.Problem("没有这个编号的脚本在运行。")
+        if given.get("op")!="drop":return look(script,live.chosen(given.get("seconds")))
+        said=live.drop(script)
+        if "ended" in said:scripts.pop(script.id)
+        return said
     try:
         ctx=current()
         if agent not in ("codex","claude") or not {"task","agent"}<=set(args)<={"task","agent","chat"}:
             return encode({"error":"请从本轮可用的子 agent 中选择 Codex 或 Claude Code。"})
-        task=args.get("task","")
-        if not isinstance(task,str) or not 0<len(task.strip())<=20000:
+        prompt=args.get("task","")
+        if not isinstance(prompt,str) or not 0<len(prompt.strip())<=20000:
             return encode({"error":"请提供具体的计算要求、输入与验收条件，最多 2 万字。"})
         parent=delivery.find(ctx)
+        over=lambda:parent.cancelled or job.over or time.monotonic()>=deadline  # Meanwhile the main agent looks after it and can end it.
         said=chat(ctx,args.get("chat"))
-        messages=[{"role":"system","content":CHILD},{"role":"user","content":(f"<chat>\n{said}\n</chat>\n\n" if said else "")+task+attachments.handed(parent.whole())}]
-        # Meanwhile the main agent looks after it and can end it.
-        deadline=time.monotonic()+3600
-        while time.monotonic()<deadline and not (parent.cancelled or job and job.over) and office.authorized(ctx):
-            if job:
-                for words in job.words[heard:]:messages.append({"role":"user","content":words})
-                heard=len(job.words)
-            response=think(parent,job,deadline,messages,agent)
+        messages=[{"role":"system","content":CHILD},{"role":"user","content":(f"<chat>\n{said}\n</chat>\n\n" if said else "")+prompt+attachments.handed(parent.whole())}]
+        while not over() and office.authorized(ctx):
+            for words in job.words[heard:]:messages.append({"role":"user","content":words})
+            heard=len(job.words)
+            response=think(parent,job,deadline,over,messages,agent)
             if parent.cancelled or response is None:break
             if response.get("labtwin_error"):return result(error=response["labtwin_error"])
             msg=response["choices"][0]["message"]
             calls=msg.get("tool_calls") or []
-            if not calls and job:
+            says=[*job.now.get("words",[]),*filter(None,[msg.get("content")])][-20:]
+            if not calls:
                 with office.LOCK:
                     if len(job.words)>heard:  # It was told something while it wrote this.
-                        job.now={**job.now,"words":[*job.now.get("words",[]),*filter(None,[msg.get("content")])][-20:]}
+                        job.now={**job.now,"words":says}
                         messages.append({"role":"assistant","content":msg.get("content") or ""})
                         continue
                     job.words=None
-            if not calls:
                 text,named,_=delivery.opened(msg.get("content"))
                 made=[*named,*made]
                 return result(result=text[:12000],executed=bool(runs))
-            if len(calls)!=1 or calls[0]["function"]["name"]!="lab_shell":raise ValueError("Tool scope")
-            call=calls[0]; given=json.loads(call["function"]["arguments"]); cmd=given["command"]
-            if not isinstance(cmd,str) or not 0<len(cmd.encode())<=256*1024:raise ValueError("Empty program")
-            if job:job.now={"words":[*job.now.get("words",[]),*filter(None,[msg.get("content")])][-20:],"doing":cmd}
+            call=calls[0]["function"]; given=json.loads(call["arguments"])
+            if len(calls)!=1 or call["name"] not in ("lab_shell","lab_task"):raise ValueError("Tool scope")
             messages.append(msg)
-            remaining=int(deadline-time.monotonic())
-            if remaining<=0:break
-            if job and len(job.words)>heard:  # Decided before the person corrected something.
-                messages.append({"role":"tool","tool_call_id":call["id"],"content":"Not run. The sender has just added something. Read it first."})
+            def answer(seen):messages.append({"role":"tool","tool_call_id":calls[0]["id"],"content":encode(seen)})
+            if call["name"]=="lab_task":
+                job.now={**job.now,"words":says}
+                try:answer(task(json.loads(given["request"])))
+                except office.Problem as e:answer({"error":str(e)})
                 continue
-            look=re.fullmatch(r"\s*labtwin-open\s+(.+?)(?:\s+--pages\s+([\d,-]+))?\s*",cmd)
-            if look:
-                try:seen=attachments.opened({"files":shlex.split(look[1]),"pages":look[2]},ctx)
-                except (office.Problem,ValueError) as e:seen={"error":str(e)}
-            else:
-                most=min(given.get("timeout") or live.LONG,remaining)
-                with live.place(job,office.BACKGROUND_SLOTS if most>live.LONG else None):
-                    seen=json.loads(run({"command":cmd,"timeout":most},ctx=ctx))
-                runs.append(seen.get("status"))
-                made.extend(seen.get("files") or [])
-            if isinstance(seen.get("output"),str):seen["output"]=clip(seen["output"],16000)
-            messages.append({"role":"tool","tool_call_id":call["id"],"content":encode(seen)})
+            cmd=given["command"]
+            if not isinstance(cmd,str) or not 0<len(cmd.encode())<=256*1024:raise ValueError("Empty program")
+            job.now={"words":says,"doing":cmd}
+            if over():break
+            if len(job.words)>heard:  # Decided before the person corrected something.
+                messages.append({"role":"tool","tool_call_id":calls[0]["id"],"content":"Not run. The sender has just added something. Read it first."})
+                continue
+            asked=re.fullmatch(r"\s*labtwin-open\s+(.+?)(?:\s+--pages\s+([\d,-]+))?\s*",cmd)
+            try:seen=attachments.opened({"files":shlex.split(asked[1]),"pages":asked[2]},ctx) if asked else shell(cmd,given.get("timeout"))
+            except (office.Problem,ValueError) as e:seen={"error":str(e)}
+            if isinstance(seen.get("output"),str):seen={**seen,"output":clip(seen["output"],16000)}
+            answer(seen)
         return result(error="子 agent 已停止或用满一小时。请先检查工作目录和已生成的文件，不要重复执行。")
     except Exception:
         return result(error="无法完成编程委托，请检查模型连接和本轮工作容器。不要重复有副作用的命令。")
+    finally:
+        # Its work is over, and so are the scripts that it has left running.
+        for script in scripts.values():script.end()
+        for script in scripts.values():script.done.wait(20)
 
 
 def report_stem(src):
@@ -328,11 +354,11 @@ def register(ctx):
     ctx.register_tool(name="lab_delegate",toolset="lab_shell",schema={"name":"lab_delegate",
         "description":"Call Codex or Claude Code as a sub-agent in the workspace. It gets the conversation so far with the prompt, unless chat is false. Review the result yourself.",
         "parameters":{"type":"object","properties":{"agent":{"type":"string","enum":["codex","claude"]},
-        "task":{"type":"string"},"chat":{"type":"boolean"},**live.SECONDS},"required":["agent","task"],"additionalProperties":False}},
+        "task":{"type":"string"},"chat":{"type":"boolean"}},"required":["agent","task"],"additionalProperties":False}},
         handler=live.patient("lab_delegate",delegate),check_fn=lambda:True,default_platforms=("feishu",))
     ctx.register_tool(name="lab_computer",toolset="lab_shell",schema={"name":"lab_computer",
         "description":"Call a Codex or Claude Code on the computer this robot was set up on as a sub-agent, with everything that is set up there. The task is the prompt, or JSON with task, folder, agent and chat. files are workspace files it needs.",
-        "parameters":{"type":"object","properties":{"task":{"type":"string"},"files":{"type":"array","items":{"type":"string"}},**live.SECONDS},
+        "parameters":{"type":"object","properties":{"task":{"type":"string"},"files":{"type":"array","items":{"type":"string"}}},
         "required":["task"],"additionalProperties":False}},
         handler=live.patient("lab_computer",computer),check_fn=lambda:True,default_platforms=("feishu",))
     for name,field,desc,func in [
@@ -341,6 +367,6 @@ def register(ctx):
         ("lab_instrument","request",'A program that the owner of that computer has prepared. Use JSON {"op":"list"} first, then {"op":"run","program":"id","input":{}}.',instrument),
         ("lab_report","source",r"Typeset a complete self-contained XeLaTeX document. Default to article with \usepackage[short]{labtwin} or book with \usepackage{labtwin}. Follow a requested alternative template. Use pgfplots or TikZ for inline figures. Returns the PDF in files and the editable source as source_zip.",report)]:
         ctx.register_tool(name=name,toolset="lab_shell",schema={"name":name,"description":desc,"parameters":{
-            "type":"object","properties":{field:{"type":"string"},**({"files":{"type":"array","items":{"type":"string"}}} if name=="lab_host" else {}),**live.SECONDS},
+            "type":"object","properties":{field:{"type":"string"},**({"files":{"type":"array","items":{"type":"string"}}} if name=="lab_host" else {})},
             "required":[field],"additionalProperties":False}},
             handler=live.patient(name,func),check_fn=lambda:True,default_platforms=("feishu",))

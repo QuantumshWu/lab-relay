@@ -216,8 +216,8 @@ class Bridge:
         self.quick_waiting = deque()
         self.pending = {}
         self.preview = {}
-        self.tasks = {}  # On the PC, by request.
-        self.shown = {}  # What each of them says and does.
+        self.tasks = {}  # What runs on the PC or in the container, by request.
+        self.shown = {}  # What each of them says, does or has printed.
         self.outgoing = queue.Queue()  # What is pending limits it.
         self.told = 0,[]  # The conversations in the middle of a round, as the PC knows them.
         self.closed = False
@@ -236,6 +236,7 @@ class Bridge:
         if active and not payload.get("learn"):frame["live"]=True
         if lane=="job":
             waiting,width,timeout=self.job_waiting,4,payload["timeout"]+245
+            if payload.get("task"):self.tasks[key]=payload["task"]
         elif lane=="pc":
             # It has a thread of its own on the PC and may take hours. Words for it must not wait behind anything.
             waiting,width,timeout=deque(),256,float("inf")
@@ -418,7 +419,7 @@ def asked(messages):
 
 
 TOOLS={"lab_shell":"shell","lab_reference":"reference","lab_delegate":"delegate","lab_computer":"computer","lab_host":"host","lab_mcp":"mcp",
-       "lab_instrument":"instrument","lab_report":"report","lab_feishu":"feishu"}
+       "lab_instrument":"instrument","lab_report":"report","lab_feishu":"feishu","lab_task":"task"}
 
 
 def row(item):
@@ -458,7 +459,7 @@ def convert(body):
     if learn and tools:raise ValueError("Learning cannot invoke tools")
     coder=body.get("labtwin_coder")
     if coder is not None and (coder not in ("codex","claude") or body.get("labtwin_research") is not True
-                              or set(tools)!={"lab_shell"}):
+                              or set(tools)!={"lab_shell","lab_task"}):
         raise ValueError("Invalid coding tool")
     return rows,{"type":"completion","learn":learn,"quick":learn and body.get("labtwin_quick") is True,"coder":coder,**{flag:name in tools for name,flag in TOOLS.items()},
                  "feishu":tools.get("lab_feishu",{}).get("description","")[:4000]},"lab_answer" in tools
@@ -626,10 +627,8 @@ def spoken(reply,flags,answers,live):
             if action!="answer":  # The text of an answer stays until it is delivered.
                 live.step={}
                 if say:live.say[str(to)]=say
-    after,limit=(reply[k] if type(reply.get(k)) is int else None for k in ("seconds","limit"))
     def call(name,**arguments):
-        if after and name!="lab_answer":arguments["seconds"]=after
-        if limit and name=="lab_shell":arguments["timeout"]=limit
+        if type(reply.get("limit")) is int and name=="lab_shell":arguments["timeout"]=reply["limit"]
         return {"role":"assistant","content":say,"tool_calls":[{"type":"function","id":"call_"+uuid.uuid4().hex,
                 "function":{"name":name,"arguments":json.dumps(arguments,ensure_ascii=False)}}]},"tool_calls"
     if action in ("codex","claude") and flags["delegate"]:
@@ -639,6 +638,7 @@ def spoken(reply,flags,answers,live):
         return call("lab_delegate",agent=action,task=value)
     if action=="computer" and flags[action]:return call("lab_computer",task=value,files=reply.get("files") or [])
     if action=="host" and flags[action] and reply.get("files"):return call("lab_host",command=value,files=reply["files"])
+    if action=="feishu" and flags["task"]:return call("lab_task",request=value)  # A sub-agent has nothing else of it.
     fields = {"host":"command", "mcp":"request", "instrument":"request", "report":"source", "feishu":"request", "reference":"id", "shell":"command"}
     if action in fields and flags[action]:return call("lab_"+action,**{fields[action]:value})
     if action!="answer":
@@ -700,11 +700,12 @@ class Handler(BaseHTTPRequestHandler):
             if job:
                 if not isinstance(body,dict):return self.result({"error":"无效的工作请求。"},400)
                 pc=body.get("target") in ("computer","windows","mcp","instrument")
-                fields={"command","scope","actor","private","timeout",*(("target","op","task","folder","files","agent","chat","servers") if pc else ("uid",))}
+                fields={"command","scope","actor","private","timeout","task",*(("target","op","folder","files","agent","chat","servers") if pc else ("uid",))}
                 if (set(body)!=fields or type(body["timeout"]) is not int
                     or (pc and (body["timeout"]!=0 or body["op"] not in ("run","wait","tell","stop") or not isinstance(body["files"],dict)
-                        or not all(isinstance(body[k],str) for k in ("folder","chat")) or not isinstance(body["servers"],list) or body["agent"] not in ("","codex","claude") or not isinstance(body["task"],str) or not re.fullmatch("[a-f0-9]{8,64}",body["task"])))
+                        or not all(isinstance(body[k],str) for k in ("folder","chat")) or not isinstance(body["servers"],list) or body["agent"] not in ("","codex","claude") or not body["task"]))
                     or (not pc and (not 1<=body["timeout"]<=3600 or type(body["uid"]) is not int or not 20000<=body["uid"]<=59999))
+                    or not isinstance(body["task"],str) or not re.fullmatch("([a-f0-9]{8,64})?",body["task"])
                     or type(body["private"]) is not bool or not isinstance(body["command"],str)
                     or not 0<len(body["command"].encode())<=256*1024
                     or not all(isinstance(body[k],str) and re.fullmatch("[a-f0-9]{64}",body[k]) for k in ("actor","scope"))):

@@ -32,6 +32,8 @@ body{display:flex;flex-direction:column}
 .control-row label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .row-txt{display:flex;flex-direction:column;gap:calc(.42 * var(--row-gap));min-width:0;flex:1;justify-content:center}
 .action-row{display:flex;align-items:center;gap:var(--card-pad);min-height:var(--control)}
+/* A row of a dialog keeps its words apart. What does not fit is scrolled. */
+.dialog-content>.action-row{flex-shrink:0}
 .action-row .status-line{flex:none}
 .action-row .row-txt>span{overflow-wrap:anywhere}
 .info,.note-long,.hint,.copy,.formula{white-space:pre-wrap;line-height:1.52;overflow-wrap:anywhere;-webkit-user-select:text;user-select:text;cursor:text}
@@ -86,19 +88,20 @@ h1.step-title{margin:0;font-size:inherit}
 .extras{max-height:calc(100vh - var(--title-bar-h) - 5.8em);overflow-y:auto}
 .dialog .dialog-content.detail-dialog{min-width:calc(min(31em,72vw) + 2 * var(--side));max-width:calc(74vw + 2 * var(--side));max-height:62vh;gap:1em}
 .detail-dialog>*{flex:none}
-.qr-code{align-self:center;image-rendering:pixelated;max-width:min(18em,95%);max-height:40vh;object-fit:contain}
+.qr-code{align-self:center;max-width:min(18em,95%);max-height:40vh;object-fit:contain}
 #surface:has(.feishu-connect)>.chat-bar,
 .conversation:has(.feishu-connect)>:not(:has(.feishu-connect)){display:none}
 .conversation>.vbox:has(>.feishu-connect){margin-block:auto}
-.feishu-connect{display:flex;align-items:center;justify-content:center;gap:clamp(1em,4vw,3em);margin-inline:auto;max-width:100%}
-.feishu-connect .qr-code{width:clamp(146px,min(31vw,41vh),244px);height:auto;max-width:44%;max-height:none;flex:none}
+.feishu-connect{display:flex;align-items:center;justify-content:center;gap:clamp(1em,4vw,3em);margin-inline:auto;max-width:calc(100% - 2 * var(--card-pad))}
+/* A phone needs about three pixels for a square. A long address has more of them and gets more room, as far as the window has it. */
+.feishu-connect .qr-code{--room:min(42vw,60vh);width:min(max(230px,3.2px * var(--squares)),var(--room));height:auto;max-width:none;max-height:none;flex:none;position:sticky;inset-block:0}
 .feishu-copy{width:23em;max-width:100%;line-height:1.55;gap:var(--card-pad)}
 .feishu-copy h1{font-size:1.34em;line-height:1.32}
 .feishu-copy .note-long{font-size:.94em}
 .feishu-copy .wizard-details>summary{color:var(--ink-accent);cursor:pointer}
 @media(max-width:550px) and (min-height:520px){
   .feishu-connect{flex-direction:column;text-align:center}
-  .feishu-connect .qr-code{width:min(48vw,33vh);max-width:80%}
+  .feishu-connect .qr-code{--room:min(78vw,48vh);position:static}
   .feishu-copy .wizard-details>summary{margin-inline:auto}
   .feishu-copy .controls{justify-content:center}
 }

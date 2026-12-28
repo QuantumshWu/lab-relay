@@ -5,8 +5,9 @@
    result of its step. Nothing here reads a meaning into it. The model judges whether it adds to the work, changes it,
    asks something or calls it off, and the turn goes on until everything it has read is answered. What comes too late for
    that is asked again on its own.
-3. Nothing interrupts the step under way. A tool gives its result. Only work that takes long comes back in between when
-   there is something new, and goes on meanwhile. The model waits for it again or ends it.
+3. No tool keeps the model waiting. It gives its result, or after ten seconds what there is of it, and the work goes on. The
+   model judges what comes next: go on with what it knows, wait again, say something, end it. Each further look comes when the
+   work has taken twice as long, or as soon as there is something new. The same holds for a sub-agent and its scripts.
 4. A card shows what the model says about its step and what the program knows for certain, nothing else.
 5. Without the computer that runs the models, or without its way to the model service, a turn waits. It goes on when that is back.
 
@@ -30,14 +31,14 @@ import urllib.request
 from . import attachments,audience,caller,delivery,feishu_actions as office,feishu_link,research
 
 log=logging.getLogger(__name__)
-LOOK=15  # Seconds that a step has to itself before new words come in between.
+LOOK=10  # Seconds that a step has to itself. Then the model has a look at it.
 NUMBER=itertools.count(1)
 WRITING={"answer":"正在写回答","shell":"正在写脚本","host":"正在写电脑上的命令","mcp":"正在准备电脑上的 MCP 操作","report":"正在写报告","instrument":"正在准备仪器操作","computer":"正在给电脑上的子 agent 写任务",
          "feishu":"正在准备飞书操作","reference":"正在查阅资料"}
 RUNNING={"lab_shell":"正在运行命令","lab_computer":"正在电脑上操作","lab_host":"正在等这台电脑的结果","lab_mcp":"正在用电脑上的 MCP","lab_instrument":"正在等仪器程序的结果",
-         "lab_report":"正在排版 PDF","lab_delegate":"子 agent 正在计算"}
-OUTSIDE={"lab_computer","lab_host","lab_mcp","lab_instrument"}  # They act on the PC itself. New words are read before they start.
-SECONDS={"seconds":{"type":"integer","description":"The longest time to wait for it here. After that it goes on under a task number."}}
+         "lab_report":"正在排版 PDF","lab_delegate":"子 agent 正在计算","lab_feishu":"正在进行飞书操作"}
+OUTSIDE={"lab_computer","lab_host","lab_mcp","lab_instrument"}  # They act on the PC itself.
+READ_FIRST={*OUTSIDE,"lab_feishu"}  # What they do cannot be undone. New words are read before they start.
 LONG=180  # Seconds. A script that may take longer shares its places with the work in the background, so that a short one finds room.
 BACKGROUND=set()
 WORK=contextvars.ContextVar("labtwin_work",default=None)  # The job that a thread works for.
@@ -395,9 +396,9 @@ class Job:
         self.ctx,self.kind,self.work,self.turn,self.slots=dict(ctx),kind,work,turn,slots
         self.m,self.mid=m,m.mid if m else ""  # The message it is for.
         self.target=delivery.background_target(ctx)
-        self.state,self.created="待运行",int(time.time())
+        self.state,self.created,self.began="待运行",int(time.time()),time.monotonic()
         self.words=[]  # For a helper at work. None: it has written its last step.
-        self.now={}  # What it has said, and what it does.
+        self.now={}  # What it has said, what it does, and the script it runs.
         self.read=""  # What of it the main agent knows.
         self.result=None
         self.taken=self.delivered=self.over=self.ending=False
@@ -415,7 +416,7 @@ class Job:
     def start(self):
         with office.LOCK:
             if self.state!="待运行":return
-            self.state="排队中" if self.slots else "运行中"
+            self.state,self.began="排队中" if self.slots else "运行中",time.monotonic()
         # The identity of the sender travels with the context, never with an argument of the model.
         threading.Thread(target=contextvars.copy_context().run,args=(self.run,),daemon=True).start()
 
@@ -497,9 +498,9 @@ class Job:
         if beside:=besides([r]):said+="\n"+beside
         if left:=r.get("left_on_this_pc"):said+=f"\n还有 {left['files']} 个文件没有发过来，在这台电脑的 {r.get('folder')}"
         if r.get("not_received"):said+="\n这些文件没有收下，还在这台电脑的 "+str(r.get("folder"))+"："+"、".join(r["not_received"])
-        if self.kind=="lab_computer" and self.state=="运行中":
-            with contextlib.suppress(Exception):
-                said="\n".join(research.post("live",{"op":"pc","token":"0"*32},4)["pc"].get(self.id,{}).get("words") or [])
+        if self.state=="运行中":
+            now=shown(self)
+            said="\n".join(now.get("words") or []) or str(now.get("output") or "")
         if r.get("warning"):said+="\n"+str(r["warning"])
         return {"task":self.id,"state":self.state,"created":self.created,"status":r.get("status"),"files":r.get("files") or [],
                 "output":research.clip(office.redact(said),6000).replace("MEDIA:","MEDIA："),"delivered":self.delivered}
@@ -630,43 +631,59 @@ def ended(turn,job=None):
     return {"finished":out} if out else {}
 
 
+def shown(job):
+    """What is known of work that still runs: the end of what its script has printed (runner.py, machine.rs), or what a sub-agent has
+    said and does."""
+    try:pc=research.post("live",{"op":"pc","token":"0"*32},4)["pc"]
+    except Exception:pc={}
+    return {**job.now,**(pc.get(job.now.get("script") or job.id) or {})}
+
+
 def so_far(job):
-    """How far it is, for the main agent that waits for it: what a sub-agent has said since the last look and does now, and the end
-    of what a script on the PC has printed."""
+    """How far it is, for whoever waits for it. Of the words of a sub-agent only what is new since the last look."""
     if job.done.is_set():return {}
-    past={"seconds":int(time.time())-job.created,**({"queued":True} if job.state=="排队中" else {})}
-    if job.kind in ("lab_host","lab_instrument"):
-        try:return {**past,"output":office.redact(research.post("live",{"op":"pc","token":"0"*32},4)["pc"].get(job.id,{}).get("output") or "")}
-        except Exception:return past
-    if job.kind not in ("lab_delegate","lab_computer"):return past
-    try:pc=job.now if job.kind=="lab_delegate" else research.post("live",{"op":"pc","token":"0"*32},4)["pc"].get(job.id) or {}
-    except Exception:return past
-    said=office.redact("\n".join(pc.get("words") or []))
-    new=said.removeprefix(job.read) if said.startswith(job.read) else said  # The model has read the rest already.
+    now=shown(job)
+    said=office.redact("\n".join(now.get("words") or []))
+    new=said.removeprefix(job.read) if said.startswith(job.read) else said
     job.read=said
-    return {**past,"said":new.strip()[-4000:],"doing":office.redact(str(pc.get("doing") or ""))[:600]}
+    known={"said":new.strip()[-4000:],"doing":office.redact(str(now.get("doing") or ""))[:600],"output":office.redact(str(now.get("output") or ""))}
+    return {"seconds":int(time.monotonic()-job.began),**({"queued":True} if job.state=="排队中" else {}),
+            **({k:v for k,v in known.items() if v} or {"output":""})}
 
 
-def wait(job,turn,most=float("inf")):
-    """The result. Work that takes long comes back in between if there is something new, and goes on. `most`: the model wants to
-    have a look after so many seconds."""
-    if job.state=="待运行" and job.kind in OUTSIDE:
+def watch(job,over,news,most=None):
+    """Waits until the work is done, and at first for LOOK seconds at the longest, then for as long as it has taken already. `most`:
+    the model has said for how many seconds. `news`: something else that whoever waits has to know. `over`: nobody waits any more."""
+    job.start()
+    now=time.monotonic()
+    until=now+(max(LOOK,now-job.began) if most is None else most)
+    while not job.done.wait(.25):
+        now=time.monotonic()
+        if over() or now>=until or now-job.began>LOOK and news():return False
+    return True
+
+
+GOES_ON="它还在继续，没有受影响，不用再启动一次。已经够用就接着往下做。还要它的结果，用 lab_task 的 wait。不再需要，用 drop 结束它和它启动的程序。"
+
+
+def wait(job,turn,most=None):
+    """The result for the main agent, or how far it is."""
+    if job.state=="待运行" and job.kind in READ_FIRST:
         look_again(turn)
         if fresh(turn):return {"held":job.id,"note":"还没有开始，因为发言人又写了话，或者改了、撤回了消息。这一步仍然要做，就用 wait 开始并等结果。要改就另写一步。"}
-    job.start()
-    began=looked=time.monotonic()
-    while not job.done.wait(.25):
-        if turn.cancelled:return {"error":"任务已停止。"}
-        took=time.monotonic()-began
+    looked=time.monotonic()
+    def news():
+        nonlocal looked
         if time.monotonic()-looked>2*LOOK:
             look_again(turn)
             looked=time.monotonic()
-        # A calculation is looked after now and then. What works on the PC can take hours.
-        if took>600 and job.kind not in OUTSIDE or took>=most or took>LOOK and (fresh(turn) or any(j is not job and j.done.is_set() and not j.taken for j in own(turn))):
-            return {"running":job.id,**so_far(job),**ended(turn,job),"note":"它还在运行，没有受影响。用 wait 继续等结果，不要重复启动。确定不再需要时，用 drop 结束它。"}
-    job.taken=True
-    job.result=office.fitting(job.result)
-    return {**job.result,**ended(turn,job)}
+        return fresh(turn) or any(j is not job and j.done.is_set() and not j.taken for j in own(turn))
+    if watch(job,lambda:turn.cancelled,news,most):
+        job.taken=True
+        job.result=office.fitting(job.result)
+        return {**job.result,**ended(turn,job)}
+    if turn.cancelled:return {"error":"任务已停止。"}
+    return {"running":job.id,**so_far(job),**ended(turn,job),"note":GOES_ON}
 
 
 def focus(turn):
@@ -676,9 +693,9 @@ def focus(turn):
     return turn.at(turn.to)
 
 
-def limit(seconds):
-    """How long the model wants to wait. With 0 it only has a look."""
-    return max(1,seconds) if isinstance(seconds,(int,float)) and not isinstance(seconds,bool) and seconds>=0 else float("inf")
+def chosen(seconds):
+    """For how long the model wants to wait, if it has said so. With 0 it only has a look."""
+    return max(1,seconds) if isinstance(seconds,(int,float)) and not isinstance(seconds,bool) and seconds>=0 else None
 
 
 def patient(kind,handler):
@@ -690,12 +707,19 @@ def patient(kind,handler):
             if not turn:return handler(args,**kwargs)
             if turn.cancelled:return office.encode({"error":"任务已停止。"})
             m=focus(turn)
-            given=dict(args);seconds=given.pop("seconds",None)
-            slots=office.BACKGROUND_SLOTS if kind=="lab_shell" and limit(given.get("timeout") or LONG)>LONG else None
-            about=next((given[k] for k in ("task","command","request","source") if isinstance(given.get(k),str)),"")
-            return office.encode(wait(Job(ctx,kind,lambda job:handler(given,job=job,**kwargs),turn,slots,m=m,about=about),turn,limit(seconds)))
+            slots=office.BACKGROUND_SLOTS if kind=="lab_shell" and (chosen(args.get("timeout")) or LONG)>LONG else None
+            about=next((args[k] for k in ("task","command","request","source") if isinstance(args.get(k),str)),"")
+            return office.encode(wait(Job(ctx,kind,lambda job:handler(args,job=job,**kwargs),turn,slots,m=m,about=about),turn))
         except office.Problem as e:return office.encode({"error":str(e)})
     return functools.wraps(handler)(call)
+
+
+def drop(job):
+    job.end()
+    if job.state=="运行中" and not job.done.wait(20):
+        return {"running":job.id,"note":"已经要求结束，电脑还没有确认它停下。用 wait 等确认，确认之前不要说已经停了。"}
+    # What was done on the PC before that stays done.
+    return {"ended":job.id,**(job.result or {} if job.kind in OUTSIDE else {})}
 
 
 def ask_job(op,ctx,task,text="",seconds=None):
@@ -703,12 +727,7 @@ def ask_job(op,ctx,task,text="",seconds=None):
     job=office.job_of(ctx,task)
     m=focus(turn) if turn else None
     if op!="wait" and job.kind in OUTSIDE and m and m.quiet:raise office.Problem("这条消息没有让你做事，不能为它改动电脑上的任务。")
-    if op=="drop":
-        job.end()
-        if job.state=="运行中" and not job.done.wait(20):
-            return {"running":job.id,"note":"已经要求结束，电脑还没有确认它停下。用 wait 等确认，确认之前不要说已经停了。"}
-        # What was done on the PC before that stays done.
-        return {"ended":job.id,**(job.result or {} if job.kind in OUTSIDE else {})}
+    if op=="drop":return drop(job)
     if op=="tell":
         if job.kind not in ("lab_delegate","lab_computer") or job.done.is_set():raise office.Problem("只有还在运行的子 agent 能收到补充。")
         if not isinstance(text,str) or not 0<len(text.strip())<=20000:raise office.Problem("请写明要补充的内容。")
@@ -718,13 +737,13 @@ def ask_job(op,ctx,task,text="",seconds=None):
             with office.LOCK:
                 if job.words is None:raise office.Problem("它刚刚写完最后一步，收不到补充了。用 wait 取结果，再决定要不要另派。")
                 job.words.append(text)
-        return {"told":job.id,"note":"它会在下一步看到。用 wait 继续等结果。"}
+        return {"told":job.id,"note":"它会在下一步看到。"}
     if not turn:return job.view()
     job.turn=turn
     if not m.quiet and job.m is not m:
         job.m,job.mid=m,m.mid  # Its result is for somebody who waits for it.
         if job.noted:remember(job)
-    return wait(job,turn,limit(seconds))
+    return wait(job,turn,chosen(seconds))
 
 
 def answer(args,**kwargs):

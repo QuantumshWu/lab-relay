@@ -110,12 +110,13 @@ pub(crate) fn run_job(id:&str,req:&Value,given_up:&AtomicBool,preview:&dyn Fn(Va
     }
     cmd.args(["--entrypoint","/usr/bin/timeout",&image_id,"-k","5",&(seconds+180).to_string(),
               "/usr/bin/python3","-IBS","/opt/labrelay/root/runner.py"]);
-    let data=json!({"timeout":seconds,"command":program}).to_string();
+    let data=json!({"timeout":seconds,"command":program,"shows":true}).to_string();
     let (r,mut w)=std::io::pipe().map_err(|_|"无法准备任务输入。")?;
     thread::spawn(move||{let _=w.write_all(data.as_bytes());});
     // docker run ends by itself once its container is gone. As long as there is none yet, it is tried again.
     let mut tried:Option<Instant>=None;
-    let result=watched(&mut cmd,seconds+210,Stdio::from(r),900_000,&mut||{
+    let result=watched(&mut cmd,seconds+210,Stdio::from(r),900_000,&mut|news|{
+        if let Some(news)=news{preview(json!({"shown":news["shown"]}))}
         if !given_up.load(Ordering::Acquire)||tried.is_some_and(|t|t.elapsed()<Duration::from_secs(1)){return}
         let _=hidden(cli(&target.exe).args(["rm","-f",&name]),20);
         tried=Some(Instant::now());

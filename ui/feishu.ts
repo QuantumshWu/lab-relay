@@ -3,13 +3,15 @@ import {el,info,note,words,wrap} from "./view.js"
 
 export type Invitation={name:string;url:string;expires:string;phone?:string}
 
-function code(value:string,alt:string,kind:"organization"|"application"){
-  const matrix=qr(0,"M")
+function code(value:string,alt:string,kind:"organization"|"application"|"permission"){
+  // The list of permissions makes a long address. The lowest correction keeps the squares large, nothing covers a screen.
+  const matrix=qr(0,"L")
   matrix.addData(value)
   matrix.make()
   const image=el("img","qr-code "+kind+"-qr")
   image.alt=alt
   image.draggable=false
+  image.style.setProperty("--squares",String(matrix.getModuleCount()+8))
   // Four quiet modules on every edge. Render locally, without a QR service.
   image.src=matrix.createDataURL(6,24)
   return image
@@ -70,10 +72,17 @@ export function applicationPanel(value:string,organization?:string){
     if(url.protocol!=="https:"||!["open.feishu.cn","accounts.feishu.cn"].includes(url.host)||url.username||url.password)throw Error()
     const result=panel("创建飞书机器人",
       words(organization?"切换到 "+organization+"，再用飞书扫码授权。":"请用飞书扫码，核对机构并确认创建应用。"),
-      note("在手机上确认后，这里会自动继续。"))
+      note("需要的权限已经选好，会一起开通。在手机上确认后，这里会自动继续。"))
     result.prepend(code(value,"飞书新应用授权二维码","application"))
     return result
   }catch{
     return panel("创建飞书机器人",info("无法显示飞书授权码，请先停止任务并核对应用状态。",true))
   }
+}
+
+/** What a robot still lacks. The phone that created it has the right account, whoever is signed in to the browser of this computer. */
+export function permissionPanel(value:string,title:string,...items:HTMLElement[]){
+  const result=panel(title,...items)
+  result.prepend(code(value,"飞书权限申请二维码","permission"))
+  return result
 }

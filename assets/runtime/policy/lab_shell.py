@@ -29,7 +29,7 @@ def clip(text,limit):
 def run(args, **kwargs):
     """Run a command in the work container and wait for its result. Everybody uses this one way: the model, a helper,
     a report, !run and background work."""
-    from . import delivery, feishu_actions, research
+    from . import delivery, feishu_actions, live, research
     try:
         ctx=kwargs.get("ctx")
         if ctx is None:ctx=feishu_actions.identity()
@@ -47,8 +47,9 @@ def run(args, **kwargs):
             client.sendall((json.dumps(request,ensure_ascii=False)+"\n").encode("utf8"))
             with client.makefile("rb") as stream:
                 uid=json.loads(stream.readline(4096))["uid"]
+        job=live.WORK.get()  # What the script prints on the way is shown under this number (live.shown).
         result=research.post("job",{"command":args["command"],"scope":scope,"actor":actor,
-            "private":private,"uid":uid,"timeout":seconds},seconds+1200)
+            "private":private,"uid":uid,"timeout":seconds,"task":job.id if job else ""},seconds+1200)
         result["files"]=[path.removeprefix("/workspace/") for path in result.pop("artifacts",None) or []]
         warning=result.pop("artifact_warning",None)
         if warning:result["warning"]=warning
@@ -200,7 +201,7 @@ def register(ctx):
               "description":"Run Linux Bash with the authenticated sender's rights. Owner-level callers can maintain Hermes and persist system changes. All roles apply in DMs and group mentions. Use relative paths or $LABTWIN_WORKSPACE. Save deliverables directly under $LABTWIN_OUTPUT_DIR, they come back as files. No Windows shell or gateway credentials.",
               "parameters":{"type":"object","properties":{
                   "command":{"type":"string","description":"Complete Bash program."},
-                  "timeout":{"type":"integer","minimum":1,"maximum":3600,"description":"Seconds. Default 180."},**work.SECONDS
+                  "timeout":{"type":"integer","minimum":1,"maximum":3600,"description":"Seconds. Default 180."}
               },"required":["command"]}}
     ctx.register_tool(name="lab_shell",toolset="lab_shell",schema=schema,handler=work.patient("lab_shell",run),
                       check_fn=lambda: True,default_platforms=("feishu",))

@@ -1,15 +1,20 @@
 """One-click update in the packaged UI, with an in-memory stand-in for Rust."""
+import io
 from pathlib import Path
+from PIL import Image
 from playwright.sync_api import sync_playwright
+import zxingcpp
 root=Path(__file__).resolve().parents[1]
 STUB=r"""window.requests=[];window.release={version:"9.9.9",available:false,detail:"已是最新版本。"}
 const bot=(id,name,more)=>({id,name,users:["ou_one"],appReady:true,configReadable:true,runtimeCurrent:!!more?.now,behind:!more?.now,permitted:true,version:1,...more})
 window.bots=[bot("bot-a","甲"),bot("bot-b","乙"),bot("bot-c","丙",{now:true}),bot("bot-d","草稿",{appReady:false})]
+const lacks=args=>{const left=window.needs?.[args?.id]??0,review=window.review?.includes(args?.id)
+  return {left,note:review?"正在等管理员审核。":"",url:left&&!review?"https://open.feishu.cn/page/scope-apply?clientID="+args.id:null,opened:args?.open===true}}
 window.ipc={postMessage(raw){
   const {op,seq,args}=JSON.parse(raw);requests.push({op,args})
   const values={list:bots,localRobots:[],models:[],agentLast:null,discoverMaterials:{items:[]},materials:[],knowledgeOpen:{topics:[]},checkUpdate:release,
     installUpdate:window.blocked?{version:release.version,detail:"没有权限替换当前程序。",path:"C:/updates/LabTwin.exe"}:{version:release.version,installed:true},
-    agentDiscover:[{kind:"codex",version:"1",available:true,path:"C:/codex.exe"}],updateRobot:{changed:true,reach:window.reach?.[args?.id]??0},probe:{installed:true,engine:!window.asleep,compose:true,detail:"等待 Docker 启动。"},permissions:{left:window.needs?.[args?.id]??0,declared:false,note:"",opened:args?.open===true}}
+    agentDiscover:[{kind:"codex",version:"1",available:true,path:"C:/codex.exe"}],updateRobot:{changed:true,reach:window.reach?.[args?.id]??0},probe:{installed:true,engine:!window.asleep,compose:true,detail:"等待 Docker 启动。"},permissions:lacks(args)}
   if(op==="prepareEnvironment")setTimeout(()=>window.asleep=false,300)
   const error=op==="updateRobot"&&args.id==="bot-b"?"文件被占用。":op==="checkUpdate"&&window.offline?"无法连接 GitHub。":undefined
   if(op==="updateRobot"&&!error)Object.assign(bots.find(b=>b.id===args.id),{runtimeCurrent:true,behind:false})
@@ -28,7 +33,7 @@ with sync_playwright() as playwright:
         page.add_init_script(STUB+extra)
         if not hash:page.add_init_script("if(!window.keep)for(const b of bots)Object.assign(b,{runtimeCurrent:true,behind:false})")
         page.goto((root/"build/web/index.html").as_uri()+hash)
-        page.get_by_role("button",name="管理",exact=True).wait_for()
+        page.locator(".manage-local").wait_for()
         if not hash and "keep" not in extra:page.wait_for_function("requests.some(r=>r.op==='checkUpdate')")
         page.wait_for_timeout(120)
         return page
@@ -36,6 +41,7 @@ with sync_playwright() as playwright:
     newer="release.available=true;release.detail='发现新版本 v9.9.9，已验证发布者签名。';"
     offer=lambda page:page.get_by_role("button",name="更新到 v9.9.9",exact=True)
     shot=lambda page,name:page.screenshot(path=root/"build"/f"update-{name}.png")
+    read=lambda page:[r.text for r in zxingcpp.read_barcodes(Image.open(io.BytesIO(page.screenshot())))]
 
     # Nothing new, or GitHub out of reach: the window stays as it was.
     for extra in ("","window.offline=true;"):
@@ -108,19 +114,28 @@ with sync_playwright() as playwright:
     everything.click();page.get_by_text("「甲」用的是更新的 v99.0.0，这样会退回旧版。",exact=False).wait_for();shot(page,"older")
     page.close()
 
-    # Both robots lack permissions this version needs: each page opens once by itself, in one dialog. Put off, the button
-    # stays with the robot until everything is granted, and then the dialog closes by itself.
+    # Both robots lack permissions this version needs. One dialog shows a code for the phone, one robot after the other. The browser
+    # of this computer is only opened on request. Put off, the button stays with the robot until everything is granted, and then the
+    # dialog closes by itself.
     both="window.needs={'bot-a':2,'bot-e':1};bots[1]=bot('bot-e','戊',{permitted:false});bots[0].permitted=false;"
     page=start(both,hash="#updated")
-    page.get_by_text("还差 2 项。已在浏览器打开申请页。",exact=True).wait_for();shot(page,"permit")
-    assert page.locator("dialog[open]").count()==1 and page.get_by_text("还差 1 项。已在浏览器打开申请页。",exact=True).count()==1
-    assert calls(page,"permissions")==[{"id":"bot-a","open":True},{"id":"bot-e","open":True}]
+    page.get_by_text("还差 2 项。",exact=True).wait_for();shot(page,"permit")
+    assert page.locator("dialog[open]").count()==1 and page.get_by_text("还差 1 项。",exact=True).count()==1
+    assert calls(page,"permissions")==[{"id":"bot-a","open":False},{"id":"bot-e","open":False}]
+    assert read(page)==["https://open.feishu.cn/page/scope-apply?clientID=bot-a"]
+    page.get_by_role("button",name="在电脑上打开",exact=True).click();page.wait_for_function("requests.some(r=>r.op==='permissions'&&r.args.open)")
+    assert calls(page,"permissions")[-1]=={"id":"bot-a","open":True}
+    # An administrator has the first one now: the next robot has its turn.
+    page.evaluate("window.review=['bot-a']");page.get_by_text("扫码开通「戊」的权限",exact=True).wait_for(timeout=15000);shot(page,"permit-next")
+    page.get_by_text("还差 2 项。正在等管理员审核。",exact=True).wait_for()
+    assert read(page)==["https://open.feishu.cn/page/scope-apply?clientID=bot-e"]
+    page.evaluate("window.review=[]")
     page.get_by_role("button",name="以后再说",exact=True).click()
     page.get_by_text("机器人 甲、戊 已换成新版。",exact=False).wait_for()
     again=page.get_by_role("button",name="开通新权限",exact=True);again.wait_for();shot(page,"permit-later")
     again.click();page.get_by_text("还差 2 项。",exact=False).wait_for()
     page.evaluate("window.needs={}")
-    page.get_by_role("button",name="打开申请页",exact=True).click()
+    page.get_by_role("button",name="在电脑上打开",exact=True).click()
     page.wait_for_function("!document.querySelector('dialog[open]')");again.wait_for(state="hidden")
     # The window's X closes the dialog, asks for no other robot and then ends the program.
     page.close();page=start(both,hash="#updated")
@@ -128,6 +143,46 @@ with sync_playwright() as playwright:
     page.evaluate("window.tryClose()");page.wait_for_function("requests.some(r=>r.op==='exit')")
     assert len(calls(page,"permissions"))==seen
     page.close()
+
+    # Feishu does not take a robot any more. It is said at the update, before anything is restarted or asked for. The robot goes after
+    # a yes, or stays, and then no page of an application is opened that is not there.
+    gone="""window.needs={'bot-a':2};bots.splice(1);bots[0].permitted=false;const first=window.ipc.postMessage;window.why="飞书不接受这个应用：app has been deleted。"
+window.ipc={postMessage(raw){const {op,seq,args}=JSON.parse(raw),answer=value=>{requests.push({op,args});setTimeout(()=>window.deliver({seq,value}))}
+  const row={...bots[0],bound:true,feishuName:"甲"}
+  if(op==="standing"){if(bots[0])bots[0].refused=window.why;return answer({name:"甲",refused:window.why})}
+  if(op==="status")return answer({running:true,stopped:false,modelOnline:true,workRunning:true,feishu:"connected",refused:bots[0]?.refused,detail:"运行中。"})
+  if(op==="localRobots")return answer(bots.length?[row]:[])
+  if(op==="robotRemovalPreview")return answer({...row,ticket:"t",containers:2,volumes:1,networks:1,running:true})
+  if(op==="removeLocalRobot"){bots.splice(0);return answer({})}
+  if(op==="draft")return answer({id:"bot-new",name:""})
+  first(raw)}}
+"""
+    for keep in (False,True):
+        page=start(gone,hash="#updated-all")
+        page.get_by_text("「甲」收不到飞书消息",exact=True).wait_for();shot(page,"refused")
+        assert not calls(page,"updateRobot") and not calls(page,"permissions")
+        if keep:
+            page.get_by_role("button",name="先留着",exact=True).click()
+            page.get_by_text("机器人 甲 已换成新版。",exact=False).wait_for()
+            assert calls(page,"updateRobot")==[{"id":"bot-a"}] and page.locator("dialog[open]").count()==0
+            page.get_by_text("「甲」收不到飞书消息。",exact=False).wait_for()
+            assert page.get_by_role("button",name="开通新权限",exact=True).count()==0 and not page.evaluate("bots[0].permitted");shot(page,"refused-kept")
+            page.get_by_role("button",name="管理 · 飞书不接受此应用",exact=True).click()
+            dialog=page.locator("dialog[open]");dialog.get_by_text("运行中 · 收不到飞书消息",exact=True).wait_for();shot(page,"refused-manage")
+            assert dialog.get_by_role("button",name="Owner",exact=False).count()==0
+            # Once Feishu takes it again, the next look says so.
+            page.evaluate("window.why=undefined");dialog.get_by_role("button",name="刷新",exact=True).click()
+            dialog.get_by_text("运行中 · 飞书已连接 · 模型已连接",exact=True).wait_for()
+            dialog.get_by_role("button",name="Owner",exact=False).wait_for()
+        else:
+            page.get_by_role("button",name="删除本地实例",exact=True).click()
+            page.get_by_text("同时移除 2 个容器",exact=False).wait_for()
+            assert not calls(page,"removeLocalRobot")
+            page.get_by_role("button",name="确认删除",exact=True).click()
+            page.wait_for_function("requests.some(r=>r.op==='removeLocalRobot')&&!document.querySelector('dialog[open]')")
+            assert calls(page,"removeLocalRobot")==[{"id":"bot-a","ticket":"t","confirmed":True}] and not calls(page,"updateRobot")
+            page.get_by_text("已更新到 v",exact=False).wait_for();shot(page,"refused-gone")
+        assert not calls(page,"permissions");page.close()
 
     # Docker that only takes its time is not one that is off. The list looks again by itself.
     slow="""const send=window.ipc.postMessage;window.docker=""

@@ -3,6 +3,7 @@ from pathlib import Path
 import sys
 import types
 import unittest
+from unittest import mock
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/"native/src"))
@@ -128,5 +129,34 @@ class Contacts(unittest.TestCase):
         data=api.roster(get,[],query="final")
         self.assertFalse(data["partial"])
         self.assertEqual([u["id"] for u in data["users"]],["ou_last"])
+
+    def test_feishu_says_itself_that_it_does_not_take_the_application(self):
+        """A deleted application keeps its long connection. Only these answers tell."""
+        def reply(status,**answer):
+            def bad():raise api.requests.HTTPError(str(status))
+            return types.SimpleNamespace(status_code=status,json=lambda:answer,raise_for_status=bad)
+        def asked(*answers,**how):
+            left=list(answers)
+            class Session:
+                __enter__=lambda s:s
+                __exit__=lambda s,*a:None
+                mount=lambda s,*a:None
+                post=get=lambda s,*a,**k:left.pop(0)
+            with mock.patch.object(api.requests,"Session",Session), \
+                 mock.patch.object(api,"dotenv_values",lambda *a,**k:{"FEISHU_APP_ID":"cli_x","FEISHU_APP_SECRET":"y"}):
+                return api.fetch(**how)
+        def why(*answers,**how):
+            with self.assertRaises(api.Refused) as e:asked(*answers,**how)
+            return str(e.exception)
+        signed=reply(200,code=0,tenant_access_token="t")
+        gone=reply(200,code=10217,msg="app has been deleted")
+        self.assertEqual(why(gone,bot_name=True),"app has been deleted")
+        self.assertEqual(why(gone),"app has been deleted")
+        self.assertEqual(asked(signed,reply(200,code=0,bot={"app_name":"甲","activate_status":2}),bot_name=True),{"name":"甲"})
+        self.assertEqual(why(signed,reply(200,code=0,bot={"app_name":"甲","activate_status":1}),bot_name=True),"已停用")
+        self.assertEqual(why(signed,reply(400,code=99991662,msg="app not in use"),bot_name=True),"app not in use")
+        # A server that is down or overloaded has said nothing about the application.
+        for busy in (reply(503),reply(429,code=99991400,msg="request trigger frequency limit")):
+            with self.assertRaises(api.requests.HTTPError):asked(busy,bot_name=True)
 
 if __name__=="__main__":unittest.main(verbosity=2)

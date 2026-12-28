@@ -3,7 +3,7 @@
 pub(crate) mod image_cleanup;
 use crate::{workspace,image,model::Seen};
 use serde_json::{json, Value};
-use std::io::Read;
+use std::io::{BufRead,Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
@@ -66,15 +66,29 @@ fn drain_capped(mut pipe: impl Read,cap:usize) -> std::io::Result<(String, bool)
 }
 
 fn hidden(cmd:&mut Command,seconds:u64)->Res<Capture>{captured(cmd,seconds,Stdio::null(),LIMIT)}
-fn captured(cmd:&mut Command,seconds:u64,stdin:Stdio,cap:usize)->Res<Capture>{watched(cmd,seconds,stdin,cap,&mut||{})}
-/// `look` is called again and again until the program has ended.
-fn watched(cmd:&mut Command,seconds:u64,stdin:Stdio,cap:usize,look:&mut dyn FnMut())->Res<Capture>{
+fn captured(cmd:&mut Command,seconds:u64,stdin:Stdio,cap:usize)->Res<Capture>{watched(cmd,seconds,stdin,cap,&mut|_|{})}
+/// What a program writes beside its result. A line of JSON that begins with `shown` is news on the way (runner.py). The rest is kept.
+fn listen(pipe:impl Read,tell:std::sync::mpsc::Sender<Value>)->std::io::Result<(String,bool)>{
+    let (mut pipe,mut kept,mut truncated)=(std::io::BufReader::new(pipe),Vec::new(),false);
+    loop{
+        let mut line=Vec::new();
+        if pipe.by_ref().take(LIMIT as u64).read_until(b'\n',&mut line)?==0{break}
+        if line.starts_with(br#"{"shown""#)&&let Ok(news)=serde_json::from_slice::<Value>(&line){let _=tell.send(news);continue}
+        let n=line.len().min(LIMIT-kept.len());
+        kept.extend_from_slice(&line[..n]);
+        truncated|=n<line.len();
+    }
+    Ok((String::from_utf8_lossy(&kept).into_owned(),truncated))
+}
+/// `look` is called again and again until the program has ended, with the last news there is.
+fn watched(cmd:&mut Command,seconds:u64,stdin:Stdio,cap:usize,look:&mut dyn FnMut(Option<Value>))->Res<Capture>{
     let mut child = os::quiet(cmd).stdin(stdin).stdout(Stdio::piped()).stderr(Stdio::piped())
         .spawn().map_err(|_| "无法启动 Docker Desktop 命令行。")?;
     let stdout = child.stdout.take().ok_or("未能建立 Docker 输出通道。")?;
     let stderr = child.stderr.take().ok_or("未能建立 Docker 诊断通道。")?;
     let out = thread::spawn(move || drain_capped(stdout,cap));
-    let err = thread::spawn(move || drain(stderr));
+    let (tell,news)=std::sync::mpsc::channel();
+    let err = thread::spawn(move || listen(stderr,tell));
     let began = Instant::now();
     let status = loop {
         if let Some(status) = child.try_wait().map_err(|_| "无法读取 Docker 退出状态。")? { break status; }
@@ -83,7 +97,7 @@ fn watched(cmd:&mut Command,seconds:u64,stdin:Stdio,cap:usize,look:&mut dyn FnMu
             let _ = child.wait();
             return Err(LATE.into());
         }
-        look();
+        look(news.try_iter().last());
         thread::sleep(Duration::from_millis(70));
     };
     // A detached helper might still hold a pipe even after docker.exe exited.
@@ -562,17 +576,31 @@ pub fn directory_request(id:&str,request:&Value)->Res<Value>{
     directory_read(id,false,term)
 }
 
-pub fn refresh_bot_name(id:&str)->Res<Value>{
+/// What Feishu says about the robot's application now: its name, or in `refused` why it does not take it any more.
+/// The long connection stands even for a deleted application, so the robot looks fine and only this answer tells.
+/// It stays with the robot until the next one.
+pub fn standing(id:&str)->Res<Value>{
     let dir=workspace::path_for(id)?;
     workspace::audience_portal(id,"appOwner")?;
     let mut cmd=lookup_command(id)?;
     let r=hidden(cmd.arg("--name"),15)?;
     if !r.success()||r.truncated{return Err("飞书名称暂时无法刷新，保留上次名称。".into())}
     let data:Value=serde_json::from_str(&r.out).map_err(|_|"飞书名称无效。")?;
-    let name=workspace::display_name(&data["name"]).ok_or("未获得飞书名称。")?;
-    let result=json!({"name":name});
-    workspace::replace(&dir,&workspace::child(&dir,"state/.labtwin-name.json")?,result.to_string().as_bytes())?;
+    let why=refusal(&data);
+    let name=workspace::display_name(&data["name"]).or_else(||why.as_ref().and_then(|_|workspace::bot_name(&dir)));
+    if name.is_none()&&why.is_none(){return Err("未获得飞书名称。".into())}
+    let result=json!({"name":name,"refused":why});
+    workspace::replace(&dir,&workspace::child(&dir,workspace::STANDING)?,result.to_string().as_bytes())?;
     Ok(result)
+}
+/// Feishu's own reason, in one sentence.
+fn refusal(data:&Value)->Option<String>{
+    let why:String=data["refused"].as_str()?.chars().filter(|c|!c.is_control()).take(200).collect();
+    Some(format!("飞书不接受这个应用：{}。",why.trim().trim_end_matches(['.','。'])))
+}
+/// For whoever has just failed with Feishu: whether it is the application itself.
+pub fn refused(id:&str)->Option<String>{
+    standing(id).ok()?["refused"].as_str().map(str::to_owned)
 }
 fn lookup_command(id:&str)->Res<Command>{
     let target=Target{exe:executable().ok_or(NOT_INSTALLED)?,root:workspace::path_for(id)?,project:format!("labrelay-{id}")};
@@ -608,6 +636,7 @@ fn directory_read(id:&str,tenant_only:bool,term:&str)->Res<Value>{
     };
     if !r.success()||r.truncated{return Err("读取飞书成员和群组失败，请检查网络及应用通讯录权限。".into())}
     let data:Value=serde_json::from_str(&r.out).map_err(|_|"目录响应无效。")?;
+    if let Some(why)=refusal(&data){return Err(why)}
     if !data["users"].is_array()||!data["groups"].is_array()||!data["tenant"].is_string(){return Err("未能核对飞书机构。".into())}
     Ok(data)
 }
@@ -987,6 +1016,7 @@ pub fn handle(op:&str, args:&Value) -> Res<Value> {
             v["workRunning"]=json!(project.work.as_ref().is_some_and(|v|v.state=="running"));
             v["modelOnline"]=json!(crate::model::online(id));
             v["busy"]=json!(busy(&target.root));
+            v["refused"]=json!(workspace::refused(&target.root));
             if let Some(c)=current.as_ref(){
                 let link=link_status(&target,id,c);
                 v["feishu"]=link["feishu"].clone();
@@ -1060,6 +1090,14 @@ mod tests {
     use super::*;
 
     const ROOT:&str = if cfg!(windows){r"C:\实验室\工作站 A\lin"}else{"/实验室/工作站 A/lin"};
+    #[test] fn news_on_the_way_is_taken_out_of_what_a_program_writes(){
+        let (tell,news)=std::sync::mpsc::channel();
+        let said="WARNING: a\n{\"shown\":{\"output\":\"第 1 点\\n\"}}\n{\"shown\": broken\nlast";
+        assert_eq!(listen(said.as_bytes(),tell).unwrap(),("WARNING: a\n{\"shown\": broken\nlast".to_owned(),false));
+        assert_eq!(news.try_iter().map(|v|v["shown"]["output"].clone()).collect::<Vec<_>>(),["第 1 点\n"]);
+        let (tell,_news)=std::sync::mpsc::channel();
+        assert!(matches!(listen(vec![b'x';LIMIT+1].as_slice(),tell),Ok((all,true)) if all.len()==LIMIT));
+    }
     #[test]
     fn image_accepts_both_docker_stores_and_rejects_swaps() {
         let c = image::channel().unwrap();
@@ -1072,6 +1110,11 @@ mod tests {
             assert!(check_runtime_identity(&row.replace("bundled-v1",""),&c).is_err());
         }
         assert!(check_runtime_identity(&format!("{prefix}sha256:{}", "a".repeat(64)),&c).is_err());
+    }
+    #[test] fn feishu_says_in_its_own_words_why_an_application_is_refused(){
+        assert_eq!(refusal(&json!({"refused":"app has been deleted"})).unwrap(),"飞书不接受这个应用：app has been deleted。");
+        assert_eq!(refusal(&json!({"refused":"已停用。\u{7}"})).unwrap(),"飞书不接受这个应用：已停用。");
+        assert!(refusal(&json!({"name":"甲"})).is_none());
     }
     #[test]
     fn download_handles_cached_layers_and_retries() {

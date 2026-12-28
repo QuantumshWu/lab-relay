@@ -553,7 +553,7 @@ fn supervise(mut cmd:Command,input:String,order:&Order,work:&Work,exit:&mut Valu
     let mut result=json!({"output":out,"stderr":err,"truncated":a||b});
     match status{
         Some(s)=>{*exit=json!(s.code());result["status"]=json!(s.code())}
-        None=>{result["stopped"]=json!(true);result["note"]=json!("已按要求停止。已经执行的部分不会撤销，请核对当前状态。")}
+        None=>{result["stopped"]=json!(true);result["note"]=json!("已按要求停止，它启动的程序也一起结束了。已经执行的部分不会撤销，请核对当前状态。")}
     }
     Ok(result)
 }

@@ -196,7 +196,7 @@ fn named(step:Value)->Value{
     let files:Vec<_>=step["files"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::trim)
         .filter(|s|!s.is_empty()).take(64).collect();
     let mut out=json!({"action":step["action"],"value":step["value"],"say":step["say"].as_str().unwrap_or("").trim(),"files":files,"to":addressee(&step)});
-    for key in ["seconds","limit"]{if step[key].is_u64(){out[key]=step[key].clone()}}
+    if step["limit"].is_u64(){out["limit"]=step["limit"].clone()}
     out
 }
 /// Whether nobody waits for this answer, so that it may be empty: the message was only overheard in a group, or its author has taken it back.

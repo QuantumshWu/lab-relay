@@ -134,31 +134,44 @@ class OnThePC(unittest.TestCase):
         gate.set()
         self.assertEqual(live.ask_job("wait",self.ctx,job.id)["report"],"测完了")
 
-    def test_the_main_agent_sees_what_its_script_has_printed_so_far(self):
+    def test_whoever_waits_sees_what_a_script_has_printed_so_far(self):
+        """On the PC, in the container, in the background: always the same."""
         gate=threading.Event();self.addCleanup(gate.set)
-        job=live.Job(self.ctx,"lab_host",lambda job:gate.wait(9) and '{"output":"3 点"}',self.turn,m=self.turn.first)
-        self.live["pc"]={job.id:{"output":"第 1 点\n第 2 点"}}
-        look=live.ask_job("wait",self.ctx,job.id,seconds=1)
-        self.assertEqual((look["running"],look["output"],look["seconds"]>=1),(job.id,"第 1 点\n第 2 点",True))
+        for kind in ("lab_host","lab_shell","background"):
+            with self.subTest(kind):
+                job=live.Job(self.ctx,kind,lambda job:gate.wait(9) and '{"output":"3 点"}',self.turn,m=self.turn.first)
+                self.assertEqual(live.ask_job("wait",self.ctx,job.id,seconds=1)["output"],"")
+                self.live["pc"]={job.id:{"output":"第 1 点\n第 2 点"}}
+                look=live.ask_job("wait",self.ctx,job.id,seconds=1)
+                self.assertEqual((look["running"],look["output"],look["seconds"]>=1),(job.id,"第 1 点\n第 2 点",True))
+                self.assertEqual(job.view()["output"],"第 1 点\n第 2 点")
 
     def test_files_of_the_chat_go_to_the_pc_with_a_script(self):
         self.files["a.csv"]=b"1,2"
         self.call("lab_host",command="Get-Content $env:LABTWIN_INPUT_DIR/a.csv",files=["a.csv"])
         self.assertEqual(list(self.sent[-1][0]["files"].values()),["MSwy"])
 
-    def test_a_tool_comes_back_when_the_main_agent_wants_it_and_its_work_goes_on(self):
+    def test_no_tool_keeps_the_model_waiting_and_its_work_goes_on(self):
+        """One rule for all of them. The first look comes soon, each further one when the work has taken twice as long."""
         gate=threading.Event();self.addCleanup(gate.set);given=[]
         def work(args,job=None):
             given.append(args);job.now={"words":["先写一个小程序。"],"doing":"python fit.py"}
-            return gate.wait(9) and '{"result":"拟合好了"}'
-        with patch.object(office,"identity",return_value=self.ctx):
-            began=time.monotonic();said=json.loads(live.patient("lab_delegate",work)({"agent":"claude","task":"拟合","seconds":1}))
-            self.assertTrue(time.monotonic()-began<4 and said["said"]=="先写一个小程序。" and said["doing"]=="python fit.py")
-            self.assertEqual(given,[{"agent":"claude","task":"拟合"}])
-            gate.set()
-            self.assertEqual(live.ask_job("wait",self.ctx,said["running"])["result"],"拟合好了")
-            # Without it the tool waits for the end.
-            self.assertEqual(json.loads(live.patient("lab_delegate",work)({"agent":"claude","task":"再来"}))["result"],"拟合好了")
+            return gate.wait(20) and '{"result":"拟合好了"}'
+        def took(ask):
+            began=time.monotonic();said=ask();return said if isinstance(said,dict) else json.loads(said),time.monotonic()-began
+        with patch.object(office,"identity",return_value=self.ctx),patch.object(live,"LOOK",.5),patch.object(live,"control",return_value={"to":0}):
+            for kind,tool in (*((k,live.patient(k,work)) for k in live.RUNNING if k!="lab_feishu"),("lab_feishu",office.tool)):
+                with self.subTest(kind),patch.object(office,"request",lambda a,ctx:gate.wait(20) and {"sent":True}):
+                    gate.clear();args={"request":'{"op":"send"}'} if kind=="lab_feishu" else {"task":"拟合"}
+                    said,first=took(lambda:tool(args))
+                    self.assertTrue(.5<=first<1.2 and said["running"],(first,said))
+                    if kind!="lab_feishu":self.assertEqual((said["said"],said["doing"],given.pop()),("先写一个小程序。","python fit.py",args))
+                    looks=[took(lambda:live.ask_job("wait",self.ctx,said["running"])) for _ in range(2)]
+                    self.assertTrue(looks[0][1]>=.5 and looks[1][1]>=1 and looks[1][1]<3 and all(l["running"]==said["running"] and "said" not in l for l,_ in looks),looks)
+                    # The model can say for how long, also longer. It has the result as soon as that is there.
+                    threading.Timer(.6,gate.set).start()
+                    done,last=took(lambda:live.ask_job("wait",self.ctx,said["running"],seconds=60))
+                    self.assertTrue(.3<last<3 and (done.get("result")=="拟合好了" or done.get("sent")),(last,done))
 
     def test_a_break_costs_time_and_no_result(self):
         """The PC goes on by itself and keeps the result. The robot asks for it again and never sends the task twice."""
@@ -350,6 +363,37 @@ class OnThePC(unittest.TestCase):
             job.done.clear()  # It has written its last step, and its result is not here yet.
             with self.assertRaisesRegex(office.Problem,"最后一步"):live.ask_job("tell",ASK,job.id,"改成 Hz")
 
+    def test_a_script_keeps_a_sub_agent_waiting_no_longer_than_the_main_agent(self):
+        """It sees what its script has printed, hears new words at once, and can end it. What it leaves running ends with it."""
+        gate=threading.Event();self.addCleanup(gate.set);asked=[];ran=[]
+        def run(args,ctx=None):
+            here,there=socket.socketpair();self.addCleanup(here.close);self.addCleanup(there.close)
+            job=live.WORK.get();job.line=here;ran.append((args,job))
+            there.settimeout(9);return '{"status":137}' if there.recv(1)==b"" else '{"status":0,"output":"360 点"}'
+        def call(name,given):return {"role":"assistant","content":None,"tool_calls":[{"id":"c","function":{"name":name,"arguments":json.dumps(given)}}]}
+        def ask(op,**more):return call("lab_task",{"request":json.dumps({"op":op,"task":ran[-1][1].id,**more})})
+        steps=[lambda:call("lab_shell",{"command":"python scan.py","timeout":900}),lambda:ask("wait",seconds=60),lambda:ask("drop"),lambda:ask("wait"),
+               lambda:call("lab_shell",{"command":"python again.py"}),lambda:{"role":"assistant","content":"只扫到 2 点。"}]
+        def post(path,data,timeout,token=None):
+            if path=="live":return {"chat":"","to":0,"pc":{ran[-1][1].id:{"output":"第 2 点"}} if ran else {}}
+            asked.append([m["content"] for m in data["messages"]]);self.assertEqual([t["function"]["name"] for t in data["tools"]],["lab_shell","lab_task"])
+            return {"choices":[{"message":steps[len(asked)-1]()}]}
+        with patch.object(live,"LOOK",.3),patch.object(research,"post",post),patch.object(research,"run",run),patch.object(research.attachments,"handed",return_value=""),\
+             patch.object(live,"control",return_value={"to":0}):
+            job=live.Job(ASK,"lab_delegate",lambda job:research.delegate({"agent":"codex","task":"扫一遍"},job=job),self.turn,m=self.turn.first)
+            job.start();self.until(lambda:len(asked)==2)
+            seen=json.loads(asked[1][-1])
+            self.assertEqual((seen["running"],seen["output"],ran[0][0]["timeout"]),(ran[0][1].id,"第 2 点",900))
+            self.assertEqual(live.so_far(job)["output"],"第 2 点")  # The main agent sees it too.
+            began=time.monotonic();live.ask_job("tell",ASK,job.id,"到 2 点就停");self.until(lambda:len(asked)>=3)
+            self.assertTrue(time.monotonic()-began<3 and asked[2][-1]=="到 2 点就停" and json.loads(asked[2][-2])["running"])
+            self.until(lambda:len(asked)>=4)
+            self.assertEqual((json.loads(asked[3][-1]),ran[0][1].state),({"ended":ran[0][1].id},"已结束"))
+            done=live.ask_job("wait",ASK,job.id,seconds=9)
+        self.assertIn("没有这个编号",asked[4][-1])
+        self.assertEqual((done["result"],[r["command"] for r,_ in ran],[j.state for _,j in ran]),("只扫到 2 点。",["python scan.py","python again.py"],["已结束"]*2))
+        self.assertEqual((live.at_work(ASK),live.ended(self.turn)),([],{}))  # Nothing of it is left for the main agent to read.
+
     def test_a_sub_agent_asks_again_when_only_the_way_to_the_model_is_missing(self):
         lost=urllib.error.HTTPError("",424,"",{"Retry-After":"7"},None)
         for given,waits in (([ConnectionResetError(),http.client.RemoteDisconnected(),lost,"算好了"],[5,5,7]),([urllib.error.HTTPError("",413,"",{},None)],[])):
@@ -360,11 +404,12 @@ class OnThePC(unittest.TestCase):
                 if isinstance(one,Exception):raise one
                 return {"choices":[{"message":{"role":"assistant","content":one}}]}
             with patch.object(research,"post",post),patch.object(live,"pause",lambda seconds,over:paused.append(seconds)),patch.object(research.attachments,"handed",return_value=""):
-                answer=json.loads(research.delegate({"agent":"codex","task":"算一下"}))
+                answer=json.loads(research.delegate({"agent":"codex","task":"算一下"},live.Job(ASK,"lab_delegate",None,self.turn)))
             self.assertEqual((answer.get("result"),paused),(given[-1] if waits else None,waits))
         # A stop ends the wait.
-        self.turn.cancelled=True
-        with patch.object(research,"post",side_effect=ConnectionResetError):self.assertIsNone(research.think(self.turn,None,time.monotonic()+9,[],"codex"))
+        until=time.monotonic()+.5
+        with patch.object(research,"post",side_effect=ConnectionResetError):
+            self.assertIsNone(research.think(self.turn,N(id="a1"),time.monotonic()+9,lambda:time.monotonic()>until,[],"codex"))
 
     def test_further_words_and_a_stop_reach_the_task(self):
         gate=threading.Event();self.reply={"told":True}
@@ -418,6 +463,7 @@ class Added(unittest.IsolatedAsyncioTestCase):
         self.state={"step":{},"to":0,"say":{}}
         for p in (patch.dict(os.environ,FEISHU_APP_ID="cli_lab"),patch.object(office,"authorized",return_value=True),patch.object(office,"identity",return_value=ASK),
                   patch.object(live,"control",side_effect=lambda turn,op="status":self.ops.append(op) or self.state),
+                  patch.object(research,"post",lambda path,*a:{"pc":{}}),  # Nothing is known of what runs.
                   # Hermes knows its own commands.
                   patch.dict(sys.modules,{"hermes_cli.commands":N(is_command_on_input=lambda name:name in ("help","new","stop")),"agent":N(),"agent.prompt_builder":N(steer_user_row=lambda text:{"role":"user","content":"[OUT-OF-BAND USER MESSAGE — of the user]\n"+text+"\n[/OUT-OF-BAND USER MESSAGE]"})})):
             p.start();self.addCleanup(p.stop)
@@ -527,7 +573,8 @@ class Added(unittest.IsolatedAsyncioTestCase):
             with patch.object(office,"request",return_value={"sent":True}) as sends:
                 send=lambda text:asyncio.to_thread(office.tool,{"request":json.dumps({"op":"send","to":"ou_b","text":text})})
                 stands[first.mid]="跟王五说 9 点"
-                self.assertEqual((json.loads(await send("8 点"))["held"],sends.called),("send",False))
+                held=json.loads(await send("8 点"))["held"]
+                self.assertEqual((office.job_of(ASK,held).state,sends.called),("待运行",False))
                 self.assertEqual(await step(),{0:new("跟王五说 9 点")})
                 self.assertEqual((json.loads(await send("9 点")),sends.call_count),({"sent":True},1))
             # It runs for long.
@@ -698,7 +745,7 @@ class Added(unittest.IsolatedAsyncioTestCase):
         # What the PC was told to stop can have begun something in another program. That is said, whatever it was.
         self.assertTrue(self.cards[event.message_id].startswith("已停止。已经完成的操作不会撤销。") and "扫描" in self.cards[event.message_id])
         self.assertEqual(await live.stopped([]),"已停止。已经完成的操作不会撤销。")
-        self.assertEqual([live.limit(n) for n in (0,-3,0.2,30,None,True)],[1,float("inf"),1,30,float("inf"),float("inf")])
+        self.assertEqual([live.chosen(n) for n in (0,-3,0.2,30,None,True)],[1,None,1,30,None,None])
         self.assertFalse((await self.write("/stop"))[0])  # Nothing is left that could stop.
         with patch.object(live.time,"monotonic",side_effect=itertools.count(0,7)):
             self.assertIn("还没有确认",await live.stopped([N(done=threading.Event())]))
@@ -759,7 +806,7 @@ class Added(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(call.done(),not ends)
                 if ends:gate.set()
                 result=json.loads(await call)
-                self.assertEqual("output" in result,ends)
+                self.assertEqual("status" in result,ends)
                 if not ends:self.assertIn("没有受影响",result["note"])
                 self.assertEqual(len(self.step(turn)),1)  # The new words follow the result.
                 gate.set()
@@ -803,8 +850,8 @@ class Added(unittest.IsolatedAsyncioTestCase):
         gate=threading.Event();self.addCleanup(gate.set);ran=[]
         def run(args,job=None):ran.append(args["command"]);gate.wait(5);return "{}"
         turn=self.turn();self.step(turn);tool=live.patient("lab_shell",run)
-        with patch.object(office,"BACKGROUND_SLOTS",threading.BoundedSemaphore(1)):
-            said=[json.loads(await asyncio.to_thread(tool,{"command":c,"timeout":t,"seconds":1})) for c,t in (("a",3000),("b",3000),("c",60))]
+        with patch.object(office,"BACKGROUND_SLOTS",threading.BoundedSemaphore(1)),patch.object(live,"LOOK",.3):
+            said=[json.loads(await asyncio.to_thread(tool,{"command":c,"timeout":t})) for c,t in (("a",3000),("b",3000),("c",60))]
             self.assertEqual((ran,[s.get("queued",False) for s in said]),(["a","c"],[False,True,False]))
             # What waits for its place and is not wanted any more does not start later.
             self.assertEqual(live.ask_job("drop",ASK,said[1]["running"])["ended"],said[1]["running"])
@@ -827,14 +874,13 @@ class Added(unittest.IsolatedAsyncioTestCase):
         self.step(turn)
         # The second request does not wait for the first. The first result comes along with whatever ends next.
         self.state={"step":{},"to":b.n,"say":{}}
-        second=asyncio.create_task(call())
-        await asyncio.sleep(.4)
+        second=(await call())["running"]
         self.assertEqual((len(ran),[j["state"] for j in office.jobs(ASK)["jobs"]]),(2,["运行中","运行中"]))
         with patch.object(delivery,"answer") as out:
             said=await asyncio.to_thread(lambda:json.loads(live.answer({"to":b.n,"text":"好","files":["a.png"]})))
         self.assertEqual((out.call_args.args[1:],said["answered"],[x["n"] for x in said["open"]],{x["for"] for x in said["running"]}),((b,"好",["a.png"]),b.n,[0,b.n],{0,b.n}))
         gate.set()
-        done=await second
+        done=await wait(second)
         more=done.get("finished") or [await wait(task)]
         self.assertEqual((done["output"],more[0]["files"],len(ran)),("done",["a.png"],2))
         self.assertEqual(office.jobs(ASK)["jobs"],[])
@@ -932,6 +978,13 @@ class LongOutput(unittest.TestCase):
         self.assertTrue(70_000<len(office.encode(short))<=office.WHOLE and short["files"]==["a.png"])
         self.assertEqual(int(re.search("省略 ([0-9]+) 字",short["output"])[1])+len(re.sub("\n…（.*?）…\n","",short["output"])),len(text))
 
+    def test_hermes_gets_every_tool_and_none_asks_how_long_it_may_take(self):
+        given={};ctx=N(register_hook=lambda *a:None,register_tool=lambda name,schema,handler,**k:given.update({name:(schema,handler)}))
+        with patch.dict(os.environ):
+            os.environ.pop("LABRELAY_GATEWAY",None);plugin.register(ctx)
+        self.assertEqual(set(live.RUNNING)-set(given),{"background"} & set(live.RUNNING))
+        self.assertTrue(all(callable(h) and "seconds" not in s["parameters"]["properties"] for s,h in given.values()))
+
     def test_an_old_conversation_reads_the_manual_of_today(self):
         pinned=[{"type":"function","function":{"name":n,"description":"old","parameters":{}}} for n in ("lab_feishu","lab_shell")]
         self.assertEqual([t["function"]["description"] for t in live.manual(pinned)],[office.SPEC,"old"])
@@ -947,7 +1000,7 @@ class LongOutput(unittest.TestCase):
             sent.append(body["messages"][-1]["content"]);return {"choices":[{"message":answers[len(sent)-1]}]}
         extra={"timed_out":False,"files":["a.csv","b.png"]}
         with patch.object(research,"run",return_value=json.dumps({"output":self.TEXT,"status":1,**extra})),patch.object(research,"post",post):
-            result=json.loads(research.delegate({"agent":"codex","task":"计算"}))
+            result=json.loads(research.delegate({"agent":"codex","task":"计算"},live.Job(ASK,"lab_delegate",None)))
         self.assertEqual((result["result"],result["exit_codes"],result["files"]),("失谐有误",[1],["b.png","a.csv"]))
         seen=json.loads(sent[1])
         self.check(seen.pop("output"),16000)

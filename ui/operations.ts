@@ -123,6 +123,7 @@ export async function acceptance(p:Instance,onChange?:()=>void){
 }
 function feishuConnection(state?:Result){
   const heading="飞书长连接"
+  if(state?.refused)return line(heading,state.refused,status("不可用","warning"))
   if(state?.running===false)return line(heading,"启动网关后再刷新。",status("未连接"))
   switch(state?.feishu){
     case "connected":return line(heading,"已完成飞书握手。",status("已连接","running"))
