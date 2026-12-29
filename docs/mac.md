@@ -1,6 +1,6 @@
 # 在 Mac 上使用
 
-功能和 Windows 版相同，其他文档同样适用，这里只写不同的地方。需要 macOS 14 或以上，Apple 芯片和 Intel 都能用。
+功能和 Windows 版相同，其他文档同样适用，这里只写不同的地方。需要 Apple 芯片的 Mac 和 macOS 14 或以上。
 
 **第一次打开**　下载 [LabTwin-macos.zip](https://github.com/QuantumshWu/lab-relay/releases/latest/download/LabTwin-macos.zip)，解压后把 LabTwin 拖进「应用程序」再打开。它没有 Apple 开发者签名，macOS 会先拦下来。打开「系统设置 → 隐私与安全性」，在靠下的位置点「仍要打开」，再确认一次。以后直接打开。
 
@@ -21,7 +21,7 @@
 
 ## 自己制作
 
-只能在 Mac 上制作。需要 Xcode 命令行工具、Node.js 24 和 Rust，Rust 要有 `aarch64-apple-darwin` 和 `x86_64-apple-darwin` 两个目标。
+只能在 Apple 芯片的 Mac 上制作。需要 Xcode 命令行工具、Node.js 24 和 Rust。
 
 ```sh
 npm ci

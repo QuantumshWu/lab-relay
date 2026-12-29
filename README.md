@@ -14,7 +14,7 @@ LabTwin 在自己的电脑上运行飞书机器人，给实验室的人用。机
 
 ## 需要什么
 
-- Windows 10 或 11 x64，或者 macOS 14 以上，Apple 芯片和 Intel 都可以。
+- Windows 10 或 11 x64，或者 Apple 芯片的 Mac，macOS 14 以上。
 - Docker Desktop。Windows 上没有时，LabTwin 可以代为安装。
 - 已经登录的 Codex 或 Claude Code，命令行版和桌面版都可以。两个都有时，每台机器人可以分别选择。
 - 手机上的飞书，用来扫码创建机器人。

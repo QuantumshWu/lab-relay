@@ -8,7 +8,7 @@ LabTwin 内置了镜像的校验值，核对一致才使用。
 
 ## 离线包
 
-访问不了 `ghcr.io` 的电脑可以用离线包，也就是同一个镜像的文件，在发布页下载：Intel 和 AMD 用 `labtwin-linux-amd64-2.0.0-r1.tar`，Apple 芯片用 `labtwin-linux-arm64-2.0.0-r1.tar`。Windows 上放在 `LabTwin.exe` 旁边，Mac 上放在个人文件夹的 `LabTwin` 里，再点「部署」。
+访问不了 `ghcr.io` 的电脑可以用离线包，也就是同一个镜像的文件，在发布页下载：Windows 电脑用 `labtwin-linux-amd64-2.0.0-r1.tar`，Mac 用 `labtwin-linux-arm64-2.0.0-r1.tar`。Windows 上放在 `LabTwin.exe` 旁边，Mac 上放在个人文件夹的 `LabTwin` 里，再点「部署」。
 
 `LabTwin.exe --image-info` 显示这台电脑需要的镜像、文件名和校验值，`LabTwin.exe --verify-image` 核对离线包。Claude Code 仍要从 npm 下载，飞书和模型也需要网络。
 
