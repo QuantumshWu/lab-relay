@@ -6,7 +6,7 @@ type Res<T>=Result<T,String>;
 const LIMIT:usize=2_000_000;
 pub(crate) const INVALID:&str="Codex 或 Claude Code 没有返回有效回答。请再试一次。如果反复出现，请在运行 LabTwin 的电脑上检查它的登录和版本。";
 pub(crate) const SLOW:&str="Codex 或 Claude Code 没有及时完成，本次请求超时。请先核对已有结果，然后重试。";
-pub(crate) const LAUNCH:&str="无法启动 Codex 或 Claude Code，可能正在更新或已被移除。请稍后重试，或在 LabTwin 的「机器人模型」中重新选择。";
+pub(crate) const LAUNCH:&str="无法启动 Codex 或 Claude Code，可能正在更新或已被移除。请在运行 LabTwin 的电脑上检查，或在 LabTwin 的「机器人模型」中重新选择。";
 
 /// Where the clients run: an empty folder, so that nothing of a project gets into them.
 pub(crate) fn work()->Res<PathBuf>{

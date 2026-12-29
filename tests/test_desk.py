@@ -29,10 +29,10 @@ async def relay():
     for more,status in ((dict(secret="x"),401),(dict(path="/v1/files"),404)):reader,_=await ask(**more);assert f" {status} " in (await reader.read()).decode();assert d.out.lines.empty()
     reader,_=await ask();q=await d.out.next(pc="model",headers={"anthropic-version":"1"},request={"messages":["中\n文"]});pc(pc="event",id=q["id"],event={"type":"message_start","n":1});assert b'"n": 1' in await asyncio.wait_for(reader.readuntil(b"}\n\n"),3)
     pc(pc="event",id=q["id"],event={"type":"message_stop"});pc(pc="end",id=q["id"]);assert (await reader.read()).startswith(b"event: message_stop\ndata: ");same(d.fault,None)
-    for status,seen,away in ((429,429,None),(503,503,"network"),(529,503,"busy")):  # After three 529 Claude Code would give up.
-        reader,_=await ask();q=await d.out.next(pc="model");pc(pc="end",id=q["id"],status=status,error="没有额度");head,_,said=(await reader.read()).decode().partition("\r\n\r\n")
-        assert f" {seen} " in head and ("x-should-retry: false" in head)==(status<500),head;same((json.loads(said)["error"]["message"],d.fault),("没有额度",(status,"没有额度")))
-        if away:await d.out.next(on="away",why=away)
+    for status,seen,why in ((429,429,"quota"),(503,503,"network"),(529,503,"busy"),(500,500,"client")):  # After three 529 Claude Code would give up.
+        reader,_=await ask();q=await d.out.next(pc="model");pc(pc="end",id=q["id"],status=status,why=why,error="没有额度");head,_,said=(await reader.read()).decode().partition("\r\n\r\n")
+        assert f" {seen} " in head and ("x-should-retry: false" in head)==(status<500),head;same((json.loads(said)["error"]["message"],d.fault),("没有额度",(why,"没有额度")))
+        if status>=500:await d.out.next(on="away",why=why,text="没有额度")
     reader,writer=await ask();q=await d.out.next(pc="model");writer.close();await d.out.next(pc="stop",id=q["id"])
 
 
@@ -147,7 +147,7 @@ async def trouble():
     """If the model does not answer, the robot gets the reason by which it decides what to tell the person, in the words of the PC."""
     async with brain() as x:
         p=await x.program();await x.up.next(on="ready")
-        for n,(fault,why,text) in enumerate((((401,"请登录"),"login","请登录"),((429,"额度用完"),"quota","额度用完"),((503,"连不上"),"network","连不上"),((400,"太长"),"other","太长"),(None,"other","API Error")),2):
+        for n,(fault,why,text) in enumerate(((("login","请登录"),"login","请登录"),(("quota","额度用完"),"quota","额度用完"),(("network","连不上"),"network","连不上"),(("client","打不开"),"client","打不开"),(("other","太长"),"other","太长"),(None,"other","API Error")),2):
             x.d.fault=fault;p.asks(await spoken(x,p,n));await x.up.next(on="begun",n=[n]);p.says("result","error",is_error=True,result="API Error");await x.up.next(on="done",why=why,text=text)
 
 

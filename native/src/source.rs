@@ -773,6 +773,10 @@ fn refused(sentence:String)->(u16,String){
     }
 }
 
+/// What that is for the people in the chat. For "client" and "other" the sentence itself says it.
+pub fn why(status:u16)->&'static str{
+    match status{401|403=>"login",429=>"quota",503=>"network",529=>"busy",500..=599=>"client",_=>"other"}
+}
 /// Answers a request of the Claude Code in a desk. `emit` gets {"pc":"event","event":{…}} and {"pc":"away","why":"network"|"busy"|null}.
 pub fn answer(robot:&str,desk:&str,request:&Value,headers:&Value,closed:&AtomicBool,emit:&(dyn Fn(Value)+Sync))->Result<(),(u16,String)>{
     brains::settings(robot).and_then(|settings|converse(&settings,desk,request,headers,closed,emit)).map_err(refused)
@@ -914,6 +918,13 @@ mod tests{
     fn result(id:&str,content:&str)->Value{json!({"type":"tool_result","tool_use_id":id,"content":content})}
     fn turn(role:&str,content:Value)->Value{json!({"role":role,"content":content})}
     fn with(messages:&mut Value,more:&[Value])->Value{messages.as_array_mut().unwrap().extend_from_slice(more);messages.clone()}
+
+    #[test]
+    fn the_chat_learns_what_stands_in_the_way(){
+        let told=|sentence:&str|why(refused(sentence.into()).0);
+        assert_eq!(["login","quota","busy","network","timeout","length","other"].map(|kind|told(cli::sentence(kind))),["login","quota","busy","network","network","other","client"]);
+        assert_eq!(told(LAUNCH),"client");
+    }
 
     #[test]fn the_same_conversation_is_recognized(){
         let marks_of=|v:Value|marks(&conversation(&json!({"messages":v})));

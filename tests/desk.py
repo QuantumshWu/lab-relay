@@ -45,7 +45,7 @@ class Desk:
             try:
                 for e in scripted.claude(l["request"]):back("event",event=e)
                 back("end")
-            except scripted.Refused as no:back("end",status=no.status,error=no.text)
+            except scripted.Refused as no:back("end",status=no.status,why={401:"login",429:"quota",503:"network",529:"busy"}.get(no.status,"client" if no.status>=500 else "other"),error=no.text)
         elif kind=="run":self.scripts.append(l["script"]);back("out",text="the PC says hello\n");back("end",code=0)
         elif kind=="get":back("data",data=base64.b64encode(b"a,b\n1,2\n").decode());back("end",code=0)
         elif kind=="mcp":

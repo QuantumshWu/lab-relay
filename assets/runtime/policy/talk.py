@@ -382,7 +382,7 @@ class Talk:
                 turn.steps[line.get("id")]=tool,str(line.get("about") or "")
                 self.outside|=tool.startswith("mcp__") and not tool.startswith("mcp__labtwin__")
         elif on=="compacting":turn.stage="" if line.get("over") else "正在整理较长的对话"
-        elif on=="away":turn.away=AWAY.get(line.get("why"),"")
+        elif on=="away":turn.away=self.talks.gone(line["why"],line.get("text") or "") if line.get("why") else ""
         elif on=="call":spawn(self.call(turn,self.desk,line))
         elif on=="done":
             self.turn=None
@@ -646,17 +646,21 @@ class Talks:
                 if t.idle and now-t.used>REST:t.compact() if t.size>LONG else spawn(t.leave())
                 elif not t.desk and not (t.line or t.typed) and now-t.used>4*REST:del self.all[key]
 
+    def gone(self,why,text):
+        """What a card says while the model does not answer. For what has no words here, those of the program on the PC."""
+        name=SOURCES.get(self.robot.program.source,"模型程序")
+        if why=="login":return f"电脑上的 {name} 还没有登录。在那台电脑上登录后，会自动接着做"
+        return AWAY.get(why) or (text.rstrip("。") or f"{name} 现在用不了")+"。恢复后会自动接着做"
+
     def lost(self,why,text):
         """Whether it is the model that does not answer. Then everybody waits together until it does, and one cheap question now and
         then finds out."""
-        if why not in ("login","quota","network"):return False
-        name=SOURCES.get(self.robot.program.source,"模型程序")
-        said=AWAY["network"] if why=="network" else f"电脑上的 {name} 还没有登录。在那台电脑上登录后，会自动接着做" if why=="login" else (text.rstrip("。") or f"{name} 的额度用完了")+"。恢复后会自动接着做"
+        if why not in ("login","quota","network","busy","client"):return False
         if not self.trouble:
             self.back.clear()
             self.knock.clear()
             spawn(self.probe())
-        self.trouble=said
+        self.trouble=self.gone(why,text)
         return True
 
     async def probe(self):

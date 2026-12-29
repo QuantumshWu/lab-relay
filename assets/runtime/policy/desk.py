@@ -66,7 +66,7 @@ class Desk:
         self.calls={}  # Questions to the robot service: who waits for the answer.
         self.sessions={}  # Of the programs in here: `brain` for its MCP servers.
         self.secret=secrets.token_urlsafe(32)
-        self.fault=None  # Why the model has not answered the last request: the status and the sentence.
+        self.fault=None  # Why the model has not answered the last request: the kind and the sentence, both from the PC.
         self.away=None
         self.ended=asyncio.Event()
         self.prepared=None
@@ -171,9 +171,8 @@ class Desk:
                     self.is_away(None)
                     return writer.write(f"event: {m['event']['type']}\ndata: {json.dumps(m['event'])}\n\n".encode())
                 if "error" in m:
-                    status=m.get("status") or 500
-                    self.fault=status,m["error"]
-                    if status>=500:self.is_away("busy" if status==529 else "network")  # Claude Code tries it again.
+                    status,self.fault=m.get("status") or 500,(m.get("why") or "client",m["error"])
+                    if status>=500:self.is_away(*self.fault)  # Claude Code tries it again.
                     if not begun:self.refuse(writer,503 if status==529 else status,m["error"])  # After three 529 it would give up.
                 writer.close()  # In the middle of an answer this is a broken connection, and Claude Code asks once more.
             self.jobs[i]=heard
@@ -190,9 +189,9 @@ class Desk:
         writer.write((f"HTTP/1.1 {status} No\r\ncontent-type: application/json\r\ncontent-length: {len(error)}\r\nconnection: close\r\n"+
             ("x-should-retry: false\r\n" if status<500 else "")+"\r\n").encode()+error)
 
-    def is_away(self,why):
+    def is_away(self,why,text=""):
         """The model is out of reach, or it is back."""
-        if why!=self.away:self.send({"on":"away","why":why})
+        if why!=self.away:self.send({"on":"away","why":why,"text":text})
         self.away=why
 
     # --- The hands ---
