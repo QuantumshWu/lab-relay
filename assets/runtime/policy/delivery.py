@@ -13,7 +13,7 @@ import time
 import attachments
 import cards
 from feishu import Refused
-from inbox import CUT,KEPT,either,spawn
+from inbox import CUT,DONE,FAILED,KEPT,either,spawn
 
 log=logging.getLogger(__name__)
 MANY=8  # Files of one answer.
@@ -41,6 +41,11 @@ def picture(data):
 
 
 def name_of(path):return PurePosixPath(path).name[:80] or "文件"
+
+
+def now(line):
+    """With the time. A card that is not written on any more says since when."""
+    return f"{line} · {attachments.local(time.time()):%H:%M}" if line else ""
 
 
 class Delivery:
@@ -87,7 +92,7 @@ class Delivery:
                 await self.joins(m)
             known=True
             for said,at in dict.fromkeys(((words,doing),("",plain or doing))):
-                try:await self.show(m,cards.card(cards.sheets(said,m.pictures,m.stands)[0],cards.brief(said or at),at))
+                try:await self.show(m,cards.card(cards.sheets(said,m.pictures,m.stands)[0],cards.brief(said or at.rpartition("\n")[2]),at))
                 except Refused:continue
                 except OSError:
                     known=False
@@ -106,23 +111,23 @@ class Delivery:
         if not above.last:return  # That went out without a card.
         card,m.last=above.end or (above.card,above.last)
         if card==above.card:m.late,above.late=above.late,False
-        m.stands=m.last["body"]["elements"]
+        m.stands=[e for e in m.last["body"]["elements"] if e.get("element_id")!=cards.ENDED]  # More comes below it.
         await self.inbox.keep(m,card=card,answer={**m.answer,"stands":m.stands})
 
-    async def forget(self,m):
-        """Nothing more is said in that card. It is left as it was."""
-        if m.above:return self.inbox.close(m)
-        await self.inbox.keep(m,answer={**m.answer,"text":None})
+    async def forget(self,m,notes=(),ended=None):
+        """Nothing more is said in that card. What stands there stays, and below it how it has ended."""
+        await self.inbox.keep(m,answer={**m.answer,"text":None,"notes":list(notes),"ended":DONE if ended is None else ended})
         await self.deliver(m)
 
     async def leave(self):
         """The robot goes down, and the open cards say so if there is time. Nothing depends on it: the next run goes on with every
         message, also when the power was cut."""
         async def tell(m):
-            text=m.answer["text"] if m.answer else CUT if m.typed else ""
+            # What went on after an answer is taken up by the next run, like a message without one.
+            text=m.answer["text"] if m.answer and not m.answer.get("goes_on") else CUT if m.typed else ""
             m.refused=9  # No progress after this.
             async with m.lock:
-                if m.key in self.inbox.open:await self.feishu.patch(m.card,cards.card(cards.sheets(text,None,m.stands)[0],text or DOWN,"" if text else DOWN))
+                if m.key in self.inbox.open:await self.feishu.patch(m.card,cards.card(cards.sheets(text,None,m.stands)[0],text or DOWN,"" if text else "🟠 "+DOWN))
         left=[asyncio.create_task(tell(m)) for m in self.inbox.open.values() if m.card and (not m.answer or m.stands and m.answer["text"])]
         if left:
             await asyncio.wait(left,timeout=4)
@@ -167,9 +172,11 @@ class Delivery:
         self.inbox.close(m)
         for x in (m,*m.also):spawn(self.unmark(x,failed and x is m))
 
-    async def answer(self,m,text,files=(),failed=False):
-        """From now on a break can only delay it."""
-        await self.inbox.keep(m,answer={"text":text,"files":list(dict.fromkeys(files)),"also":[x.key for x in m.also],"typed":m.typed,"stands":m.stands})
+    async def answer(self,m,text,files=(),failed=False,notes=(),ended=None):
+        """From now on a break can only delay it. `notes`: what there is to know besides. `ended`: the line below it, none if the
+        card is going to be written on."""
+        await self.inbox.keep(m,answer={"text":text,"files":list(dict.fromkeys(files)),"also":[x.key for x in m.also],"typed":m.typed,"stands":m.stands,
+            "notes":list(notes),"ended":(FAILED if failed else DONE) if ended is None else ended})
         spawn(self.deliver(m,failed))
 
     async def deliver(self,m,failed=False):
@@ -234,7 +241,8 @@ class Delivery:
         """Everything an answer consists of. Raises OSError when it is not known whether it has arrived. `strict`: also when a file
         could not be brought up."""
         text=m.answer["text"]
-        if text is None:return m.card and await self.show(m,cards.card(m.stands,cards.brief(cards.said(m.stands))))
+        notes,end=cards.noted(m.answer.get("notes") or []),now(m.answer.get("ended",DONE))
+        if text is None:return m.card and await self.show(m,cards.card([*m.stands,*notes],cards.brief(cards.said(m.stands)),ended=end))
         shown=cards.pictures(text)
         paths=[p for p in m.answer["files"] if p not in shown]
         async def carry(path):
@@ -244,7 +252,7 @@ class Delivery:
         await asyncio.wait([pictures,*going.values()],timeout=AT_ONCE)
         if m.refused<3 and not all(t.done() for t in (pictures,*going.values())):
             # Nobody should wait for a picture to read the words.
-            try:await self.show(m,cards.card(cards.sheets(text,m.pictures,m.stands)[0],cards.brief(text),"正在准备图片和附件…"))
+            try:await self.show(m,cards.card(cards.sheets(text,m.pictures,m.stands)[0],cards.brief(text),"🟢 正在准备图片和附件…"))
             except (OSError,Refused):pass
         await asyncio.wait([pictures],timeout=60)  # They are worth a wait, but not for ever.
         images,files=[],[]
@@ -266,8 +274,10 @@ class Delivery:
         if images:
             if len(sheets[-1])+len(images)>100:sheets.append([])
             sheets[-1]+=[cards.picture(key,name) for name,_,key in images]
+        if notes and len(sheets[-1])>=100:sheets.append([])
+        sheets[-1]+=notes
         failed=[]
-        try:await self.lay(m,text,sheets,images,failed)
+        try:await self.lay(m,text,sheets,images,failed,end)
         except Refused as e:
             # Not as a card. That of the progress must not go on saying that the robot is at it.
             log.warning("Feishu does not take this answer as a card: %s",e.code)
@@ -275,7 +285,7 @@ class Delivery:
             try:await self.send(m,"text",{"text":text[:30000]},"text")
             except Refused:failed.append("回答")
             if m.card:
-                try:await self.show(m,cards.card([*m.stands,*cards.bare("回答没有发出，请重发一次。" if failed else "回答见下方。")]))
+                try:await self.show(m,cards.card([*m.stands,*cards.bare("回答没有发出，请重发一次。" if failed else "回答见下方。")],ended=end))
                 except Refused:pass
         if paper and (made:=await paper):files.append(made)
         for n,(name,kind,key) in enumerate(files):
@@ -285,15 +295,15 @@ class Delivery:
             try:await self.send(m,"text",{"text":"这些没有发出："+"、".join(failed)},"text")
             except Refused:log.warning("Feishu takes nothing for this message")
 
-    async def lay(self,m,text,sheets,images,failed):
-        """The first sheet is the card of the message, the others follow it."""
-        try:await self.show(m,cards.card(sheets[0],cards.brief(text)),True)
+    async def lay(self,m,text,sheets,images,failed,end=""):
+        """The first sheet is the card of the message, the others follow it. Below the last one stands how it has ended."""
+        try:await self.show(m,cards.card(sheets[0],cards.brief(text),ended=end*(len(sheets)==1)),True)
         except Refused as e:
             log.warning("Feishu does not take this answer as it is formatted: %s",e.code)
             sheets=[[*m.stands,*cards.bare(text),*(cards.picture(key,name) for name,_,key in images)]]
-            await self.show(m,cards.card(sheets[0],cards.brief(text)),True)
+            await self.show(m,cards.card(sheets[0],cards.brief(text),ended=end),True)
         for n,sheet in enumerate(sheets[1:],2):
-            payload=cards.card(sheet)
+            payload=cards.card(sheet,ended=end*(n==len(sheets)))
             try:m.end=await self.send(m,"interactive",payload,f"card{n}"),payload
             except Refused:
                 said="\n\n".join(e["content"] for e in sheet if e["tag"]=="markdown")

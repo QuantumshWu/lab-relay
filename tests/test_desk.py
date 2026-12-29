@@ -90,7 +90,15 @@ async def facts():
     """What the robot only tells begins no turn. What has not been read when a stop comes, or when Claude Code dies, is given again. /new forgets it."""
     async with brain() as x:
         fact=dict(type="user",shouldQuery=False);p=await x.program();await x.b.say([],"<room>一</room>",[]);l=await p.stdin.next(**fact);same(l["message"]["content"][-1]["text"],"<room>一</room>");p.says("user",isReplay=True,uuid=l["uuid"],message=l["message"])
-        await x.up.next(on="ready");p.asks(await spoken(x,p,2));await x.up.next(on="begun",n=[2]);await x.b.say([],"<room>二</room>",[]);await p.stdin.next(**fact);asyncio.create_task(x.b.stop());p.yes(await p.stdin.next(type="control_request"));p.says("result","error",is_error=True)
+        await x.up.next(on="ready");p.asks(await spoken(x,p,2));await x.up.next(on="begun",n=[2])
+        # A command of Claude Code from a person is taken when the turn is over, so no command is moved for it.
+        await asyncio.wait_for(x.b.say([3],"/goal 做完",[],None,True),1);same((await p.stdin.next(type="user"))["message"]["content"][-1]["text"],"/goal 做完");assert p.stdin.lines.empty()
+        said=asyncio.create_task(x.b.say([],"<room>二</room>",[]));await p.stdin.next(**fact)
+        # In the middle of a turn a command that runs is to go on in the background, so that this is read soon. Until it is read, or the turn is over.
+        q=await p.stdin.next(type="control_request");same(q["request"]["subtype"],"background_tasks");p.yes(q);assert not said.done()
+        asyncio.create_task(x.b.stop())
+        while (q:=await p.stdin.next(type="control_request"))["request"]["subtype"]!="interrupt":p.yes(q)
+        p.yes(q);p.says("result","error",is_error=True)
         assert "二" in str(await p.stdin.next(**fact));await x.up.next(on="done",stopped=True);p.ends();p=await x.program();assert "二" in str(await p.stdin.next(**fact));await x.up.next(on="ready");assert p.stdin.lines.empty()
         asyncio.create_task(x.b.new());p.yes(await p.stdin.next(type="control_request"));p=await x.program();await asyncio.sleep(.2);assert p.stdin.lines.empty()
 
@@ -203,7 +211,12 @@ async def tools():
     with other_side(lambda m:[{"ok":{"text":"已发出。"}}] if [Path(f).name for f in m["args"]["files"]]==["a.bin"] else [{"error":"没有这个编号的消息"}]) as heard:
         call=lambda **a:json.dumps({"id":3,"method":"tools/call","params":{"name":"reply","arguments":a}})+"\n"
         for given,text,wrong in ((dict(files=["a.bin"],text="x"),"已发出。",False),(dict(text="y",to=9,files=[]),"没有这个编号的消息",True),(dict(files=["nix"]),"没有这个文件：nix",True)):
-            said=json.loads(told(lambda:hands.serve([call(**given)],[hands.REPLY]))[1])["result"];same((said["content"][0]["text"],said["isError"]),(text,wrong))
+            said=json.loads(told(lambda:hands.serve([call(**given)],hands.OWN))[1])["result"];same((said["content"][0]["text"],said["isError"]),(text,wrong))
+    ask=lambda method,**params:json.loads(told(lambda:hands.serve([json.dumps({"id":4,"method":method,"params":params})+"\n"],hands.OWN))[1])["result"]
+    with other_side(lambda m:[{"ok":{"text":"目标已设定，这一轮结束后开始。"}}]) as heard:
+        same([t["name"] for t in ask("tools/list")["tools"]],["reply","goal"]);said=ask("tools/call",name="goal",arguments={"condition":"阵列恢复"})
+        same((said["content"][0]["text"],said["isError"],heard[0]["what"],heard[0]["args"]),("目标已设定，这一轮结束后开始。",False,"goal",{"condition":"阵列恢复"}))
+        same(ask("tools/call",name="nothing",arguments={})["isError"],True)
     with other_side(lambda m:[{"ok":{"text":m["args"].get("token","")+Path(m["args"]["file"]).name}}]):
         same(told(hands.share,[str(folder/"a.bin")]),(0,"a.bin\n"));same(told(hands.share,["get","f00","b.txt"]),(0,"f00b.txt\n"))
 

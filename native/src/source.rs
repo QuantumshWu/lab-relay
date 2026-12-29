@@ -219,7 +219,8 @@ impl<'a> Ask<'a>{
         let (tools,search):(Vec<_>,Vec<_>)=request["tools"].as_array().into_iter().flatten().cloned().partition(|t|t["input_schema"].is_object());
         let said=conversation(request);
         if said.last().is_none_or(|s|s.who=="assistant"){return Err(cli::sentence("request").into())}
-        Ok(Self{codex:settings["source"]=="codex",settings:preferences::chat(settings,quick),system,tools,search:search.into_iter().next(),said})
+        let named=request["output_config"]["effort"].as_str().filter(|_|quick);  // Claude Code says how deep a question of its own is to be thought about.
+        Ok(Self{codex:settings["source"]=="codex",settings:preferences::chat(settings,quick,named),system,tools,search:search.into_iter().next(),said})
     }
     /// A program with other instructions, tools or settings is another one.
     fn with(&self)->u64{
@@ -366,7 +367,7 @@ impl Program{
         // Before 0.179.0 every thread had the owner's own instructions and private tools.
         if opened["isolatedDynamicTools"]!=true{return Err(OLD_CODEX.into())}
         self.thread=opened["thread"]["id"].as_str().ok_or(INVALID)?.into();
-        self.effort=preferences::alone(opened["reasoningEffort"].as_str().unwrap_or(""),ask.settings["quick"]==true).into();
+        self.effort=preferences::alone(opened["reasoningEffort"].as_str().unwrap_or(""),ask.settings["quick"]==true,ask.settings["named"].as_str()).into();
         Ok(())
     }
     /// One message, one line, one write.

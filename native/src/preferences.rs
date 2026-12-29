@@ -115,15 +115,21 @@ pub fn codex(params:&mut Value,p:&Value){
 
 /// The thinking level of a step in a chat, where nothing is handed to helpers. Codex's Ultra and Persistent are ways to work
 /// with helpers of its own: alone, the newest models think less with them than with Max, or not at all.
-/// `quick` is a question that needs no long thinking.
-pub fn alone(effort:&str,quick:bool)->&str{
-    match effort{""=>"",_ if quick=>"low","ultra"|"persistent"=>"max",e=>e}
+/// `quick` is a question beside the conversation. It needs no long thinking, unless it says itself how deep (`named`), like the
+/// one with which Claude Code asks at the end of a round whether the goal is reached. It never thinks deeper than the chat.
+pub fn alone<'a>(effort:&'a str,quick:bool,named:Option<&'a str>)->&'a str{
+    let chosen=match effort{"ultra"|"persistent"=>"max",e=>e};
+    if chosen.is_empty()||!quick{return chosen}
+    let rank=|e:&str|LEVELS.iter().position(|l|*l==e);
+    match named.and_then(|n|Some((n,rank(n)?,rank(chosen)?))){Some((n,a,b)) if a<=b=>n,Some(_)=>chosen,None=>"low"}
 }
+const LEVELS:[&str;6]=["minimal","low","medium","high","xhigh","max"];
 /// What a step in a chat is asked with. A model without a choice of levels keeps its own way.
-pub fn chat(p:&Value,quick:bool)->Value{
+pub fn chat(p:&Value,quick:bool,named:Option<&str>)->Value{
     let mut p=if p.is_object(){p.clone()}else{json!({})};
-    p["effort"]=json!(alone(p["effort"].as_str().unwrap_or(""),quick));
+    p["effort"]=json!(alone(p["effort"].as_str().unwrap_or(""),quick,named));
     p["quick"]=json!(quick);
+    p["named"]=json!(named);
     p
 }
 pub fn command(cmd:&mut Command,kind:&str,p:&Value,operator:bool){
@@ -168,12 +174,17 @@ mod tests{
         assert!(format!("{cmd:?}").contains("fastMode"));
     }
     #[test] fn a_chat_thinks_as_deep_as_the_choice_says(){
-        let level=|e:&str,quick:bool|chat(&json!({"effort":e}),quick)["effort"].as_str().unwrap().to_owned();
+        let level=|e:&str,quick:bool,named:Option<&str>|chat(&json!({"effort":e}),quick,named)["effort"].as_str().unwrap().to_owned();
         for (chosen,sent) in [("","") ,("low","low"),("xhigh","xhigh"),("max","max"),("ultra","max"),("persistent","max")]{
-            assert_eq!(level(chosen,false),sent);
-            assert_eq!(level(chosen,true),if chosen.is_empty(){""}else{"low"});
+            assert_eq!(level(chosen,false,None),sent);
+            assert_eq!(level(chosen,true,None),if chosen.is_empty(){""}else{"low"});
+            assert_eq!(level(chosen,false,Some("low")),sent);
         }
-        assert_eq!(chat(&Value::Null,false)["effort"],"");
+        // A question beside the conversation that says how deep: so deep, but never deeper than the chat.
+        for (chosen,named,sent) in [("high","medium","medium"),("max","medium","medium"),("ultra","xhigh","xhigh"),("low","medium","low"),("high","max","high"),("","medium",""),("high","deep","low")]{
+            assert_eq!(level(chosen,true,Some(named)),sent,"{chosen} {named}");
+        }
+        assert_eq!(chat(&Value::Null,false,None)["effort"],"");
     }
     #[test] fn levels_and_speeds_come_from_the_client(){
         let model=|slug:&str,priority:u8,levels:&[&str],tiers:&[&str]|json!({"slug":slug,"visibility":"list","priority":priority,
@@ -187,7 +198,7 @@ mod tests{
         assert!(!try_(Some("old"),json!({"effort":"beyond"}))&&!try_(None,json!({"model":"old","effort":"max"}))&&!try_(None,json!({"model":"gone"})));
         assert!(try_(Some("elsewhere"),json!({"effort":"beyond"})));
         assert!(validate("codex",&json!({"effort":"high\" x"})).is_err()&&validate("codex",&json!({"speed":"a b"})).is_err());
-        assert_eq!(chat(&json!({"effort":"beyond"}),false)["effort"],"beyond");
+        assert_eq!(chat(&json!({"effort":"beyond"}),false,None)["effort"],"beyond");
         let list=claude_list(&json!([{"value":"opus","displayName":"Opus","supportedEffortLevels":["low","max"]}]));
         let try_=|v:Value|fits("claude",validate("claude",&v).unwrap(),&list).is_ok();
         assert!(try_(json!({"model":"opus","effort":"max"}))&&!try_(json!({"model":"opus","effort":"ultra"}))&&!try_(json!({"model":"opus","speed":"fast"})));

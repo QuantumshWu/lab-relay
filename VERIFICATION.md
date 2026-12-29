@@ -1,3 +1,14 @@
+# LabTwin 2.0.1 · Windows x64 和 macOS 验证记录
+
+- 起因：电脑上找不到 Claude Code 时，2.0.0 的卡片写「现在连不上模型服务，请检查网络和代理」。电脑知道真正的原因，但只把状态码传给机器人，机器人把 500 以上的都当成网络问题。现在原因和原话一起传过去，按状态码猜原因的几处代码去掉了。
+- 下面的 Docker、镜像、Claude Code 和它的账号都是真实的，飞书是模拟的。
+  - 一台 2.0.0 的机器人，电脑上没有 Claude Code，问它两个问题。更新到 2.0.1（约 12 秒）以后，两张卡片都写「无法启动 Codex 或 Claude Code，可能正在更新或已被移除」。
+  - 把 Claude Code 放回去，13 秒内两个问题都答完了，没有再发消息。
+- 没有登录、额度用完、服务繁忙、网络不通时各自的提示，由点名的测试检查：机器人的 `relay`、`trouble`、`model_gone`、`together`，桌面程序的 `the_chat_learns_what_stands_in_the_way`。
+- Mac 版在 GitHub 的 Apple 芯片电脑上编译，那里的测试和自我更新都通过。机器人没有在 Mac 上实际运行过。
+- 运行镜像没有变，仍是 `2.0.0-r1`。
+- SHA-256：`LabTwin.exe` 为 `c0c8e25e96648c4b8b81a3d46a4825a4b0b5782a4e1422a39082db3d6698786b`，`LabTwin-macos.zip` 为 `4fb89578bc026b7ecdee007fa651dd363a3038fb96bd05387893f0e2f4f22fbb`。
+
 # LabTwin 2.0.0 · Windows x64 和 macOS 验证记录
 
 - 起因是机器人在仪器电脑上太慢：几分钟的事做了十几分钟，长对话中途停下来整理好几分钟，这时说「停」也没有反应。原因是模型外面包了几层：Hermes，还有 LabTwin 自己加的工具和说明。

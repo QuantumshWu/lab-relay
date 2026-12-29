@@ -46,9 +46,18 @@ async def goes_on():
         m=await begins("再来","在做。","c");x=p.say("不做了");d.begun(await d.next(text="不做了"));d.done("停了。");await stands(x,"停了。");await stands(m,"在做。")
         w=await begins("看着温度","在看。","w");m=await begins("也扫描","也在扫。","s","w");d.begun(task="s");d.done("也扫完了。",open=["w"]);await stands(m,"也在扫。","也扫完了。");d.begun();d.done("31 度了。",open=["w"]);await r.shows(w,"在看。\n31 度了。\n"+GOING)
         c=p.say("/stop");await d.next("stop");d.done("",stopped=True);await stands(w,"在看。","31 度了。","已停止。已经完成的操作不会撤销。");await stands(c,"已停止。已经完成的操作不会撤销。")
-        m=await begins("内存","在算。","e");d.gone("out of memory");d=None;await stands(m,"在算。",CUT)
-        m=await begins("停电","在算了。","f");await r.kill();d=None;assert GOING in r.card(m);await r.start();await r.connect();await stands(m,"在算了。",CUT)
-        m=await begins("停机","又在算。","g");stop=asyncio.create_task(r.stop());d=None;await r.says(m,"又在算。\n"+CUT);await stop;await r.start();await r.connect();await stands(m,"又在算。",CUT)
+        # The desk dies, the power is cut, the robot is stopped: the brain is told in its next desk, and goes on in the same card.
+        async def again(m,answer,*more):
+            nonlocal d
+            d=await p.desk();l=await d.next(text="刚才中断过");assert l["n"]==[] and l["task"]=="again" and "重新打开" in l["text"] and "还在等结果" in l["text"],l
+            d.begun(task="again");d.done(answer,open=more)
+        m=await begins("内存","在算。","e");d.gone("out of memory");await again(m,"内存不够，改小了重算。","e2");await r.shows(m,"在算。\n内存不够，改小了重算。\n"+GOING);d.begun(task="e2");d.done("算完了。");await stands(m,"在算。","内存不够，改小了重算。","算完了。")
+        m=await begins("停电","在算了。","f");await r.kill();assert GOING in r.card(m);await r.start();await r.connect();await again(m,"停过电，重新算完了。");await stands(m,"在算了。","停过电，重新算完了。")
+        m=await begins("停机","又在算。","g");stop=asyncio.create_task(r.stop());await r.shows(m,"又在算。\n机器人停机了，恢复后会接着做这条。");same(r.light(m)[0],"orange");await stop;await r.start();await r.connect();await again(m,"");await stands(m,"又在算。")
+        # A desk that dies of this work again and again is not opened for it for ever.
+        m=await begins("总是断","开始了。","k")
+        for _ in range(3):d.gone("out of memory");d=await p.desk();await d.next(text="刚才中断过");d.begun(task="again");d.done("",open=["k"])
+        d.gone("out of memory");await stands(m,"开始了。",CUT);same(r.light(m),("red","🔴 没有完成"));d=None
         m=await begins("没说完","也在算。","h");d.begun(task="h");d.done("算好了。");await stands(m,"也在算。","算好了。");await r.kill();d=None;await r.start();await r.connect();await asyncio.sleep(1.5);await stands(m,"也在算。","算好了。")
 
 
@@ -75,13 +84,82 @@ async def together():
         # A card that Feishu refuses. What stood there while the brain was at work is gone.
         m=p.say("怪的");d.begun(await d.next(text="怪的"));d.step("Bash","算");await r.shows(m,"正在运行命令");r.feishu.fail(r"im/v1/messages/om_",2,method="PATCH",code=230099);d.done("怪的回答。",open=["d"]);await r.shows(m,"回答见下方。\n"+GOING);d.begun(task="d");d.done("算完了。");await stands(m,"回答见下方。\n算完了。","怪的回答。")
         # The program of the brain dies. It goes on with the turn that was under way.
-        m,_=await begins("一","一在做。","e");x,_=await begins("二","二在做。","e","f");d.begun(task="e");d.up(on="ready");d.done("一做完了。");await stands(m,"一在做。\n一做完了。");await stands(x,"二在做。\n"+CUT)
-        m,_=await begins("三","三在做。","g");d.up(on="ready");d.begun();d.done("程序断过，我重新开始。",open=["h"]);await until(lambda:cards_of(m)[0]=="三在做。\n"+CUT and cards_of(m)[1].startswith("程序断过，我重新开始。"),10,"the brain can still say something");d.begun(task="h");d.done("");await asyncio.sleep(.5)
+        m,_=await begins("一","一在做。","e");x,_=await begins("二","二在做。","e","f");d.begun(task="e");d.up(on="ready");d.done("一做完了。");await stands(m,"一在做。\n一做完了。");await stands(x,"二在做。\n这里在后台做的事中断了。机器人已经得知，后面的进展见它最新的回答。")
+        m,_=await begins("三","三在做。","g");d.up(on="ready");d.begun();d.done("程序断过，我重新开始。",open=["h"]);await r.shows(m,"三在做。\n程序断过，我重新开始。\n"+GOING);d.begun(task="h");d.done("");await stands(m,"三在做。\n程序断过，我重新开始。")
         # The model is away when the work is over, and after that in the middle of a question that has begun some.
         why=["login"];r.mind=lambda *_:{"error":"not signed in","why":why[0]} if why[0] else "1"
-        m,_=await begins("四","四在做。","i");d.begun(task="i");d.done("not signed in",why="login");await stands(m,"四在做。\n后台的任务有了结果，但模型当时用不了，还没有写出来。需要的话请问一句。");why[0]=""
+        m,_=await begins("四","四在做。","i");d.begun(task="i");d.done("not signed in",why="login");await r.shows(m,"还没有登录");assert r.card(m).startswith("四在做。\n") and r.light(m)[0]=="red",(r.card(m),r.light(m))
+        why[0]="";l=await d.next(text="刚才中断过",seconds=20);assert l["n"]==[] and l["task"]=="again" and "现在恢复了" in l["text"],l;d.begun(task="again");d.done("四做完了。");await stands(m,"四在做。\n四做完了。")
         m=p.say("五");d.begun(await d.next(text="五",seconds=20));why[0]="login";d.done("not signed in",why="login",open=["j"]);await r.shows(m,"还没有登录");why[0]="";d.begun(await d.next(text="刚才中断过",seconds=20));d.done("五在做。",open=["j"]);await r.shows(m,"五在做。\n"+GOING);d.begun(task="j");d.done("五做完了。");await stands(m,"五在做。\n五做完了。")
         m=p.say("六");d.begun(await d.next(text="六"));why[0]="login";d.done("not signed in",why="login",open=["k"]);await r.shows(m,"还没有登录");c=p.say("/stop");await d.next("stop");d.done("",stopped=True);await stands(m,STOPPED);await stands(c,STOPPED)
+
+
+@case
+async def goal():
+    """Claude Code goes on by itself until its goal is reached. Every round is reported in the card of the message that began it. The card says what the goal is, what the brain has set out to do and what it has kept, and at a glance how things stand and how they have ended."""
+    async with robot("talk=3") as r:
+        p=r.person("aims");GOING="后台还在做";STOPPED="已停止。已经完成的操作不会撤销。"
+        def raw(m,name):return next((e["text"]["content"] for e in json.loads(r.answers(m,"interactive")[0]["body"]["content"])["body"]["elements"] if e.get("element_id")==name),"")
+        async def stands(m,light,*lines):
+            try:await until(lambda:[r.words(x) for x in r.answers(m)]==["\n".join(lines)] and r.finished(m) and r.light(m)==light,10)
+            except AssertionError:raise AssertionError(f"one card should say {lines} and end as {light}, there is {[r.words(x) for x in r.answers(m)]} and {r.light(m)}") from None
+        m,d,l=await p.begin("恢复阵列");await r.shows(m,"正在思考");same(r.light(m)[0],"green");assert re.search(r"^🟢 正在思考.* · 更新于 \d\d:\d\d$",raw(m,cards.OPENED)),raw(m,cards.OPENED)
+        # The brain has set itself a goal. Its turn ends, and Claude Code begins the first round for it.
+        d.begun(l);d.done("先看相机。",open=["goal"]);d.goal("阵列恢复");await r.shows(m,"先看相机。\n目标：阵列恢复\n"+GOING);d.begun(task="goal")
+        d.up(on="list",tasks=[{"what":"复查相机","state":"completed"},{"what":"验证闪烁","state":"in_progress"},{"what":"阵列复测","state":"pending"}]);d.step("Bash","拍一组")
+        await r.shows(m,"先看相机。\n目标：阵列恢复\n✓ 复查相机　▶ 验证闪烁　○ 阵列复测\n正在运行命令（拍一组）");same(r.light(m)[0],"green")
+        d.up(on="kept",where="共享经验",title="MOT 判据");await r.shows(m,"已记住（共享经验）：MOT 判据\n正在运行命令")
+        d.done("第一轮：还没有。",open=["goal"]);d.begun(task="goal");await r.shows(m,"先看相机。\n第一轮：还没有。\n已记住（共享经验）：MOT 判据\n目标：阵列恢复\n✓ 复查相机　▶ 验证闪烁　○ 阵列复测\n")
+        d.up(on="list",tasks=[{"what":"复查相机","state":"completed"},{"what":"验证闪烁","state":"completed"},{"what":"阵列复测","state":"completed"}])
+        d.goal("",why="met",reason="the array is back");d.done("第二轮：阵列恢复了。");await stands(m,("grey","⚪ 目标已达到"),"先看相机。","第一轮：还没有。","已记住（共享经验）：MOT 判据","第二轮：阵列恢复了。","目标：阵列恢复")
+        assert re.search(r"^⚪ 目标已达到 · \d\d:\d\d$",raw(m,cards.ENDED)),raw(m,cards.ENDED)
+        x=p.say("谢谢");await d.says("不客气。",await d.next(text="谢谢"));await stands(x,("grey","⚪ 已结束"),"不客气。")
+        # A person types the command of Claude Code. Nine rounds without reaching it end the run, and the goal stays.
+        m=p.say("/goal 做不完的事");l=await d.next(text="做不完的事");same(l["text"],"/goal 做不完的事");d.goal("做不完的事");d.begun(l);d.done("第一轮。",open=["goal"]);d.begun(task="goal");d.goal("做不完的事",why="cap");d.done("")
+        await stands(m,("red","🔴 停了：连续 9 轮都没有达到目标。再说一句话，会接着做"),"第一轮。","目标：做不完的事")
+        # The next words go on with it. What cannot be reached ends with the reason of the model.
+        m=p.say("再试");d.begun(await d.next(text="再试"));await r.shows(m,"目标：做不完的事\n正在思考");d.goal("",why="impossible",reason="需要人到现场确认光路");d.done("我做不了。");await stands(m,("red","🔴 停了：需要人到现场确认光路"),"我做不了。","目标：做不完的事")
+        # A stop gives up the goal too. The service does not look whether it knows of one: after a break it may not have heard of it.
+        m=p.say("/goal 一直做");l=await d.next(text="一直做");d.goal("一直做");d.begun(l);d.done("开始。",open=["goal"]);d.begun(task="goal");await r.shows(m,"开始。\n目标：一直做");c=p.say("/stop");await d.next("stop");d.done("",stopped=True);same((await d.next("aim"))["text"],"")
+        d.goal("");await stands(m,("grey","⚪ 已结束"),"开始。",STOPPED);x=p.say("好");d.begun(await d.next(text="好"));await r.shows(x,"正在思考");assert "目标" not in r.card(x),r.card(x);d.done("好的。");await stands(x,("grey","⚪ 已结束"),"好的。")
+        c=p.say("/stop");same((await d.next("aim"))["text"],"");l=await d.next(text="stop");d.begun(l);d.done("没有在做的事。");await stands(c,("grey","⚪ 已结束"),"没有在做的事。")
+        # So it is for somebody whose desk is not there: the next one is told before anything else.
+        q=r.person("unheard");c=q.say("/stop");e=await q.desk();same((await e.next("aim"))["text"],"");l=await e.next(text="stop");e.begun(l);e.done("没有在做的事。");await stands(c,("grey","⚪ 已结束"),"没有在做的事。")
+        # The run for a goal ends while something of the same card still goes on in the background. How it has ended stands in the card at once, and stays.
+        m=p.say("/goal 扫完");l=await d.next(text="扫完");d.goal("扫完");d.begun(l);d.done("在扫。",open=["goal","s"]);d.begun(task="goal");d.goal("",why="impossible",reason="需要人到现场");d.done("我做不了。",open=["s"])
+        await r.shows(m,"在扫。\n我做不了。\n目标：扫完\n停了：需要人到现场\n"+GOING);same(r.light(m)[0],"green")
+        assert "目标：扫完\\n🔴 停了：需要人到现场" in json.dumps(json.loads(r.answers(m,"interactive")[0]["body"]["content"]),ensure_ascii=False),r.answers(m,"interactive")[0]["body"]["content"]
+        d.begun(task="s");d.done("后台的也结束了。");await stands(m,("grey","⚪ 已结束"),"在扫。","我做不了。","目标：扫完","停了：需要人到现场","后台的也结束了。")
+        # The model is away when Claude Code asks it whether the goal is reached. When it is back the brain is told, and goes on.
+        why=["network"];r.mind=lambda *_:{"error":"offline","why":why[0]} if why[0] else "1"
+        m=p.say("/goal 等网络");l=await d.next(text="等网络");d.goal("等网络");d.begun(l);d.done("做了一步。",open=["goal"],lost=["network","offline"])
+        await r.shows(m,"做了一步。\n目标：等网络\n现在连不上模型服务");same(r.light(m)[0],"orange")
+        why[0]="";l=await d.next(text="刚才中断过",seconds=20);assert l["n"]==[] and l["task"]=="again" and "现在恢复了" in l["text"],l
+        d.begun(task="again");d.goal("",why="met");d.done("网络回来了，做完了。");await stands(m,("grey","⚪ 目标已达到"),"做了一步。","网络回来了，做完了。","目标：等网络")
+
+
+@case
+async def lights():
+    """How things stand is one line in its colour: also when a step says several lines about itself, and while the model is away in the middle of an answer."""
+    async with robot("talk=3") as r:
+        p=r.person("lights");m,d,l=await p.begin("画图");d.begun(l)
+        d.step("Bash","第一行\n第二行");await until(lambda:r.light(m)[1].startswith("🟢 正在运行命令（第一行 第二行）"),10,"one line");same(r.light(m)[0],"green")
+        d.up(on="step",id="a",over=True);d.text("写到一半");await r.shows(m,"写到一半\n正在写回答");same(r.light(m)[0],"green")
+        d.up(on="away",why="network",text="offline");await r.shows(m,"写到一半\n现在连不上模型服务");same(r.light(m)[0],"orange")
+        d.up(on="away");await r.shows(m,"写到一半\n正在写回答");same(r.light(m)[0],"green")
+        d.done("写完了。");await r.says(m,"写完了。");same(r.light(m),("grey","⚪ 已结束"))
+
+
+@case
+async def long_away():
+    """The model is away for longer than a conversation without a desk is kept in mind. What it still owes is not forgotten: when the model is back, the brain is told in a new desk."""
+    async with robot("talk.REST=1","talk=5") as r:
+        p=r.person("owed");why=["network"];r.mind=lambda *_:{"error":"offline","why":why[0]} if why[0] else "1"
+        m,d,l=await p.begin("扫描");d.begun(l);d.done("在扫。",open=["a"]);await r.shows(m,"在扫。\n后台还在做")
+        d.begun(task="a");d.done("",why="network");await r.shows(m,"现在连不上模型服务");d.gone()
+        await asyncio.sleep(12)  # Several times as long as such a conversation is kept.
+        why[0]="";e=await p.desk(60);l=await e.next(text="刚才中断过",seconds=20);assert l["task"]=="again",l
+        e.begun(task="again");e.done("接着扫完了。");await until(lambda:"接着扫完了。" in r.card(m) and r.finished(m),10,"the card of the work that went on")
 
 
 @case
@@ -172,7 +250,8 @@ async def early():
         r.send=send;[send(l) for l in held];await d.quiet(1);m=a.say("这次可以");l=await d.next(text="这次可以");assert "太早了" not in l["text"];d.begun(l)
         n=a.say("/new");await d.next("stop");d.done("",stopped=True);await d.next("new");await r.says(m,"已停止");await r.says(n,"新的对话");m=a.say("还认识我吗？");l=await d.next();assert "中断" not in l["text"];d.begun(l)
         s,t=a.say("/stop"),a.say("/stop");await d.next("stop");d.done("",stopped=True);await r.says(m,"已停止");await r.says(s,"已停止")
-        if (l:=await asyncio.wait_for(d.lines.get(),10))["do"]=="stop":d.done("",stopped=True)
+        while (l:=await asyncio.wait_for(d.lines.get(),10))==AIMLESS:pass
+        if l["do"]=="stop":d.done("",stopped=True)
         else:await d.says("没有在做的事。",l)
         await until(lambda:r.finished(t),10,"the second /stop is answered")
 

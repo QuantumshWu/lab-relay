@@ -15,6 +15,9 @@ LIMIT=22_000  # Bytes of one card. Feishu allows 30 KB.
 TABLES=5  # In one card.
 MOST=6  # Cards for one answer. The rest goes out as a file.
 OPENED="labtwin_writing"  # The name of the element that says what a LabTwin is at. A card that has one is not finished.
+NOTES="labtwin_notes"  # That of what there is to know besides, above it.
+ENDED="labtwin_ended"  # That of the line below a finished card: how it has ended, and when.
+LIGHTS={"🟢":"green","🟠":"orange","🔴":"red","⚪":"grey"}  # How things stand, to be seen at a glance: such a line begins with one of them and has its colour.
 # Code, display formulas, pictures. Whatever stands in code is only code.
 PARTS=re.compile(r"(?s)(`{3,}|~{3,}).*?(?:\1|\Z)|(`+)(?!`).*?(?<!`)\2(?!`)|(?<!\\)\$\$(.+?)(?<!\\)\$\$|\\\[(.+?)\\\]"
                  r"|!\[([^\]\n]*)\]\(\s*(<[^>\n]*>|(?:[^()\n]|\([^()\n]*\))*?)(?:\s+\"[^\"\n]*\")?\s*\)")
@@ -276,12 +279,17 @@ def draft(text):
     return text[:at]+OPEN.sub("",text[at:])
 
 
-def card(elements,summary="",doing=""):
+def card(elements,summary="",doing="",ended=""):
     """`doing`: it is going to be written on. What the robot is at stands below its words and has a name. So the other robots in a
-    group know that the card is not finished, and do not take the one for the other."""
+    group know that the card is not finished, and do not take the one for the other. It is the last line of `doing`. The lines
+    before it say what there is to know besides. `ended`: the line below a card that is finished."""
     config={"update_multi":True}
-    if doing:elements=[*elements,{**bare(doing)[0],"element_id":OPENED}]
-    else:config["streaming_mode"]=False
+    if doing:
+        notes,_,line=doing.rpartition("\n")
+        elements=[*elements,*noted(notes.splitlines(),NOTES),light(line,OPENED)]
+    else:
+        config["streaming_mode"]=False
+        if ended:elements=[*elements,light(ended,ENDED,"notation")]
     if summary:config["summary"]={"content":summary[:120]}
     return {"schema":"2.0","config":config,"body":{"elements":elements or [{"tag":"markdown","content":" "}]}}
 
@@ -297,6 +305,17 @@ def finished(payload):
 def bare(text):
     """Without any formatting, for a text that Feishu refuses."""
     return [{"tag":"div","text":{"tag":"plain_text","content":text[:9000]}}]
+
+
+def light(line,name,size="normal"):
+    """How things stand, in the colour of the sign that the line begins with."""
+    colour=LIGHTS.get(line[:1])
+    return {"tag":"div","text":{"tag":"plain_text","content":line[:3000],"text_size":size,**({"text_color":colour} if colour else {})},"element_id":name}
+
+
+def noted(lines,name=""):
+    """What there is to know besides the words, small and grey. Without a name it stays in the card like the words."""
+    return [{"tag":"div","text":{"tag":"plain_text","content":"\n".join(lines)[:3000],"text_size":"notation","text_color":"grey"},**({"element_id":name} if name else {})}] if lines else []
 
 
 def picture(key,name):
@@ -321,7 +340,7 @@ def said(node,doing=True):
     if isinstance(node,list):
         rows=[said(x,doing) for x in node]
         return ("" if node and all(isinstance(x,dict) and x.get("tag") in PIECES for x in node) else "\n").join(r for r in rows if r)
-    if not isinstance(node,dict) or not doing and node.get("element_id")==OPENED:return ""
+    if not isinstance(node,dict) or not doing and node.get("element_id") in (OPENED,NOTES,ENDED):return ""
     kind=node.get("tag")
     if kind=="table" and isinstance(node.get("columns"),list):
         names=[c.get("name") for c in node["columns"]]
