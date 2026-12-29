@@ -12,8 +12,8 @@ $hash=(Get-FileHash -LiteralPath $exe).Hash.ToLowerInvariant()
 $pin=Get-Content -Raw -LiteralPath (Join-Path $base 'assets/image/channel.json') | ConvertFrom-Json
 $meta=& $exe --image-info | Out-String | ConvertFrom-Json
 if($meta.teamInvite -ne $false){throw 'Only a verified public build can be packaged. Do not publish a team invitation.'}
-if($LASTEXITCODE -or !$meta.unified -or $meta.registry -cne ($pin.repository+'@'+$pin.digest) -or
-   $meta.archiveHash -cne $pin.archive_hash -or $meta.archiveName -cnotmatch '^labtwin-linux-amd64-r\d+\.tar$'){
+if($LASTEXITCODE -or $meta.registry -cne ($pin.repository+'@'+$pin.digest) -or
+   $meta.archiveHash -cne $pin.amd64.archive_hash -or $meta.archiveName -cnotmatch '^labtwin-linux-amd64-\d+\.\d+\.\d+-r\d+\.tar$'){
     throw 'Client and published image differ.'
 }
 if(!$VerifyLog){$VerifyLog=Join-Path $base 'build/verified-exe.sha256'}

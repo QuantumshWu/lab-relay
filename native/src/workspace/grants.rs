@@ -1,10 +1,10 @@
 //! One policy snapshot, atomically replaced on Windows and mounted read-only
-//! in the Feishu gateway. No task container receives the policy directory.
+//! in the robot's container.
 use super::*;
 pub(super) const FILE:&str="access/members.json";
 const BAD:&str="成员权限配置无效，请重新核对。";
 
-#[derive(Clone,Copy,PartialEq,Eq,Debug)]
+#[derive(Clone,Copy,PartialEq,Eq,PartialOrd,Ord,Debug)]
 pub(crate) enum Role {Blocked,Member,Operator,Admin}
 /// What somebody may use on this PC: nothing, the prepared programs, or everything as if sitting in front of it.
 #[derive(Clone,Copy,PartialEq,Eq,PartialOrd,Ord,Debug)]

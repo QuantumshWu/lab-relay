@@ -5,6 +5,7 @@ import {removeRobot,standing,type Removed,type Robot} from "./removal.js"
 import {Dialog,Segmented,StatusLine,ruledList,type StatusWord} from "./zlc/fluent/index.js"
 import {manageAudience} from "./audience.js"
 import {restore} from "./operations.js"
+import {servers} from "./servers.js"
 
 type LocalImage={tag:string;id:string;bytes:number;usedBy:string[]}
 type Op="start"|"stop"|"setup"
@@ -67,7 +68,7 @@ export async function manageLocal(selected:string,onRemoved:Removed){
     if(changing||key===tab)return
     tab=String(key);tabs.setCurrent(key);void load()
   },"管理对象")
-  tabs.setChoices([["robots","机器人"],["images","镜像"]])
+  tabs.setChoices([["robots","机器人"],["servers","这台电脑的 MCP"],["images","镜像"]])
   tabs.setCurrent(tab)
   const refresh=action("刷新",()=>load(),"quiet","重新读取飞书名称和本机状态")
   const portals=row(
@@ -75,7 +76,8 @@ export async function manageLocal(selected:string,onRemoved:Removed){
     action("我的飞书应用 ↗",()=>api("link",{target:"feishu"}),"quiet","打开飞书开发者后台"),
     action("导入知识备份",()=>restore(change),"quiet","由配置助手生成的备份文件建立一台新机器人")
   )
-  d.content.append(row(tabs.root,space(),refresh),portals,hint,list,feedback)
+  const mcp=servers(change),add=action("添加",()=>mcp.add())
+  d.content.append(row(tabs.root,space(),row(add,refresh)),portals,hint,list,feedback)
   const close=d.addAction("关闭","done")
   let release:Release|undefined
   const look=action("检查更新",async()=>{
@@ -99,18 +101,19 @@ export async function manageLocal(selected:string,onRemoved:Removed){
   // The list itself stays scrollable while a robot starts.
   function busy(on:boolean){
     changing=on;d.hold(on?"":undefined)
-    close.disabled=refresh.disabled=on
+    close.disabled=refresh.disabled=add.disabled=on
     tabs.root.inert=portals.inert=about.inert=on
     for(const button of list.querySelectorAll("button"))button.inert=on
   }
   function doing(text:string){feedback.textContent=text;d.hold(text)}
+  const nothing=()=>list.childElementCount?"":tab==="robots"?"没有可管理的本机机器人。":tab==="images"?"没有找到本机镜像。":"还没有添加程序。"
   async function change(fn:()=>Promise<string>,reload=true){
     if(changing)return
     busy(true)
     try{
       const text=await fn()
       if(text&&reload)await load(text)
-      else feedback.textContent=text
+      else feedback.textContent=text||nothing()
     }catch(e){feedback.textContent=e instanceof Error?e.message:String(e)}
     finally{busy(false)}
   }
@@ -209,7 +212,7 @@ export async function manageLocal(selected:string,onRemoved:Removed){
     remove.setAttribute("aria-label","删除机器人 "+name+" "+item.id)
     const title=words(name+(item.id===selected?" · 当前":""),"metric")
     title.title=item.id
-    const legacy=item.feishuName&&item.name!==name&&!item.name.startsWith("待绑定飞书 · ")?item.name:""
+    const legacy=item.feishuName&&item.name!==name&&item.name!=="待绑定飞书 · "+item.id?item.name:""
     const identity=wrap("row-txt",title,note(legacy?"本地原名 "+legacy+" · "+item.id:item.id))
     const folder=action("打开目录",()=>change(async()=>{await api("folder",{id:item.id});return ""}))
     folder.setAttribute("aria-label","打开目录 "+name)
@@ -238,8 +241,8 @@ export async function manageLocal(selected:string,onRemoved:Removed){
   }
   function imageRow(item:LocalImage){
     const used=[...new Set(item.usedBy.map(k=>{
-      const project=k.match(/^labrelay-(.+)-(?:hermes|work)-\d+$/)?.[1]
-      return names.get(k)??(project&&names.get(project))??k
+      const project=k.match(/^labrelay-(.+)-[a-z]+-\d+$/)?.[1]
+      return names.get(k)??(project&&names.get(project))??(k.startsWith("labtwin-desk-")?"进行中的对话":k)
     }))]
     const release=item.tag.match(/-r(\d+)$/)?.[1]
     const label=words(item.tag===__IMAGE__?"LabTwin · 含中文排版":
@@ -260,8 +263,10 @@ export async function manageLocal(selected:string,onRemoved:Removed){
     const rev=++generation
     list.replaceChildren();slots.clear()
     feedback.textContent=done||"正在读取…"
-    portals.hidden=tab!=="robots"
-    hint.textContent=tab==="robots"?"删除本机配置会保留飞书应用。要删除已发布的应用，请先在飞书停用。":"只列 LabTwin 的 Docker 镜像。仍有引用时不能删除。"
+    portals.hidden=tab!=="robots";add.hidden=tab!=="servers"
+    hint.textContent=tab==="robots"?"删除本机配置会保留飞书应用。要删除已发布的应用，请先在飞书停用。":
+      tab==="images"?"只列 LabTwin 的 Docker 镜像。仍有引用时不能删除。":
+      "沙盒关闭时，实验操作和 Owner 级成员可以通过机器人使用这些程序。\nZLC 等程序在你同意后会自己加到这里。以前加在 Codex 或 Claude Code 里的，请在这里再加一次。"
     try{
       if(tab==="robots"){
         const bots=await api<Robot[]>("localRobots")
@@ -271,13 +276,17 @@ export async function manageLocal(selected:string,onRemoved:Removed){
         bots.sort((a,b)=>Number(b.id===selected)-Number(a.id===selected))
         list.replaceChildren(...bots.map(robotRow))
         void survey(bots,rev)
+      }else if(tab==="servers"){
+        const rows=await mcp.rows()
+        if(rev!==generation)return
+        list.replaceChildren(...rows)
       }else{
         const images=await api<LocalImage[]>("localImages")
         if(rev!==generation)return
         images.sort((a,b)=>Number(b.tag===__IMAGE__)-Number(a.tag===__IMAGE__))
         list.replaceChildren(...images.map(imageRow))
       }
-      feedback.textContent=done||(!list.childElementCount?(tab==="robots"?"没有可管理的本机机器人。":"没有找到本机镜像。"):"")
+      feedback.textContent=done||nothing()
     }catch(e){if(rev===generation)feedback.textContent=e instanceof Error?e.message:String(e)}
   }
   const opened=d.open()

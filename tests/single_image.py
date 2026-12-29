@@ -1,7 +1,7 @@
 """Exercise an EXE copied to an empty directory, including real offline XeLaTeX.
 
 Does not change any robot or delete existing data. On a clean Docker host this
-downloads the pinned public runtime. Pass --cold to require an empty r13 cache.
+downloads the published image. Pass --cold to require a host without it.
 """
 from pathlib import Path
 import argparse
@@ -38,9 +38,9 @@ def exercise(source, cold=False):
         def app(*args):
             return json.loads(run(exe, *args, cwd=tmp, timeout=3750))
         info = app("--image-info")
-        assert info["unified"] and info["compiler"] == "xelatex"
+        part = pin[run(*ENGINE, "version", "--format", "{{.Server.Arch}}").decode().strip()]
         assert info["registry"] == pin["repository"] + "@" + pin["digest"]
-        assert info["archiveHash"] == pin["archive_hash"] and info["downloadBytes"] == pin["bytes"]
+        assert info["archiveHash"] == part["archive_hash"] and info["downloadBytes"] == part["bytes"]
         if cold:
             assert info["archive"] is None, "Move the cached TAR aside on a disposable test host"
             for name in (info["tag"], info["registry"]):
@@ -51,7 +51,7 @@ def exercise(source, cold=False):
         print(f"Ready in {time.monotonic()-begin:.1f} s", flush=True)
         assert "复用" in app("--prepare-image", "--confirmed")["detail"]
         image_id = run(*ENGINE, "image", "inspect", info["tag"], "--format", "{{.Id}}").decode().strip()
-        assert image_id in (pin["digest"], pin["config"])
+        assert image_id in (pin["digest"], part["manifest"], part["config"])
         before = images()
         for example, pages in (("short", 1), ("main", 7)):
             tex = (ROOT / "assets/tex" / (example+".tex")).read_bytes()

@@ -6,7 +6,7 @@ mod quick;
 pub(crate) mod permissions;
 use crate::{bridge,cli,workspace};
 use serde_json::{Value,json};
-use std::{collections::BTreeSet, fs, io::{Read,Write},path::PathBuf,process::Child,
+use std::{collections::BTreeSet, fs, io::{Read,Write},path::PathBuf,process::{Child,Command,Stdio},
     sync::{Arc,Condvar,Mutex,MutexGuard,OnceLock},
     thread,time::{Duration,Instant,SystemTime,UNIX_EPOCH}};
 
@@ -173,8 +173,8 @@ impl Job{
         let reply=match field(&s.ui["pending"],"type").as_str(){
             "question"=>{
                 let val=field(a,"answer");
-                if val.is_empty()||val.chars().count()>ANSWER||workspace::looks_private(&val){
-                    return Err("请把答复控制在 8000 字以内，不要在这里输入密钥、密码或令牌。".into())
+                if val.is_empty()||val.chars().count()>ANSWER{
+                    return Err("答复不能为空，最多 8000 字。".into())
                 }
                 s.has_answer=true;json!({"answer":val})
             }
@@ -261,7 +261,7 @@ impl Job{
             if !bridge::plan_tools().iter().any(|t|t["name"]==op){return Err("本轮仅讨论新建草稿。请由本人点击部署。".into())}
             if op=="configure_robot"{
                 let name=field(&a,"name");
-                if name.is_empty()||name.encode_utf16().count()>80||name.chars().any(char::is_control)||workspace::looks_private(&name){return Err("请核对机器人名称。".into())}
+                if name.is_empty()||name.encode_utf16().count()>80||name.chars().any(char::is_control){return Err("请核对机器人名称。".into())}
                 let profile=json!({"name":name});
                 s.ui["profileDraft"]=profile.clone();s.touch();
                 return Ok(json!({"draft":profile,"deployed":false}))
@@ -270,9 +270,6 @@ impl Job{
         if self.cfg["task"]=="distill"{
             if op!="ask_user"{return Err("蒸馏不使用部署工具。".into())}
             drop(s);return study::interview(self,&a)
-        }
-        if op!="show_qrcode" && workspace::looks_private(&a.to_string()){
-            return Err("内容可能含敏感凭据，请脱敏后再试。".into())
         }
         match op{
             "set_plan"=>{
@@ -301,9 +298,6 @@ impl Job{
             }
             "ask_user"|"request_approval"=>{
                 let question=field(&a,"question");
-                if ["密码","验证码","密钥","api key","token","secret","授权码"].iter().any(|w|question.to_ascii_lowercase().contains(w)){
-                    return Err("请勿向用户索要秘密，在官方终端完成授权。".into())
-                }
                 drop(s);
                 return self.ask(json!({"type":if op=="ask_user"{"question"}else{"approval"},"question":question,"options":a["options"],"details":a["details"]}))
             }
@@ -420,7 +414,7 @@ impl Job{
         let current=target(&id)?.ok_or("实例已不存在。请重新核对。")?;
         if name=="setup"{
             let bot=workspace::assistant(&id)?.ok_or("尚未配置机器人模型。")?;
-            crate::model::ready(&field(&bot,"kind"),&field(&bot,"custom"))?;
+            crate::clients::ready(&field(&bot,"kind"),&field(&bot,"custom"))?;
             return Ok(json!({"approved":true,"performed":true,"detail":"已核对机器人独立的模型配置。"}))
         }
         if matches!(name.as_str(),"publish"|"skill"|"rollback")&&self.lock().knowledge_version.is_some_and(|v|current["version"]!=v){
@@ -511,7 +505,6 @@ fn task_config(a:&Value)->Res<Value>{
             return Err("知识版本已变，请重新核对勾选。".into())
         }
         cfg["materials"]=crate::materials::validate(&a["materials"])?;
-        workspace::guard(&cfg["materials"],&if new{Value::Null}else{workspace::handle("materials",&json!({"id":id}))?})?;
         cfg["attachmentIds"]=a["attachmentIds"].clone();
         cfg["applySelection"]=json!(true);
     }
@@ -525,7 +518,6 @@ fn task_config(a:&Value)->Res<Value>{
             return Err("请核对机器人名称和材料长度。".into())
         }
         cfg[k]=json!(t);
-        workspace::guard(&cfg[k],existing.as_ref().unwrap_or(&Value::Null))?
     }
     if let Some(p)=existing{
         cfg["version"]=p["version"].clone();
@@ -557,6 +549,21 @@ impl Held{
         if held.group.is_none(){return Err("无法为该助手建立可取消的进程组。".into())}
         Ok(held)
     }
+    /// Without a window, and with a pipe in each direction.
+    pub fn start(cmd:&mut Command)->Res<Self>{
+        Self::of(crate::os::quiet(cmd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e|e.to_string())?)
+    }
+    /// Whether it has ended by itself within this time.
+    pub fn wait(&mut self,limit:Duration)->bool{
+        let start=Instant::now();
+        loop{
+            if !matches!(self.child.try_wait(),Ok(None)){return true}
+            if start.elapsed()>=limit{return false}
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+    /// It has ended by itself. What it has left running goes on.
+    pub fn leave(mut self){if let Some(group)=self.group.take(){group.leave()}}
     /// The group goes first: what the program has started is found by way of the program.
     pub fn end(&mut self){
         self.group=None;
@@ -564,7 +571,8 @@ impl Held{
     }
 }
 impl Drop for Held{fn drop(&mut self){self.end()}}
-fn tail(mut pipe:impl Read+Send+'static)->Arc<Mutex<Vec<u8>>>{
+/// The last words of a program.
+pub(crate) fn tail(mut pipe:impl Read+Send+'static)->Arc<Mutex<Vec<u8>>>{
     let data=Arc::new(Mutex::new(Vec::new()));let dest=data.clone();
     thread::spawn(move||{
         let mut b=[0;8192];
@@ -594,7 +602,7 @@ fn execute(job:&Session)->Res<()>{
         let status=crate::inspect_instance(&id)?;
         let mut state=job.lock();
         state.completed=Some(true);
-        state.ui["summary"]=json!(format!("Docker {}，网关 {}，飞书 {}。{}{}",
+        state.ui["summary"]=json!(format!("Docker {}，机器人 {}，飞书 {}。{}{}",
             if status["engine"]==true{"已启动"}else{"未就绪"},
             if status["container"]["running"]==true{"运行中"}else{"未运行"},
             if status["container"]["refused"].is_string(){"不可用"}else if status["container"]["feishu"]=="connected"{"已连接"}else{"未连接"},
@@ -692,7 +700,7 @@ pub fn handle(op:&str,a:&Value)->Res<Value>{
         "agentTest"=>{
             let kind=field(a,"kind");
             let settings=crate::preferences::selection(&kind,&field(a,"custom"),&a["settings"])?;
-            crate::model::check(&kind,&field(a,"custom"),&settings)
+            crate::source::check(&kind,&field(a,"custom"),&settings)
         },
         "agentLast"=>checkpoint(),
         "agentStart"=>start(task_config(a)?),
@@ -731,8 +739,8 @@ pub fn handle(op:&str,a:&Value)->Res<Value>{
                 "agentSteer"=>{
                     if job.cfg["quick"]==true{return Err("自动部署按选定范围运行。请在「自定义部署」中交给助手。".into())}
                     let text=field(a,"text");
-                    if text.is_empty()||text.chars().count()>4096||workspace::looks_private(&text){
-                        return Err("请仅填写本轮要补充的要求，不要输入密码或凭据。".into())
+                    if text.is_empty()||text.chars().count()>4096{
+                        return Err("补充要求不能为空，最多 4096 字。".into())
                     }
                     let mut s=job.lock();s.ready()?;
                     if s.ui["pending"].is_object(){return Err("请先回答当前问题。".into())}
@@ -894,7 +902,6 @@ mod tests {
         let p=wait(&j);let run=j.snapshot()["run"].clone();
         assert!(j.answer(&json!({"run":"stale","nonce":p["nonce"],"answer":"old"})).is_err());
         assert!(j.answer(&json!({"run":run,"nonce":0,"answer":"another"})).is_err());
-        assert!(j.answer(&json!({"run":run,"nonce":p["nonce"],"answer":"api_key=private-key"})).is_err());
         let a=json!({"run":run,"nonce":p["nonce"],"answer":"private-answer"});
         j.answer(&a).unwrap();
         assert_eq!(t.join().unwrap().unwrap()["answer"],"private-answer");

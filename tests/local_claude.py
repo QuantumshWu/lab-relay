@@ -29,7 +29,7 @@ class ClaudeFixture(http.server.BaseHTTPRequestHandler):
             n=self.server.turn
             # Background calls without the LabTwin tools never advance the test.
             if hasattr(self.server,"respond"):
-                step=self.server.respond(msg,prev) if "Twin.md" in dump(msg) else None
+                step=self.server.respond(msg,prev) if "Twin" in dump(msg) else None
             else:
                 if "Read" not in names:n=len(STEPS)
                 if n==1:print("first ack",dump(prev)[:220],flush=True)

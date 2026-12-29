@@ -11,12 +11,6 @@ use windows_sys::{core::w,Win32::{Globalization::{GetOEMCP,MultiByteToWideChar},
     Registry::{RegGetValueW,HKEY_CURRENT_USER,RRF_RT_REG_DWORD,RRF_RT_REG_SZ}}}};
 
 type Res<T>=Result<T,String>;
-/// In a sentence for a model: work on this Windows PC, run a command in PowerShell, leave a program running with Start-Process.
-pub const PC:&str="Windows PC";
-pub const SHELL:&str="Windows PowerShell";
-pub const DETACH:&str="Start-Process";
-/// A folder as an example.
-pub const FOLDER:&str="D:/lab/control";
 /// Where the person puts files for LabTwin.
 macro_rules! beside{()=>{"LabTwin.exe 旁边"}}
 pub(crate) use beside;
@@ -45,7 +39,6 @@ pub fn leave_terminal(){
 }
 
 pub fn home()->Option<PathBuf>{env::var_os("USERPROFILE").map(PathBuf::from)}
-pub fn user()->Option<String>{env::var("USERNAME").ok()}
 /// What LabTwin keeps for itself.
 pub fn data()->Option<PathBuf>{Some(PathBuf::from(env::var_os("LOCALAPPDATA")?).join("LabTwin"))}
 /// The folder with the person's own files, such as Knowledge: where the program lies.
@@ -58,10 +51,6 @@ pub fn plain(path:&Path)->bool{
 }
 /// Links and every other kind of reparse point.
 pub fn link(meta:&fs::Metadata)->bool{meta.is_symlink()||meta.file_attributes()&0x400!=0}
-/// Folders of the system and of programs. Nobody keeps research material there.
-pub fn reserved(path:&Path)->bool{
-    path.components().any(|c|matches!(c.as_os_str().to_string_lossy().to_lowercase().as_str(),"appdata"|"windows"|"program files"|"programdata"))
-}
 
 /// A program of Windows itself, without a window.
 pub fn system(exe:&str)->Command{
@@ -90,53 +79,24 @@ pub fn runnable(_:&fs::File)->std::io::Result<()>{Ok(())}
 pub fn quiet(cmd:&mut Command)->&mut Command{cmd.creation_flags(NO_WINDOW)}
 /// For the model process of a robot, which outlives the window.
 pub fn apart(cmd:&mut Command)->&mut Command{quiet(cmd)}
-/// A process with everything it has started. What it leaves behind lives on: closing this ends nothing.
-pub struct Tree(OwnedHandle);
-impl Tree{
+/// A process with everything it has started. All of it ends with this value, and with this process whatever happens to it.
+pub struct Group(OwnedHandle);
+impl Group{
     pub fn of(child:&Child)->Option<Self>{
         unsafe{
             let h=CreateJobObjectW(std::ptr::null(),std::ptr::null());
             if h.is_null(){return None}
-            let tree=Self(OwnedHandle::from_raw_handle(h));
-            (AssignProcessToJobObject(h,child.as_raw_handle())!=0).then_some(tree)
+            let group=Self(OwnedHandle::from_raw_handle(h));
+            (group.closing(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)&&AssignProcessToJobObject(h,child.as_raw_handle())!=0).then_some(group)
         }
     }
-    pub fn end(&self){unsafe{TerminateJobObject(self.0.as_raw_handle(),1);}}
-    /// What of it runs right now: the number and the name of each process.
-    pub fn runs(&self)->Vec<(u32,String)>{
-        // The counters, and after them the numbers.
-        let mut list=[0usize;512];
-        unsafe{QueryInformationJobObject(self.0.as_raw_handle(),JobObjectBasicProcessIdList,list.as_mut_ptr().cast(),std::mem::size_of_val(&list) as u32,std::ptr::null_mut());}
-        let from=std::mem::offset_of!(JOBOBJECT_BASIC_PROCESS_ID_LIST,ProcessIdList)/std::mem::size_of::<usize>();
-        let count=unsafe{(*list.as_ptr().cast::<JOBOBJECT_BASIC_PROCESS_ID_LIST>()).NumberOfProcessIdsInList} as usize;
-        // Every program without a window has a helper of Windows, which ends with it.
-        list[from..].iter().take(count).map(|id|*id as u32).filter_map(|id|named(id).map(|name|(id,name))).filter(|(_,name)|name!="conhost.exe").collect()
-    }
-    /// Those that are still there, once what had started them has ended.
-    pub fn still(&self,_:&[(u32,String)])->Vec<(u32,String)>{self.runs()}
-}
-/// The file name of a program that runs.
-fn named(id:u32)->Option<String>{
-    use windows_sys::Win32::System::Threading::{OpenProcess,QueryFullProcessImageNameW,PROCESS_QUERY_LIMITED_INFORMATION};
-    let mut path=[0u16;1024];
-    let mut size=path.len() as u32;
-    let read=unsafe{
-        let h=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,0,id);
-        if h.is_null(){return None}
-        let h=OwnedHandle::from_raw_handle(h);
-        QueryFullProcessImageNameW(h.as_raw_handle(),0,path.as_mut_ptr(),&mut size)
-    };
-    (read!=0).then(||String::from_utf16_lossy(&path[..size as usize]).rsplit('\\').next().unwrap_or("").to_owned())
-}
-/// The same, but it ends with this value, and with this process whatever happens to it.
-pub struct Group(#[allow(dead_code)] Tree);
-impl Group{
-    pub fn of(child:&Child)->Option<Self>{
-        let tree=Tree::of(child)?;
+    /// What still runs of it goes on alone.
+    pub fn leave(self){self.closing(0);}
+    fn closing(&self,flags:u32)->bool{
         let mut limits=JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-        limits.BasicLimitInformation.LimitFlags=JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        (unsafe{SetInformationJobObject(tree.0.as_raw_handle(),JobObjectExtendedLimitInformation,
-            &limits as *const _ as *const std::ffi::c_void,std::mem::size_of_val(&limits) as u32)}!=0).then_some(Self(tree))
+        limits.BasicLimitInformation.LimitFlags=flags;
+        unsafe{SetInformationJobObject(self.0.as_raw_handle(),JobObjectExtendedLimitInformation,
+            &limits as *const _ as *const std::ffi::c_void,std::mem::size_of_val(&limits) as u32)!=0}
     }
 }
 /// A window with a terminal, for what only a person can answer.
@@ -184,6 +144,11 @@ fn words_in(bytes:&[u8],page:u32)->String{
     let mut wide=vec![0;bytes.len()];
     let n=unsafe{MultiByteToWideChar(page,0,bytes.as_ptr(),bytes.len() as i32,wide.as_mut_ptr(),wide.len() as i32)};
     if n>0{String::from_utf16_lossy(&wide[..n as usize])}else{String::from_utf8_lossy(bytes).into_owned()}
+}
+/// A program by its name or its place, as a terminal finds it: npx stands for npx.cmd.
+pub fn command(name:&str)->Command{
+    let found=||env::split_paths(&env::var_os("PATH")?).flat_map(|dir|["exe","cmd","bat"].map(|end|dir.join(format!("{name}.{end}")))).find(|p|p.is_file());
+    Command::new(if name.contains(['/','\\','.']){None}else{found()}.unwrap_or_else(||name.into()))
 }
 /// What counts as a program in the robot's folder of prepared programs.
 pub fn is_program(path:&Path)->bool{matches!(path.extension().and_then(|s|s.to_str()),Some("ps1"|"py"|"exe"))}
@@ -234,7 +199,8 @@ pub fn choose(what:Choice)->Res<Vec<PathBuf>>{
     let command=match what{
         Choice::Chats=>r#"$d=New-Object System.Windows.Forms.OpenFileDialog; $d.Multiselect=$true; $d.Filter='ChatGPT / Codex / Claude|*.zip;*.json;*.jsonl;*.jsonl.zst'; if($d.ShowDialog() -eq 'OK'){[Console]::Write((ConvertTo-Json -Compress -InputObject @($d.FileNames)))}"#,
         Choice::Folder=>r#"$d=New-Object System.Windows.Forms.FolderBrowserDialog; $d.ShowNewFolderButton=$false; if($d.ShowDialog() -eq 'OK'){[Console]::Write((ConvertTo-Json -Compress -InputObject @($d.SelectedPath)))}"#,
-        Choice::Files=>r#"$d=New-Object System.Windows.Forms.OpenFileDialog; $d.Multiselect=$true; $d.Filter='Research files|*.md;*.txt;*.tex;*.bib;*.pdf;*.docx;*.pptx;*.xlsx;*.ipynb;*.py;*.jl;*.m;*.rs;*.ts;*.cpp;*.h;*.c;*.json;*.yaml;*.toml;*.csv;*.tsv|All files|*.*'; if($d.ShowDialog() -eq 'OK'){[Console]::Write((ConvertTo-Json -Compress -InputObject @($d.FileNames)))}"#
+        Choice::Files=>r#"$d=New-Object System.Windows.Forms.OpenFileDialog; $d.Multiselect=$true; if($d.ShowDialog() -eq 'OK'){[Console]::Write((ConvertTo-Json -Compress -InputObject @($d.FileNames)))}"#,
+        Choice::Program=>r#"$d=New-Object System.Windows.Forms.OpenFileDialog; $d.Filter='程序|*.exe;*.com;*.cmd;*.bat|所有文件|*.*'; if($d.ShowDialog() -eq 'OK'){[Console]::Write((ConvertTo-Json -Compress -InputObject @($d.FileNames)))}"#
     };
     let script=format!("$ErrorActionPreference='Stop';[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);Add-Type -AssemblyName System.Windows.Forms;{command}");
     let res=system(r"System32\WindowsPowerShell\v1.0\powershell.exe").args(["-NoProfile","-STA","-NonInteractive","-Command",&script])

@@ -1,4 +1,4 @@
-//! Only LabRelay's tagged Linux runtime, on the Docker Desktop engine.
+//! Only LabTwin's tagged images, of this version and of earlier ones, on the Docker Desktop engine.
 //! Never run Compose in an instance directory or remove anything by image ID.
 use super::{cli, engine, executable, hidden, Res, NOT_INSTALLED};
 use crate::workspace;
@@ -12,11 +12,8 @@ const CHANGED: &str = "镜像标签或内容已变化，请刷新后重新选择
 const CHECK: &str = "无法完整核对本机镜像和容器，请刷新后再试。";
 const LOCAL: &str = "无法核对本机实例的镜像声明，请检查实例目录。";
 const INSPECT: &str = concat!(
-    r#"{{.Id}}|{{.Size}}|{{.Os}}/{{.Architecture}}|{{index .Config "Entrypoint"}}|"#,
-    r#"{{index .Config.Labels "io.labrelay.runtime"}}|"#,
-    r#"{{index .Config.Labels "org.opencontainers.image.title"}}|"#,
-    r#"{{index .Config.Labels "org.opencontainers.image.version"}}|"#,
-    r#"{{json .RepoTags}}|{{json .RepoDigests}}|{{index .Config.Labels "io.labtwin.compiler"}}|"#
+    r#"{{.Id}}|{{.Size}}|{{index .Config.Labels "org.opencontainers.image.title"}}|"#,
+    r#"{{index .Config.Labels "org.opencontainers.image.version"}}|{{json .RepoTags}}|{{json .RepoDigests}}|"#
 );
 
 struct Image {
@@ -39,8 +36,9 @@ fn official(tag: &str) -> bool {
     fn digits(s:&str)->bool{!s.is_empty() && s.bytes().all(|b|b.is_ascii_digit())}
     fn version(s:&str)->bool{s.split('.').count()==3 && s.split('.').all(digits)}
     let Some(s)=tag.strip_prefix(CHANNEL).or_else(||tag.strip_prefix(REPO)).filter(|s|s.len()<=128) else{return false};
+    // Up to 1.7.13 the versions of two programs stood in the name.
     let Some((versions,release))=s.split_once("-r") else{return false};
-    digits(release) && versions.split_once('-').is_some_and(|(a,b)|version(a)&&version(b))
+    digits(release) && versions.split('-').count()<=2 && versions.split('-').all(version)
 }
 fn output(exe:&Path,args:&[&str])->Res<String>{
     let result=hidden(cli(exe).args(args),30)?;
@@ -64,15 +62,11 @@ fn tags(exe:&Path)->Res<BTreeMap<String,String>>{
 fn inspect(exe:&Path, tag:&str, listed:&str)->Res<Option<Image>>{
     let raw=output(exe,&["image","inspect","--format",INSPECT,tag])?;
     let parts=raw.trim_end().split('|').collect::<Vec<_>>();
-    let [id,size,platform,entry,runtime,title,version,aliases,digests,compiler,_]=parts.as_slice()
-        else{return Err(CHECK.into())};
-    let valid=if tag==OLD_COMPILER{*compiler=="1" && *title=="LabTwin XeLaTeX"}else{
-        *entry=="[/opt/hermes/docker/entrypoint-dispatch.sh]" && hex_id(runtime) &&
-        *title=="LabRelay Hermes Feishu" && tag.strip_prefix(CHANNEL).or_else(||tag.strip_prefix(REPO))==Some(*version)
+    let [id,size,title,version,aliases,digests,_]=parts.as_slice() else{return Err(CHECK.into())};
+    let ours=if tag==OLD_COMPILER{*title=="LabTwin XeLaTeX"}else{
+        matches!(*title,"LabTwin"|"LabRelay Hermes Feishu") && tag.strip_prefix(CHANNEL).or_else(||tag.strip_prefix(REPO))==Some(*version)
     };
-    if *platform!="linux/amd64" || !valid {
-        return Ok(None)
-    }
+    if !ours {return Ok(None)}
     // The containerd store may list the manifest digest and inspect the
     // configuration digest. Match both, including names under other tags.
     let id=digest(id).ok_or(CHECK)?;
@@ -155,8 +149,8 @@ mod tests{
     use super::*;
     #[test]
     fn only_managed_release_tags_match(){
-        assert!(official(crate::image::TAG));
-        assert!(!official("labrelay/hermes-feishu:latest"));
+        for tag in [crate::image::TAG,"ghcr.io/quantumshwu/labrelay-hermes-feishu:1.0.4-2.0.1-r13","labrelay/hermes-feishu:1.0.4-2.0.1-r2"]{assert!(official(tag),"{tag}")}
+        for tag in ["labrelay/hermes-feishu:latest","ghcr.io/quantumshwu/labrelay-hermes-feishu:2.0.0-1.0.4-2.0.1-r1","ghcr.io/quantumshwu/labrelay-hermes-feishu:2.0-r1"]{assert!(!official(tag),"{tag}")}
         assert!(!official(&format!("other/{}",crate::image::TAG)));
         assert!(!official(&format!("{}-test",crate::image::TAG)));
     }
@@ -189,6 +183,11 @@ pub fn list()->Result<Value,String>{
     let exe=executable().ok_or(NOT_INSTALLED)?;
     Ok(Value::Array(inventory(&exe)?.into_iter().map(|(tag,x)|
         json!({"tag":tag,"id":x.id,"bytes":x.bytes,"usedBy":x.users})).collect()))
+}
+/// After an update: an image of another version goes when no container and no robot names it any more. Says how much room that makes.
+pub fn tidy()->u64{
+    list().unwrap_or_default().as_array().into_iter().flatten()
+        .filter(|x|x["tag"]!=crate::image::TAG&&x["usedBy"]==json!([])&&remove(x).is_ok()).filter_map(|x|x["bytes"].as_u64()).sum()
 }
 pub fn remove(args:&Value)->Result<Value,String>{
     let tag=args["tag"].as_str().filter(|s|official(s)).ok_or(CHANGED)?;

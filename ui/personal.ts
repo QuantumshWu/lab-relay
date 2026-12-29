@@ -95,9 +95,9 @@ export class Preferences {
   }
 }
 
-type Material={queries?:string[];domain?:string;section?:string;stale?:boolean;hidden?:number;transfer?:boolean;own?:boolean;sources?:string[];file?:string;key:string;hash:string;title:string;summary:string;category:string;source:string;location?:string;modified?:number;kind:"memory"|"skill"|"asset";body:string}
+type Material={queries?:string[];domain?:string;section?:string;stale?:boolean;transfer?:boolean;own?:boolean;sources?:string[];file?:string;key:string;hash:string;title:string;summary:string;source:string;location?:string;modified?:number;kind:"memory"|"skill"|"asset";body:string}
 type Edits={topics:Material[];edited?:Record<string,string>;revised?:Record<string,{hash:string;body:string}>}
-type Found={items:Material[];skipped:number;beside?:string;available?:{memory:number;skill:number;limited:number;excluded?:number}}
+type Found={items:Material[];skipped:number;beside?:string;available?:{memory:number;skill:number;limited:number}}
 const label=(m:Material)=>m.kind==="skill"?"技能":m.kind==="asset"?"原件":"记忆"
 // An equal hash means the same chapter text, perhaps edited for one robot with an older version.
 const differs=(old:Material|undefined,now:Material)=>!!old&&old.hash!==now.hash&&old.body!==now.body
@@ -159,7 +159,7 @@ export class Review {
   }
   // What the quick update may offer: changed text of deployed chapters, and chapters that are new to the owner.
   async latest(){
-    const data=await api<Edits&{revision:number;finished?:boolean;before?:object;framework?:number;query?:string;guide?:string}>("knowledgeOpen",{library:true,preview:true})
+    const data=await api<Edits&{revision:number;finished?:boolean;before?:object;framework?:number;guide?:string}>("knowledgeOpen",{library:true,preview:true})
     const left=leftOut(this.id),next=this.copy(),edits=this.rewrites(data)
     const fresh=(x:Material)=>left?!left.has(x.key.slice(0,12)):!!data.before&&!(x.key in data.before)
     const open=data.finished?data.topics.filter(x=>!x.stale&&!x.transfer&&x.source==="AI 蒸馏"&&x.kind!=="asset"&&
@@ -167,9 +167,7 @@ export class Review {
     const rows=open.filter(x=>!(x.key in edits))
     next.waiting=open.filter(x=>!rows.includes(x))
     for(const x of rows){next.chosen.set(x.key,x);next.drafts.set(x.key,x)}
-    const domains=[...new Set(rows.map(x=>x.domain||x.title))]
-    const scope=domains.slice(0,2).map(n=>"「"+n+"」").join("、")+(domains.length>2?"等 "+domains.length+" 个方向":"")
-    return {next,scope,count:rows.length,revision:data.revision,framework:data.framework,query:data.query||"",guide:data.guide||""}
+    return {next,count:rows.length,revision:data.revision,framework:data.framework,guide:data.guide||""}
   }
   remember(id:string){
     if(!this.shown.length)return
@@ -241,7 +239,7 @@ export class Review {
     body.rows=11
     dialog.content.append(...(keep?[words([m.domain,m.title].filter(Boolean).join(" · "))]:
       [note(m.source+" · "+(source?.location??"已有版本")+(source?.modified?" · "+new Date(source.modified).toLocaleDateString():"")),field("标题",title)]),
-      body,note((keep?"保存后，本机笔记里的这一章以你的文本为准，以后的蒸馏和导出也用它。":"确认选择仅修改草稿。")+"请移除个人路径、凭据和未获准共享的内容。"))
+      body,note((keep?"保存后，本机笔记里的这一章以你的文本为准，以后的蒸馏和导出也用它。":"确认选择仅修改草稿。")+"使用机器人的人都能读到，程序不检查内容。"))
     if(source&&source.body!==m.body)dialog.content.append(row(action("载入本地原文",()=>{body.value=source.body;title.value=source.title})))
     dialog.addAction("取消","no")
     const issue=note("")
@@ -255,7 +253,7 @@ export class Review {
     const valid=()=>yes.disabled=!body.value.trim()||!title.value.trim()
     body.oninput=title.oninput=valid
     if(await dialog.open()!=="yes")return
-    const draft={...m,hash:source?.hash??m.hash,title:title.value.trim(),body:body.value.trim(),summary:body.value.trim().slice(0,120),hidden:body.value.split("[已隐藏]").length-1}
+    const draft={...m,hash:source?.hash??m.hash,title:title.value.trim(),body:body.value.trim(),summary:body.value.trim().slice(0,120)}
     this.drafts.set(k,draft);this.chosen.set(k,draft);paint()
   }
   private linked(x:Material){
@@ -267,7 +265,7 @@ export class Review {
     }
     return [...this.sources.values()].filter(v=>v.key!==x.key&&v.source===x.source&&paths.has(v.location?.toLowerCase()??""))
   }
-  task?:{scope:"all"|"custom";query:string;instructions:string;extra?:string;paths:string[];conversationIds?:string[];revision:number}
+  task?:{instructions:string;extra?:string;paths:string[];conversationIds?:string[];revision:number}
   private originalFiles=new Set<string>()
   async includeApprovedCopies(id:string){
     if(!this.originalFiles.size)return
@@ -287,19 +285,17 @@ export class Review {
     // Count only the fresh local scan. A previous publication or older AI draft
     // is never another source when the user asks to process everything.
     const {memory,skill}=this.available
-    const found=words("已筛选 "+memory+" 条记忆和 "+skill+" 项技能")
-    const sourceHint=(client.kind==="codex"?"Codex":"Claude Code")+" 直接查阅本机原件，已排除系统和插件模板。"+(this.countsForStudy?.limited?"另有 "+this.countsForStudy.limited+" 项超过读取范围。":"")
+    const found=words("找到 "+memory+" 条记忆和 "+skill+" 项技能")
+    const sourceHint=(client.kind==="codex"?"Codex":"Claude Code")+" 直接查阅本机原件。"+(this.countsForStudy?.limited?"另有 "+this.countsForStudy.limited+" 项超过读取范围。":"")
     const sourceNote=note(sourceHint)
     const deployed=note(robot?"「"+robot+"」已部署 "+this.saved.size+" 项。勾选仅用于这台机器人。":"本机成果可供任何机器人选择。部署时才会应用。")
     type Source={title:string;hash?:string;kind?:string;approved?:boolean;missing?:boolean;status?:string;origin:string}
-    type Save=Edits&{framework?:number;scope?:"all"|"custom";unstructured?:boolean;paths?:string[];log?:{kind:string;time:number;text:string}[];report?:string;revision:number;query:string;guide:string;feedback:string;questions?:object[];
+    type Save=Edits&{framework?:number;unstructured?:boolean;paths?:string[];log?:{kind:string;time:number;text:string}[];report?:string;revision:number;guide:string;feedback:string;questions?:object[];
       finished?:boolean;chats?:boolean;sources?:Record<string,Source>;stats?:{total:number;cited?:number;chapters?:number}
       changes?:{added:number;modified:number;missing:number};updatedKeys?:string[];transfer?:{imported:number;skipped:number;conflicts:number}
       exportIssue?:string}
-    let saved:Save={revision:0,topics:[],query:"",guide:"",feedback:""}
-    const query=input("","只整理这些关键词（可选）",160)
-    query.setAttribute("aria-label","研究范围")
-    const guide=area("","整理要求","告诉助手你最希望保留的经验、项目或约定。",3800)
+    let saved:Save={revision:0,topics:[],guide:"",feedback:""}
+    const guide=area("","整理要求","告诉助手这次整理什么，最希望保留哪些经验、项目或约定。",3800)
     guide.rows=2
     const paths=new Set<string>()
     let chats=emptyChats()
@@ -338,8 +334,8 @@ export class Review {
       setChecked(localChats,!!history)
       changeChats.textContent=history?"改选 · "+history+" 条":"ChatGPT / Codex / Claude Code"
       const known=saved.framework===5&&!!saved.revision
-      allStart.disabled=!ready||!(memory||skill||history||paths.size||query.value.trim()||known)
-      allStart.textContent=query.value.trim()?"蒸馏所选范围":known?(saved.finished?"更新蒸馏":"继续蒸馏"):"蒸馏全部"
+      allStart.disabled=!ready||!(memory||skill||history||paths.size||known)
+      allStart.textContent=known?(saved.finished?"更新蒸馏":"继续蒸馏"):"蒸馏全部"
       privacy.hidden=!history
     }
     const privacy=note("仅蒸馏已勾选的对话。ChatGPT 勾选会在本机保留，可随时改选。")
@@ -349,18 +345,15 @@ export class Review {
       try{
         if(saved.unstructured||saved.revision&&saved.framework!==5)
           saved=await api<Save>("knowledgeClear",{library:true,revision:saved.revision})
-        const term=query.value.trim()
-        this.task={scope:term||paths.size?"custom":"all",query:term,
-          instructions:guide.value.trim(),paths:[...paths],
+        this.task={instructions:guide.value.trim(),paths:[...paths],
           conversationIds:[...chats.selected],revision:saved.revision}
         dialog.close("study")
       }catch(error){refreshButton();status.textContent=String(error)}
     }
     const allStart=action("蒸馏全部",begin,"primary")
     allStart.disabled=true
-    query.oninput=refreshButton
     const browse=action("添加文件",()=>pick(false))
-    extra.append(summaryLabel("自选范围与补充资料（可选）"),wrap("section-body",query,guide,
+    extra.append(summaryLabel("整理要求与补充资料（可选）"),wrap("section-body",guide,
       row(browse,action("授权项目目录",()=>pick(true)),space()),
       note("选择目录表示允许助手直接查阅其中相关原件。发布原件仍需在成果中勾选。")))
     const folder=action("打开成果",()=>api("knowledgeFolder",{library:true}))
@@ -488,7 +481,7 @@ export class Review {
             choice.disabled=!!chapter.stale
             setChecked(choice,!chapter.stale&&this.chosen.has(chapter.key))
             const mine=chapter.stale?undefined:own(chapter)
-            const controls=row(choice,...(undecided(chapter)?[note("你改过，有新版")]:[]),...(m.hidden?[note(m.hidden+" 处已隐藏")]:[]),space())
+            const controls=row(choice,...(undecided(chapter)?[note("你改过，有新版")]:[]),space())
             const previous=this.saved.get(chapter.key),useNew=this.chosen.get(chapter.key)?.hash===m.hash
             if(previous&&differs(previous,m)){
               const old=el("details","wizard-details")
@@ -566,14 +559,13 @@ export class Review {
     const local=(key:string)=>saved.framework===5&&saved.topics.some(x=>x.key===key&&!x.stale&&!x.transfer)?(body:string)=>keep(key,body):undefined
     const apply=(data:Save)=>{
       take(data)
-      query.value=data.framework===5?data.query??"":""
       guide.value=data.framework===5?data.guide??"":""
       ready=true
       reset.hidden=!data.revision||!!data.unstructured
       history.hidden=!data.log?.length
       // Local session selections are per-run. Only selected ChatGPT IDs persist.
       renderFiles()
-      extra.open=!!(query.value||guide.value)
+      extra.open=!!guide.value
       const t=data.stats
       const uncited=Object.values(data.sources??{}).filter(x=>x.approved&&x.kind==="chat"&&x.status!=="已引用").length
       status.textContent=data.revision&&data.framework!==5?"新版首次整理会归档旧草稿，已发布知识不变。":data.revision?
@@ -618,13 +610,13 @@ export class Review {
     })
     let visible:Material[]=[]
     root.append(row(search,category),row(count,space(),select,clear),results)
-    if(this.skipped)root.append(note("另有 "+this.skipped+" 项因疑似凭据、链接、大小或格式限制未列出。"))
+    if(this.skipped)root.append(note("另有 "+this.skipped+" 项是链接、太大或读不出来，没有列出。"))
     const paint=()=>{
       const text=search.value.toLowerCase()
       count.textContent="已选 "+this.counts
       const rows=this.all.filter(x=>x.kind!=="asset").map(x=>this.drafts.get(x.key)!).filter(x=>
-        (!filter||filter===x.source||filter===label(x)||filter===x.category||filter==="已选"&&this.chosen.has(x.key)||filter===this.state(x.key))&&
-        [x.title,x.summary,x.source,x.category,this.sources.get(x.key)?.location].join(" ").toLowerCase().includes(text))
+        (!filter||filter===x.source||filter===label(x)||filter==="已选"&&this.chosen.has(x.key)||filter===this.state(x.key))&&
+        [x.title,x.summary,x.source,this.sources.get(x.key)?.location].join(" ").toLowerCase().includes(text))
       visible=rows
       select.disabled=rows.length===0||rows.every(x=>this.chosen.has(x.key))
       clear.disabled=!rows.some(x=>this.chosen.has(x.key))

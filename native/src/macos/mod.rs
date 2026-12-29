@@ -9,12 +9,6 @@ use std::{env,ffi::{OsStr,OsString},fs,io::{self,Read,Write},os::unix::{ffi::{Os
     net::{Ipv6Addr,SocketAddrV6,UdpSocket},path::{Path,PathBuf},process::{Child,Command,Stdio},thread,time::{Duration,Instant,SystemTime,UNIX_EPOCH}};
 
 type Res<T>=Result<T,String>;
-/// In a sentence for a model: work on this Mac, run a script in zsh, leave a program running with nohup.
-pub const PC:&str="Mac";
-pub const SHELL:&str="zsh";
-pub const DETACH:&str="nohup … &";
-/// A folder as an example.
-pub const FOLDER:&str="/Users/lab/control";
 /// Where the person puts files for LabTwin.
 macro_rules! beside{()=>{"个人文件夹的 LabTwin 里"}}
 pub(crate) use beside;
@@ -95,7 +89,6 @@ fn variables(all:&[u8])->Option<Vec<(OsString,OsString)>>{
 pub fn leave_terminal(){}
 
 pub fn home()->Option<PathBuf>{env::var_os("HOME").map(PathBuf::from).filter(|p|p.is_absolute())}
-pub fn user()->Option<String>{env::var("USER").ok()}
 /// What LabTwin keeps for itself. Nobody else on this Mac can look into Library.
 pub fn data()->Option<PathBuf>{Some(home()?.join("Library/Application Support/LabTwin"))}
 /// The folder with the person's own files, such as Knowledge. A program on a Mac must not have files beside it.
@@ -110,12 +103,6 @@ pub fn temp()->PathBuf{let p=env::temp_dir();p.canonicalize().unwrap_or(p)}
 /// A place on this Mac.
 pub fn plain(path:&Path)->bool{path.is_absolute()}
 pub fn link(meta:&fs::Metadata)->bool{meta.is_symlink()}
-/// Folders of the system and of programs. Nobody keeps research material there, except in the clouds that live in Library.
-pub fn reserved(path:&Path)->bool{
-    let names:Vec<_>=path.components().filter_map(|c|match c{std::path::Component::Normal(n)=>Some(n.to_string_lossy().to_lowercase()),_=>None}).collect();
-    matches!(names.first().map(String::as_str),Some("applications"|"system"))||
-        names.iter().position(|n|n=="library").is_some_and(|n|!matches!(names.get(n+1).map(String::as_str),Some("mobile documents"|"cloudstorage")))
-}
 
 /// macOS asks the person at this Mac once whether LabTwin may look into these folders and speak to the local network. That is
 /// to happen while somebody sits here: later a script would wait for the answer, or be refused at once.
@@ -168,27 +155,6 @@ impl Tree{
     pub fn end(&self){
         let _=system("/bin/sh").args(["-c",END,"sh",&self.0.to_string()]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
     }
-    /// What of it runs right now: the number and the name of each process.
-    pub fn runs(&self)->Vec<(u32,String)>{
-        listed(concat!(tree!(),r#"pids=$(tree "$1"); [ -n "$pids" ] && /bin/ps -o pid=,stat=,comm= -p "$(echo $pids | tr ' ' ',')""#),&self.0.to_string())
-    }
-    /// Those that are still there, once what had started them has ended. What had a group of its own is not found from there any more.
-    pub fn still(&self,before:&[(u32,String)])->Vec<(u32,String)>{
-        if before.is_empty(){return Vec::new()}
-        let ids=before.iter().map(|(id,_)|id.to_string()).collect::<Vec<_>>().join(",");
-        listed(r#"/bin/ps -o pid=,stat=,comm= -p "$1""#,&ids).into_iter().filter(|p|before.contains(p)).collect()
-    }
-}
-/// Processes as ps tells them.
-fn listed(script:&str,which:&str)->Vec<(u32,String)>{
-    let Ok(out)=system("/bin/sh").args(["-c",script,"sh",which]).stdin(Stdio::null()).stderr(Stdio::null()).output()else{return Vec::new()};
-    String::from_utf8_lossy(&out.stdout).lines().filter_map(|line|{
-        let mut parts=line.trim().splitn(2,char::is_whitespace);
-        let id=parts.next()?.parse().ok()?;
-        let (stat,name)=parts.next()?.trim_start().split_once(char::is_whitespace)?;
-        // One that has ended and that nobody has asked about yet.
-        (!stat.starts_with('Z')).then(||(id,name.trim().rsplit('/').next().unwrap_or("").to_owned()))
-    }).collect()
 }
 /// The same, but it ends with this value, and with this process whatever happens to it: a shell waits for a word, and
 /// if the pipe closes without one, it ends the tree.
@@ -200,12 +166,17 @@ impl Group{
             .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().ok()?;
         Some(Self{tree,guard})
     }
+    /// What still runs of it goes on alone.
+    pub fn leave(self){std::mem::ManuallyDrop::new(self).release();}
+    fn release(&mut self){
+        if let Some(mut word)=self.guard.stdin.take(){let _=word.write_all(b"done\n");}
+        let _=self.guard.wait();
+    }
 }
 impl Drop for Group{
     fn drop(&mut self){
         self.tree.end();
-        if let Some(mut word)=self.guard.stdin.take(){let _=word.write_all(b"done\n");}
-        let _=self.guard.wait();
+        self.release();
     }
 }
 /// A window with a terminal, for what only a person can answer. The program Terminal runs a small file and tells through
@@ -274,6 +245,8 @@ fn by_itself(path:&Path)->bool{
 fn interpreter(path:&Path)->Option<&'static str>{
     match path.extension()?.to_str()?{"py"=>Some("python"),"sh"|"zsh"|"command"=>Some("/bin/zsh"),_=>None}
 }
+/// A program by its name or its place, as a terminal finds it.
+pub fn command(name:&str)->Command{Command::new(name)}
 /// What counts as a program in the robot's folder of prepared programs.
 pub fn is_program(path:&Path)->bool{by_itself(path)||interpreter(path).is_some()}
 pub fn program(path:&Path)->Res<Command>{
@@ -317,6 +290,8 @@ pub fn choose(what:Choice)->Res<Vec<PathBuf>>{
         Choice::Chats=>"chooseFile({withPrompt:'选择 ChatGPT、Codex 或 Claude 的对话文件',multipleSelectionsAllowed:true})",
         Choice::Folder=>"chooseFolder({withPrompt:'选择一个文件夹'})",
         Choice::Files=>"chooseFile({withPrompt:'选择资料',multipleSelectionsAllowed:true})",
+        // Many lie in a hidden folder or inside an app.
+        Choice::Program=>"chooseFile({withPrompt:'选择程序',invisibles:true,showingPackageContents:true})",
     };
     let script=format!("const app=Application.currentApplication();app.includeStandardAdditions=true;app.activate();let r=[];\
         try{{r=app.{call}}}catch(e){{if(e.errorNumber!==-128)throw e}}JSON.stringify([].concat(r).map(p=>p.toString()))");
@@ -469,9 +444,9 @@ mod tests{
         }
         // One that is left alone lives on.
         let mut child=quiet(Command::new("/bin/zsh").args(["-c","nohup sleep 20 >/dev/null 2>&1 & echo $!"]).stdout(Stdio::piped())).spawn().unwrap();
-        let tree=Tree::of(&child).unwrap();
+        let group=Group::of(&child).unwrap();
         let mut said=String::new();child.stdout.take().unwrap().read_to_string(&mut said).unwrap();child.wait().unwrap();
-        drop(tree);
+        group.leave();
         let id:i32=said.trim().parse().unwrap();
         assert_eq!(unsafe{libc::kill(id,0)},0);
         unsafe{libc::kill(id,libc::SIGKILL);}
@@ -511,10 +486,6 @@ mod tests{
         assert_eq!(secure_proxy("<dictionary> {\n  HTTPSEnable : 1\n  HTTPSPort : 7897\n  HTTPSProxy : 127.0.0.1\n}").as_deref(),Some("http://127.0.0.1:7897"));
         assert_eq!(secure_proxy("<dictionary> {\n  HTTPSEnable : 0\n  HTTPSPort : 7897\n  HTTPSProxy : 127.0.0.1\n}"),None);
         assert_eq!(secure_proxy("<dictionary> {\n}"),None);
-        for (path,no) in [("/Users/a/Library/Caches/x.pdf",true),("/Users/a/Library/Mobile Documents/com~apple~CloudDocs/x.pdf",false),
-            ("/Users/a/Library/CloudStorage/Dropbox/x.pdf",false),("/Applications/x.pdf",true),("/Users/a/Documents/x.pdf",false)]{
-            assert_eq!(reserved(Path::new(path)),no,"{path}");
-        }
         for (name,yes) in [("conversations.json",true),("a/conversations-001.json",true),("conversations_2.json",true),("conversations-.json",false),("shared_conversations.json",false),("conversations.json.bak",false)]{
             assert_eq!(chats(name),yes,"{name}");
         }

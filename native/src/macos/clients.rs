@@ -16,9 +16,10 @@ pub fn node(client:&Path)->Option<PathBuf>{
     client.parent().map(Path::to_owned).into_iter().chain(roots()).map(|dir|dir.join("node")).find(|p|super::executable(p))
 }
 /// What is said when there is no client.
-pub fn nowhere()->&'static str{
-    if super::alone(){"没有找到，也没能读到终端里的设置。请重新打开 LabTwin；还是没有，就先安装，或者填写它的完整路径。"}
-    else{"没有找到。请先安装，或者填写它的完整路径。"}
+pub fn nowhere(kind:Kind)->String{
+    let name=kind.title();
+    if super::alone(){format!("没有找到 {name}，也没能读到终端里的设置。请重新打开 LabTwin；还是没有，就先安装，或者填写它的完整路径。")}
+    else{format!("没有找到 {name}。请先安装，或者填写它的完整路径。")}
 }
 
 /// First what a terminal would take, then where programs usually are.

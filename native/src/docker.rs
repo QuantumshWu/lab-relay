@@ -1,7 +1,7 @@
 //! Local Docker Desktop only. No free-form commands, shell, or raw diagnostic text over IPC.
 #[path="image_cleanup.rs"]
 pub(crate) mod image_cleanup;
-use crate::{workspace,image,model::Seen};
+use crate::{brains,broker::{self,Seen},clients,image,pc,workspace};
 use serde_json::{json, Value};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -12,12 +12,14 @@ use crate::os::{self,docker::{program as executable,same_dir,DENIED as PIPE_DENI
 
 type Res<T> = Result<T, String>;
 #[path="tex.rs"] pub(crate) mod tex;
-#[path="runner.rs"] mod runner;
-#[path="machine.rs"] pub(crate) mod machine;
-#[path="computer.rs"] mod computer;
-pub(crate) use runner::run_job;
+#[path="desks.rs"] pub(crate) mod desks;
 const LIMIT: usize = 512 * 1024;
+/// Our programs in the containers of a robot, and who runs them there.
+const PYTHON:&str="/usr/local/bin/python3";
+const POLICY:&str="/opt/lab/policy";
+const USER:&str="10000";
 const FOREIGN: &str = "发现同名 Docker 项目或无法核验容器归属。为保护已有实例，已停止操作。请检查项目名和原目录。";
+const NO_IMAGE:&str="这台电脑上还没有这一版的镜像。请先部署或启动机器人，镜像会自动下载。";
 const SETUP_FIRST: &str = "无法打开设置向导。请先下载固定版本镜像，并检查本机目录访问权限。";
 const LIST_FORMAT: &str = concat!(
     "{{.ID}}|{{.State}}|{{.Label \"com.docker.compose.service\"}}|",
@@ -26,11 +28,20 @@ const LIST_FORMAT: &str = concat!(
     "{{.Label \"com.docker.compose.project.config_files\"}}"
 );
 
+const UNSTARTED:&str="Docker 没有启动机器人。请检查 Docker Desktop 和磁盘空间，然后重试。";
 const LATE:&str="Docker 操作超时，最终状态未知。请检查引擎和实例状态后再试。";
 /// A PC under load answers late. That says nothing about what is installed.
 pub const SLOW:&str="Docker 很久没有回答，电脑可能正忙。请稍等一会儿再试。";
+/// A desk gets parts of the volumes, which engine 26 can do first. The health checks of our services need 25.
+pub const OLD:&str="这台电脑上的 Docker Desktop 太旧。请先把它更新到最新版，再继续。";
 
-fn cli(exe: &Path) -> Command {
+/// Docker's command line, when its engine answers.
+pub(crate) fn program()->Res<PathBuf>{
+    let exe=executable().ok_or(NOT_INSTALLED)?;
+    engine(&exe)?;
+    Ok(exe)
+}
+pub(crate) fn cli(exe: &Path) -> Command {
     let mut command = Command::new(exe);
     let bin = exe.parent().expect("Docker executable has a parent");
     os::docker::environment(&mut command,bin);
@@ -38,16 +49,23 @@ fn cli(exe: &Path) -> Command {
     command
 }
 
+/// A folder or file of this PC in a container. One field of `--mount` is a value of a CSV line, and a folder may have a comma in its name.
+pub(crate) fn bind(source:&Path,target:&str)->String{
+    let source=format!("source={}",source.display());
+    let source=if source.contains([',','"']){format!("\"{}\"",source.replace('"',"\"\""))}else{source};
+    format!("type=bind,{source},target={target},readonly")
+}
+
 #[derive(Default)]
-struct Capture {
-    code: Option<i32>,
-    out: String,
+pub(crate) struct Capture {
+    pub(crate) code: Option<i32>,
+    pub(crate) out: String,
     err: String,
     truncated: bool,
 }
 
 impl Capture {
-    fn success(&self) -> bool { self.code == Some(0) }
+    pub(crate) fn success(&self) -> bool { self.code == Some(0) }
 }
 
 fn drain(pipe:impl Read)->std::io::Result<(String,bool)>{drain_capped(pipe,LIMIT)}
@@ -65,7 +83,7 @@ fn drain_capped(mut pipe: impl Read,cap:usize) -> std::io::Result<(String, bool)
     Ok((String::from_utf8_lossy(&kept).into_owned(), truncated))
 }
 
-fn hidden(cmd:&mut Command,seconds:u64)->Res<Capture>{captured(cmd,seconds,Stdio::null(),LIMIT)}
+pub(crate) fn hidden(cmd:&mut Command,seconds:u64)->Res<Capture>{captured(cmd,seconds,Stdio::null(),LIMIT)}
 fn captured(cmd:&mut Command,seconds:u64,stdin:Stdio,cap:usize)->Res<Capture>{watched(cmd,seconds,stdin,cap,&mut||{})}
 /// `look` is called again and again until the program has ended.
 fn watched(cmd:&mut Command,seconds:u64,stdin:Stdio,cap:usize,look:&mut dyn FnMut())->Res<Capture>{
@@ -108,9 +126,13 @@ fn permission_denied(output:&Capture)->bool{
         .iter().any(|word|diagnostic.contains(word))
 }
 fn engine(exe:&Path)->Res<()>{
-    let out=hidden(cli(exe).args(["info","--format","{{.OSType}}|{{.OperatingSystem}}"]),30)?;
-    if out.success() && out.out.trim()=="linux|Docker Desktop"{return Ok(())}
-    Err(if permission_denied(&out){PIPE_DENIED}else{NO_ENGINE}.into())
+    let out=hidden(cli(exe).args(["info","--format","{{.OSType}}|{{.OperatingSystem}}|{{.ServerVersion}}"]),30)?;
+    if out.success(){usable(out.out.trim())}else{Err(if permission_denied(&out){PIPE_DENIED}else{NO_ENGINE}.into())}
+}
+fn usable(info:&str)->Res<()>{
+    let version=info.strip_prefix("linux|Docker Desktop|").ok_or(NO_ENGINE)?;
+    if version.split('.').next().and_then(|n|n.parse::<u32>().ok()).is_some_and(|n|n<26){return Err(OLD.into())}
+    Ok(())
 }
 
 fn probe() -> Value {
@@ -125,23 +147,27 @@ fn probe() -> Value {
     let late=[compose.as_ref().err(),result.as_ref().err()].into_iter().flatten().any(|e|e==LATE);
     let compose=compose.is_ok_and(|r| r.success() && !r.out.trim().is_empty());
     let available=result.is_ok();
-    let denied=result.as_ref().err().map(String::as_str)==Some(PIPE_DENIED);
-    let detail = if denied{PIPE_DENIED}else if late{SLOW}else if !compose {"未检测到 Docker Compose 插件。请检查 Docker Desktop 的安装。"}
+    let is=|word|result.as_ref().is_err_and(|e|e==word);
+    let (denied,old)=(is(PIPE_DENIED),is(OLD));
+    let detail = if denied{PIPE_DENIED}else if old{OLD}else if late{SLOW}else if !compose {"未检测到 Docker Compose 插件。请检查 Docker Desktop 的安装。"}
         else if !available {NO_ENGINE} else {"Docker Desktop、Compose 和本机 Linux 引擎就绪。"};
-    json!({"installed":true, "compose":compose,"engine":available,"late":late,"permissionDenied":denied,"detail":detail})
+    json!({"installed":true, "compose":compose,"engine":available,"late":late,"permissionDenied":denied,"old":old,"detail":detail})
 }
 
-#[derive(Debug)]
+#[derive(Clone,Debug)]
 struct Container { id: String, state: String }
 
+/// `old` is the robot as versions up to 1.7.13 have started it, as service hermes. An update takes it away.
 #[derive(Default)]
-struct Project{gateway:Option<Container>,work:Option<Container>,extra:bool}
+struct Project{robot:Option<Container>,old:Option<Container>,work:Option<Container>,extra:bool}
 impl Project{
     /// No setup, self-check or permission check beside the two services.
     fn alone(self)->Res<Self>{
         if self.extra{return Err("此实例还有设置或自检容器。请等待该操作结束。".into())}
         Ok(self)
     }
+    /// The one that talks to Feishu.
+    fn front(&self)->Option<&Container>{self.robot.as_ref().or(self.old.as_ref())}
 }
 fn parse_project(list:&str,root:&Path)->Res<Project>{
     let mut found=Project::default();
@@ -150,11 +176,11 @@ fn parse_project(list:&str,root:&Path)->Res<Project>{
         let fields:Vec<_> = line.split('|').collect();
         let [id,state,service,oneoff,dir,config] = fields.as_slice() else { return Err(FOREIGN.into()); };
         if id.len() != 64 || !id.bytes().all(|b| b.is_ascii_hexdigit()) ||
-            !matches!(*service,"hermes"|"work") || !same_dir(dir,root) || !same_dir(config,&root.join("compose.yaml")) {
+            !matches!(*service,"robot"|"hermes"|"work") || !same_dir(dir,root) || !same_dir(config,&root.join("compose.yaml")) {
             return Err(FOREIGN.into());
         }
         if oneoff.eq_ignore_ascii_case("true") { found.extra=true; continue; }
-        let slot=if *service=="hermes"{&mut found.gateway}else{&mut found.work};
+        let slot=match *service{"robot"=>&mut found.robot,"hermes"=>&mut found.old,_=>&mut found.work};
         if !oneoff.eq_ignore_ascii_case("false") || slot.is_some() { return Err(FOREIGN.into()); }
         *slot = Some(Container { id:id.to_string(), state:state.to_string() });
     }
@@ -162,31 +188,26 @@ fn parse_project(list:&str,root:&Path)->Res<Project>{
 }
 
 #[cfg(test)]
-fn owned(list:&str,root:&Path)->Res<Option<Container>>{Ok(parse_project(list,root)?.alone()?.gateway)}
+fn owned(list:&str,root:&Path)->Res<Option<Container>>{Ok(parse_project(list,root)?.alone()?.front().cloned())}
 
-// The manifest and the image config are both content addressed. Docker
-// Desktop's containerd store reports the former as .Id, classic Docker the latter.
 fn inspect_runtime(exe:&Path,tag:&str)->Res<Option<String>>{
-    let fmt=concat!(r#"{{.Os}}|{{.Architecture}}|{{index .Config.Labels "io.labrelay.runtime"}}|"#,
-        r#"{{index .Config.Labels "io.labtwin.xelatex"}}|{{.Config.Entrypoint}}|"#,
-        r#"{{index .Config.Labels "org.opencontainers.image.version"}}|{{.Id}}"#);
-    let out=hidden(cli(exe).args(["image","inspect",tag,"--format",fmt]),35)?;
+    let out=hidden(cli(exe).args(["image","inspect",tag,"--format","{{.Id}}|{{.Architecture}}"]),35)?;
     if !out.success(){
         let error=out.err.to_ascii_lowercase();
         if error.contains("no such image")||error.contains("no such object")||error.contains("not found"){return Ok(None)}
         return Err("无法核对 Docker 镜像，请检查 Docker Desktop。".into())
     }
-    check_runtime_identity(out.out.trim(),&image::channel()?).map(Some)
+    let (id,arch)=out.out.trim().split_once('|').ok_or("无法核对 Docker 镜像，请检查 Docker Desktop。")?;
+    if image::ours(id,arch)?{return Ok(Some(id.to_owned()))}
+    Err("本机同名镜像与这版 LabTwin 的摘要不符，已保留原有内容。请先在「管理」核对。".into())
 }
-
-fn check_runtime_identity(line:&str,channel:&image::Channel)->Res<String>{
-    let version=image::TAG.rsplit(':').next().unwrap();
-    let expected=format!("linux|amd64|{}|bundled-v1|[/opt/hermes/docker/entrypoint-dispatch.sh]|{version}|",image::LABEL);
-    if let Some(id)=line.strip_prefix(&expected) && (id==channel.digest||id==channel.config){
-        return Ok(id.to_string())
-    }
-    Err("本机同名镜像与这版 LabTwin 的摘要或内置组件不符，已保留原有内容。请先在「管理」核对。".into())
+/// The kind of processor of Docker's engine. It decides which part of an image is taken, not the system of this PC.
+pub(crate) fn arch()->Res<String>{
+    let out=hidden(cli(&program()?).args(["version","--format","{{.Server.Arch}}"]),30)?;
+    if out.success(){Ok(out.out.trim().to_owned())}else{Err(NO_ENGINE.into())}
 }
+/// For which processor the image has to be. As long as no engine can say it, that is the one of this computer.
+pub(crate) fn processor()->String{arch().unwrap_or_else(|_|if cfg!(target_arch="aarch64"){"arm64"}else{"amd64"}.into())}
 fn image_state(exe:&Path,tag:&str)->Res<bool>{Ok(inspect_runtime(exe,tag)?.is_some())}
 
 #[derive(Default)]
@@ -205,19 +226,19 @@ impl Layers{
             _=>{}
         }
     }
-    fn status(&self,seconds:u64,attempt:u64)->String{
+    /// `size`: bytes of the whole download, for a PC that has nothing of it yet.
+    fn status(&self,size:u64,seconds:u64,attempt:u64)->String{
         let retry=if attempt>1{format!("第 {attempt} 次连接 · ")}else{String::new()};
-        let detail=if self.listed.is_empty(){"正在连接公共镜像仓库".to_owned()}
-            else if self.listed.len()==self.finished.len(){"正在解压并核验统一镜像".to_owned()}
-            else{format!("正在下载统一镜像，已准备 {}/{} 层",self.finished.len(),self.listed.len())};
+        let detail=if self.listed.is_empty(){"正在连接镜像仓库".to_owned()}
+            else if self.listed.len()==self.finished.len(){"正在解压并核对镜像".to_owned()}
+            else{format!("正在下载镜像（约 {:.1} GB），已完成 {}/{} 层",size as f64/1e9,self.finished.len(),self.listed.len())};
         format!("{retry}{detail} · 已用 {seconds} 秒")
     }
 }
 
-// Pull the versioned public tag once. The pinned digest/config and runtime
-// labels are checked before use. Pulling repo@digest and then tagging it
+// Pull the versioned public tag once. The pinned digest is checked before use. Pulling repo@digest and then tagging it
 // produces a second <none> entry on Docker Desktop's containerd store.
-fn fetch_public<F:FnMut(&str)->Res<()>>(exe:&Path,reference:&str,mut tick:F)->Res<()>{
+fn fetch_public<F:FnMut(&str)->Res<()>>(exe:&Path,reference:&str,size:u64,mut tick:F)->Res<()>{
     use std::io::{BufRead,BufReader};
     let dir=workspace::child(&crate::data()?,&format!(".pull-{}-{}",std::process::id(),
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos()))?;
@@ -226,8 +247,8 @@ fn fetch_public<F:FnMut(&str)->Res<()>>(exe:&Path,reference:&str,mut tick:F)->Re
         let start=Instant::now();
         let mut layers=Layers::default();
         for attempt in 1..=3{
-            tick(&layers.status(start.elapsed().as_secs(),attempt))?;
-            let mut child=os::quiet(cli(exe).env("DOCKER_CONFIG",&dir).args(["pull","--platform","linux/amd64",reference]))
+            tick(&layers.status(size,start.elapsed().as_secs(),attempt))?;
+            let mut child=os::quiet(cli(exe).env("DOCKER_CONFIG",&dir).args(["pull",reference]))
                 .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped())
                 .spawn().map_err(|_|"无法启动 Docker 下载。")?;
             let (tx,rx)=std::sync::mpsc::channel::<String>();
@@ -246,8 +267,8 @@ fn fetch_public<F:FnMut(&str)->Res<()>>(exe:&Path,reference:&str,mut tick:F)->Re
                 for msg in rx.try_iter(){layers.observe(&msg)}
                 if let Some(status)=child.try_wait().map_err(|_|"镜像下载进程状态异常。")?{break status}
                 if ping.elapsed().as_secs()>=1{
-                    let update=if start.elapsed().as_secs()>6*3600{Err("镜像下载已用 6 小时，先停在这里。已下载完的层会保留，点「续办」继续。如果一直很慢，请检查 Docker 到 ghcr.io 的连接。".to_owned())}
-                        else{tick(&layers.status(start.elapsed().as_secs(),attempt))};
+                    let update=if start.elapsed().as_secs()>6*3600{Err("镜像下载已用 6 小时，先停在这里。已下载的部分会保留，下次接着下载。如果一直很慢，请检查 Docker 到 ghcr.io 的连接。".to_owned())}
+                        else{tick(&layers.status(size,start.elapsed().as_secs(),attempt))};
                     if let Err(e)=update{let _=child.kill();let _=child.wait();return Err(e)}
                     ping=Instant::now();
                 }
@@ -256,48 +277,40 @@ fn fetch_public<F:FnMut(&str)->Res<()>>(exe:&Path,reference:&str,mut tick:F)->Re
             if status.success(){return Ok(())}
             if attempt!=3{thread::sleep(Duration::from_millis(800*attempt));}
         }
-        Err(format!("公共镜像下载未完成。请检查 Docker 到 ghcr.io 的连接，点「续办」复用已下载的层，或把同版离线包解压到{}。无需登录 GitHub。",os::beside!()))
+        Err(format!("镜像没有下载完。请检查 Docker 到 ghcr.io 的连接后再试，已下载的部分会接着用。也可以把同版离线包解压到{}。无需登录 GitHub。",os::beside!()))
     })();
     let _=std::fs::remove_dir(&dir);
     result
 }
-fn prepare_image_with<F:FnMut(&str)->Res<()>>(exe:&Path,mut tick:F)->Res<&'static str>{
+pub fn image_ready()->Res<bool>{image_state(&executable().ok_or(NOT_INSTALLED)?,image::TAG)}
+/// Our image, from the file beside the program or from the registry. brains::prepare brings the rest.
+pub(crate) fn prepare_image(mut tick:impl FnMut(&str)->Res<()>)->Res<()>{
+    let exe=program()?;
     let lock=std::fs::OpenOptions::new().create(true).read(true).write(true).truncate(false)
         .open(crate::data()?.join("prepare-image.lock")).map_err(|_|"无法取得镜像准备锁。")?;
     lock.try_lock().map_err(|_|"本机已有镜像准备任务，请等待其完成。")?;
-    if image_state(exe,image::TAG)?{return Ok("已复用本机统一镜像。")}
+    if image_state(&exe,image::TAG)?{return Ok(())}
     let remote=image::registry()?;
-    let detail=if let Some(file)=image::archive(){
-        tick("正在核对并导入统一离线镜像…")?;
-        image::verify_file(&file)?;
-        if !hidden(cli(exe).args(["load","--platform","linux/amd64","--input"]).arg(file),3600)?.success(){
+    let arch=arch()?;
+    if let Some(file)=image::archive(&arch){
+        tick("正在核对并导入离线镜像…")?;
+        image::verify_file(&file,&arch)?;
+        if !hidden(cli(&exe).args(["load","--input"]).arg(file),3600)?.success(){
             return Err("Docker 未能导入离线镜像。请检查 Linux 引擎及可用空间。".into())
         }
-        "已校验并导入统一离线镜像。"
     }else{
-        if image_state(exe,&remote)?{
-            if !hidden(cli(exe).args(["tag",&remote,image::TAG]),60)?.success(){
+        if image_state(&exe,&remote)?{
+            if !hidden(cli(&exe).args(["tag",&remote,image::TAG]),60)?.success(){
                 return Err("Docker 无法标记已校验的镜像。".into())
             }
         }else{
-            fetch_public(exe,image::TAG,&mut tick)?;
+            fetch_public(&exe,image::TAG,image::bytes(&arch)?,&mut tick)?;
         }
-        tick("正在校验 Hermes、飞书与 XeLaTeX 统一镜像…")?;
-        "统一镜像已就绪，已包含中文排版环境。"
-    };
-    if !image_state(exe,image::TAG)? {return Err("镜像没有出现在当前 Docker 引擎中。".into())}
-    Ok(detail)
+        tick("正在核对镜像…")?;
+    }
+    if !image_state(&exe,image::TAG)? {return Err("镜像没有出现在当前 Docker 引擎中。".into())}
+    Ok(())
 }
-fn prepare_image(exe:&Path)->Res<&'static str>{prepare_image_with(exe,|_|Ok(()))}
-pub fn image_ready()->Res<bool>{image_state(&executable().ok_or(NOT_INSTALLED)?,image::TAG)}
-pub fn prepare_public_image()->Res<Value>{prepare_with_progress(|_|Ok(()))}
-pub fn prepare_with_progress<F:FnMut(&str)->Res<()>>(tick:F)->Res<Value>{
-    let exe=executable().ok_or(NOT_INSTALLED)?;
-    engine(&exe)?;
-    let result=prepare_image_with(&exe,tick)?;
-    Ok(json!({"tag":image::TAG,"detail":result,"ready":true}))
-}
-
 struct Target {
     exe: PathBuf,
     root: PathBuf,
@@ -324,17 +337,32 @@ pub(crate) fn busy(root:&Path)->bool{
 fn full_id(id:&str)->bool{id.len()==64&&id.bytes().all(|c|c.is_ascii_hexdigit())}
 
 impl Target {
+    fn of(id:&str)->Res<Self>{
+        Ok(Self{exe:executable().ok_or(NOT_INSTALLED)?,root:workspace::path_for(id)?,project:format!("labrelay-{id}")})
+    }
     fn compose(&self) -> Command {
         let mut cmd = cli(&self.exe);
         if let Ok(Some(key))=workspace::owner_key(&self.root){cmd.env("LABTWIN_OWNER_KEY",key);}
         // "Tomorrow at ten" means the same to the robot as to the people around this PC.
-        cmd.env("LABTWIN_ZONE",machine::zone());
+        cmd.env("LABTWIN_ZONE",pc::zone());
         cmd.current_dir(&self.root).args(["compose","--project-name",&self.project,
             "--env-file",".env","-f","compose.yaml"]);
         cmd
     }
 
-    fn current(&self)->Res<Option<Container>>{Ok(self.containers()?.alone()?.gateway)}
+    /// Starts both services from the files of this version.
+    fn up(&self,limit:u64)->Res<bool>{
+        Ok(hidden(self.compose().args(["up","-d","--no-build","--pull","never","--force-recreate","robot"]),limit)?.success())
+    }
+    /// One of our programs in a container like that of the robot, which goes when it is done.
+    fn beside(&self,options:&[&str],script:&str)->Command{
+        let mut cmd=self.compose();
+        cmd.args(["run","--rm","--no-deps","--pull","never"]).args(options)
+            .args(["--entrypoint",PYTHON,"robot","-I","-B","-u"]).arg(format!("{POLICY}/{script}"));
+        cmd
+    }
+
+    fn current(&self)->Res<Option<Container>>{Ok(self.containers()?.alone()?.front().cloned())}
     fn containers(&self) -> Res<Project> {
         let filter = format!("label=com.docker.compose.project={}",self.project);
         let list = hidden(cli(&self.exe).args(["ps","--all","--no-trunc","--filter",&filter,
@@ -346,7 +374,7 @@ impl Target {
     fn stop(&self,ids:&[String],grace:&str,limit:u64)->bool{
         hidden(cli(&self.exe).args(["stop","--time",grace]).args(ids),limit).is_ok_and(|r|r.success())
     }
-    /// This robot's disposable job containers, named only by their label.
+    /// The containers in which this robot works for its people, named only by their label.
     fn jobs(&self)->Vec<String>{
         let filter=format!("label=io.labtwin.job={}",self.project);
         hidden(cli(&self.exe).args(["ps","--no-trunc","-q","--filter",&filter]),20)
@@ -354,25 +382,23 @@ impl Target {
     }
     fn end_jobs(&self)->bool{
         let ids=self.jobs();
-        if !ids.is_empty(){self.stop(&ids,"5",40);}
+        // Time to save. One that has nothing to save is gone at once.
+        if !ids.is_empty(){self.stop(&ids,"20",60);}
         !ids.is_empty()
     }
-    /// Works while jobs run, unless the caller asks for an idle robot. The
-    /// gateway goes first, so that no new job arrives. Its open turns wait for
-    /// their jobs, so these are ended meanwhile.
+    /// Works while jobs run, unless the caller asks for an idle robot. The one
+    /// that talks to Feishu goes first, so that no new job arrives. Up to 1.7.13
+    /// its open turns wait for their jobs, so these are ended meanwhile.
     fn halt(&self,project:Project,idle:bool,patience:u64)->Res<&'static str>{
-        let lease=if idle{
-            let lease=job_lease(&self.root,true)?;
-            if !self.jobs().is_empty(){return Err(BUSY.into())}
-            Some(lease)
-        }else{None};
+        let lease=if idle{Some(job_lease(&self.root,true)?)}else{None};
         let down=thread::scope(|s|{
-            let gateway=project.gateway.map(|c|s.spawn(move||self.stop(&[c.id],"60",120)));
-            while gateway.as_ref().is_some_and(|t|!t.is_finished()){
+            let front=project.robot.into_iter().chain(project.old).map(|c|c.id).collect::<Vec<_>>();
+            let front=(!front.is_empty()).then(||s.spawn(move||self.stop(&front,"60",120)));
+            while front.as_ref().is_some_and(|t|!t.is_finished()){
                 self.end_jobs();
                 thread::sleep(Duration::from_millis(500));
             }
-            gateway.is_none_or(|t|t.join().unwrap_or(false))
+            front.is_none_or(|t|t.join().unwrap_or(false))
         });
         if !down{return Err("停止失败，请刷新实例状态。".into())}
         // The last job may still be saving. What it does on this PC itself is
@@ -389,54 +415,43 @@ impl Target {
     }
 
     fn interactive(&self) -> Res<Value> {
-        if !image_state(&self.exe,image::TAG)?{return Err("请先准备公共镜像。".into())}
-        let mut cmd = self.compose();
-        cmd.args(["run","--rm","--no-deps","--pull","never","hermes"]);
-        cmd.args(["/opt/hermes/.venv/bin/python","/opt/lab/policy/bind_feishu.py"]);
+        if !image_state(&self.exe,image::TAG)?{return Err(NO_IMAGE.into())}
         // Prompts never enter the webview.
-        if !os::Terminal::open(cmd,false).ok_or(SETUP_FIRST)?.succeeded() {
+        if !os::Terminal::open(self.beside(&[],"bind_feishu.py"),false).ok_or(SETUP_FIRST)?.succeeded() {
             return Err("设置未完成。请检查是否已下载镜像、终端是否被关闭，再重新打开设置。".into());
         }
         Ok(json!({"detail":"设置向导已退出。请完成其他配置并运行自检，真实收发需在飞书中验证。"}))
     }
 
-    fn check(&self) -> Res<()> {
-        if !image_state(&self.exe,image::TAG)?{return Err("请先准备公共镜像。".into())}
-        let output = hidden(self.compose().args(["run","--rm","--no-deps","--pull","never","-T",
-            "hermes","/opt/hermes/.venv/bin/python","/opt/lab/policy/guard.py","--check"]),180)?;
-        guard(&output)
-    }
-}
-
-fn wait_guard(exe:&Path,id:&str)->Res<()>{
-    let started=Instant::now();
-    while started.elapsed()<Duration::from_secs(160){
-        let out=hidden(cli(exe).args(["logs","--tail","100",id]),10)?;
-        for line in out.out.lines().chain(out.err.lines()).rev(){
-            let marker=line.trim();
-            if marker=="LABRELAY_OK"{return Ok(())}
-            if let Some(pos)=["LABRELAY_ENV","LABRELAY_CONFIG","LABRELAY_PLUGIN","LABRELAY_KNOWLEDGE","LABRELAY_POLICY","LABRELAY_RUNTIME"].iter().position(|v|*v==marker){
-                return guard(&Capture{code:Some(20+pos as i32),..Default::default()})
+    /// Until the robot has written its first word about Feishu (feishu.py, `note`), or why it does not come so far.
+    fn begun(&self,id:&str)->Res<()>{
+        let began=Instant::now();
+        loop{
+            let robot=self.containers()?.robot.ok_or("没有找到机器人的容器。请刷新状态后重试。")?;
+            if robot.state=="running"&&link_status(self,id,&robot)["feishu"]!="unknown"{return Ok(())}
+            if !matches!(robot.state.as_str(),"running"|"created")||began.elapsed()>Duration::from_secs(160){
+                let log=hidden(cli(&self.exe).args(["logs","--tail","100",&robot.id]),10)?;
+                return Err(complaint(&log.out).unwrap_or_else(||"机器人没有正常启动。请用「检查与维护」查看原因。".into()))
             }
+            thread::sleep(Duration::from_millis(600));
         }
-        thread::sleep(Duration::from_millis(600))
     }
-    Err("网关尚未通过启动检查。请查看本机诊断。".into())
+
+    fn check(&self) -> Res<()> {
+        if !image_state(&self.exe,image::TAG)?{return Err(NO_IMAGE.into())}
+        guard(&hidden(self.beside(&["-T"],"robot.py").arg("--check"),180)?)
+    }
 }
 
+/// What one of our programs says when it cannot go on: a line of JSON with a sentence for the person (programs.py has the same).
+/// Nothing else of what they print is passed on, it may hold words of people.
+fn complaint(out:&str)->Option<String>{
+    let said=out.lines().rev().filter_map(|l|serde_json::from_str::<Value>(l).ok()).find(|v|v["on"]=="failed")?;
+    Some(said["text"].as_str()?.to_owned())
+}
 fn guard(output:&Capture) -> Res<()> {
-    if output.success() && output.out.lines().any(|line| line.trim()=="LABRELAY_OK") {
-        return Ok(());
-    }
-    Err(match output.code {
-        Some(20) => "飞书凭据、准入名单或全员开关不符合要求。请在本机核对飞书配置。",
-        Some(21) => "本机 Hermes 配置不兼容，请检查设置与受管策略是否冲突。",
-        Some(22) => "飞书插件或 SDK 不匹配。请核对统一镜像和 state/plugins/feishu 遗留目录，先备份，再处理冲突。",
-        Some(23) => "知识正文为空或不完整，请重新发布知识。",
-        Some(24) => "受管限制未完整生效或权限不符，已阻止启动。",
-        Some(25) => "Hermes 运行环境异常，未通过启动检查。",
-        _ => "自检未成功。请确认已下载固定版本镜像，检查 Docker Desktop 和目录访问权限。"
-    }.into())
+    if output.success(){return Ok(())}
+    Err(complaint(&output.out).unwrap_or_else(||"自检没有完成。请检查 Docker Desktop 和目录访问权限，然后重试。".into()))
 }
 
 fn validated_link(row:&Value,container:&str,started:&str)->Value{
@@ -466,8 +481,8 @@ fn link_status(target:&Target,instance:&str,container:&Container)->Value{
 fn state(container:Option<&Container>) -> Value {
     let label = container.map(|item| item.state.as_str());
     let detail = match label {
-        Some("running") => "网关容器正在运行。飞书连接和私聊回执单独核对。",
-        Some("restarting") => "容器正在重启。请查看诊断并重新自检。",
+        Some("running") => "机器人正在运行。",
+        Some("restarting") => "机器人启动后又退出了，Docker 正在重试。请查看诊断。",
         Some("paused") => "容器已暂停。请在 Docker Desktop 核对状态。",
         Some("exited"|"dead") => "容器已停止。",
         None => "尚未创建服务容器。",
@@ -477,74 +492,18 @@ fn state(container:Option<&Container>) -> Value {
         "stopped":matches!(label,None|Some("created"|"exited")),"detail":detail})
 }
 
-// Prefer actual gateway records for this container boot. A Python traceback
-// may have dozens of lines and the Docker stdout stream omits most messages.
-fn activity_summary(lines:&str, since:&str)->Option<String>{
-    let from=since.get(..19)?.replace('T'," ");
-    let mut seen=0;
-    let (mut handshakes,mut received,mut attempted,mut failed,mut retried,mut metadata)=(0,0,0,0,0,0);
-    for row in lines.lines().rev(){
-        let Some(ts)=row.get(..19) else{continue};
-        if !ts.starts_with("20") || ts.as_bytes()[10]!=b' ' || ts<from.as_str(){continue}
-        if !row.get(19..24).is_some_and(|p|p.starts_with(',')&&p.ends_with(' ')){continue}
-        seen+=1;
-        let line=row.to_ascii_lowercase();
-        if line.contains("lark: connected to "){handshakes+=1}
-        if line.contains("[feishu] received raw message type="){received+=1}
-        if line.contains("[feishu] sending response ("){attempted+=1}
-        if line.contains("[feishu] send attempt ")||line.contains("[feishu] send failed (attempt"){retried+=1}
-        if line.contains("[feishu] failed to get chat info")||line.contains("[feishu] failed to hydrate"){metadata+=1}
-        if line.contains("error lark: connect failed"){failed+=1}
-        if seen>=200{break}
-    }
-    if seen==0{return None}
-    Some(format!("本次启动最近 {seen} 条日志 · 握手成功 {handshakes} · 收到消息 {received} · 发起回复 {attempted} · 连接失败 {failed} · 发送重试 {retried} · 资料查询失败 {metadata}。收件含过滤前事件，送达以飞书为准。"))
-}
-fn instance_activity(id:&str,exe:&Path,cid:&str)->Option<String>{
-    use std::io::{Seek,SeekFrom};
-    let p=workspace::broker_path(id,"state/logs/agent.log").ok()?;
-    let mut file=std::fs::File::open(&p).ok()?;
-    let m=file.metadata().ok()?;
-    if !m.is_file(){return None}
-    let info=hidden(cli(exe).args(["inspect","--format","{{.State.StartedAt}}",cid]),10).ok()?;
-    if !info.success(){return None}
-    file.seek(SeekFrom::Start(m.len().saturating_sub(LIMIT as u64))).ok()?;
-    let mut data=Vec::new();
-    file.take(LIMIT as u64).read_to_end(&mut data).ok()?;
-    activity_summary(&String::from_utf8_lossy(&data),info.out.trim())
-}
-
-fn classify(output:&Capture) -> String {
-    let (mut ok,mut connected,mut received,mut sent,mut errors) = (0,0,0,0,0);
-    for line in output.out.lines().chain(output.err.lines()) {
-        let line=line.to_ascii_lowercase();
-        if line.trim()=="labrelay_ok" { ok+=1; }
-        if line.trim()=="labrelay_feishu_connected" || line.contains("lark: connected to wss://") { connected+=1; }
-        if line.contains("inbound message: platform=feishu ") ||
-            line.contains("[feishu] received message") || line.contains("[feishu] inbound message") {
-            received+=1;
-        }
-        if line.contains("[feishu] message sent") || line.contains("[feishu] sent message") ||
-            (line.contains("final delivery already confirmed") && line.contains(":feishu:")) {
-            sent+=1;
-        }
-        if [" error", "error:", "failed to connect", "traceback (most recent call last)",
-            "[feishu] disconnected", "connect failed", "labrelay_feishu_disconnected", "lark-oapi not installed", "labrelay_env", "labrelay_config",
-            "labrelay_plugin", "labrelay_knowledge","labrelay_policy","labrelay_runtime"]
-            .iter().any(|part|line.contains(part)) { errors+=1; }
-    }
-    let clipped = if output.truncated {"（已截短）"} else {""};
-    format!("近 200 行日志线索{clipped} · 自检通过 {ok} · 连接 {connected} · 收件 {received} · 发送 {sent} · 异常 {errors}。仅按日志关键词统计，零次可能是未记录，送达以飞书为准。")
+/// Counts what the log shows. None of its lines leaves it.
+fn classify(output:&Capture)->String{
+    let lines=||output.out.lines().chain(output.err.lines());
+    let count=|what:&str|lines().filter(|l|l.contains(what)).count();
+    format!("最近 {} 行日志里，连上飞书 {} 次，断开 {} 次，出错 {} 次。",lines().count(),
+        count("Feishu: connected"),count("Feishu: disconnected"),count(" ERROR "))
 }
 
 /// App secrets never travel on command lines or in Codex prompts.
 pub fn inspect_scopes(id:&str,submit:bool)->Res<Value>{
     workspace::verify_runtime(id)?;
-    let exe=executable().ok_or(NOT_INSTALLED)?;
-    let target=Target{exe,root:workspace::path_for(id)?,project:format!("labrelay-{id}")};
-    let out=hidden(target.compose().args(["run","--rm","--no-deps","--pull","never","-T","--user","hermes",
-        "--entrypoint","/opt/hermes/.venv/bin/python","hermes","-B","/opt/lab/policy/permission_batch.py",
-        if submit{"apply"}else{"check"}]),55)?;
+    let out=hidden(Target::of(id)?.beside(&["-T"],"permission_batch.py").arg(if submit{"apply"}else{"check"}),55)?;
     if !out.success()||out.truncated{return Err("未能读取飞书正式授权状态。".into())}
     let line=out.out.lines().find_map(|s|s.strip_prefix("LABTWIN_SCOPE ")).ok_or("未取得应用权限清单。")?;
     serde_json::from_str(line).map_err(|_|"飞书权限查询格式异常。".to_owned())
@@ -556,8 +515,8 @@ pub fn directory(id:&str,tenant_only:bool)->Res<Value>{
 
 pub fn directory_request(id:&str,request:&Value)->Res<Value>{
     let term=request["query"].as_str().unwrap_or("").trim();
-    if term.chars().count()>80 || term.chars().any(char::is_control) || workspace::looks_private(term){
-        return Err("请仅输入飞书姓名，不要填写凭据。".into())
+    if term.chars().count()>80 || term.chars().any(char::is_control){
+        return Err("飞书姓名最多 80 个字。".into())
     }
     directory_read(id,false,term)
 }
@@ -589,20 +548,20 @@ pub fn refused(id:&str)->Option<String>{
     standing(id).ok()?["refused"].as_str().map(str::to_owned)
 }
 fn lookup_command(id:&str)->Res<Command>{
-    let target=Target{exe:executable().ok_or(NOT_INSTALLED)?,root:workspace::path_for(id)?,project:format!("labrelay-{id}")};
+    let target=Target::of(id)?;
     let mut cmd=cli(&target.exe);
-    if let Some(c)=target.current()?.filter(|c|c.state=="running"){
-        cmd.args(["exec","-i","--user","hermes",&c.id,"/opt/hermes/.venv/bin/python"]);
+    if let Some(c)=target.containers()?.alone()?.robot.filter(|c|c.state=="running"){
+        cmd.args(["exec","-i","--user",USER,&c.id,PYTHON]);
     }else{
-        // During first setup no gateway is allowed to accept traffic yet.
+        // During first setup no robot is allowed to accept traffic yet.
         // The roster process receives just the app's existing read-only .env.
-        if !image_state(&target.exe,image::TAG)?{return Err("请先准备运行镜像。".into())}
+        if !image_state(&target.exe,image::TAG)?{return Err(NO_IMAGE.into())}
         let file=workspace::child(&target.root,"state/.env")?;
-        if !file.is_file()||file.to_string_lossy().contains(','){return Err("请检查应用配置路径。".into())}
-        cmd.args(["run","--rm","-i","--pull","never","--user","hermes","--read-only","--cap-drop=ALL",
+        if !file.is_file(){return Err("请检查应用配置路径。".into())}
+        cmd.args(["run","--rm","-i","--pull","never","--user",USER,"--read-only","--cap-drop=ALL",
             "--security-opt=no-new-privileges","--memory=384m","--pids-limit=32","--tmpfs","/tmp:rw,noexec,nosuid,size=12m",
-            "--mount",&format!("type=bind,source={},target=/opt/data/.env,readonly",file.display()),
-            "--entrypoint","/opt/hermes/.venv/bin/python",image::TAG]);
+            "--mount",&bind(&file,"/opt/data/.env"),
+            "--entrypoint",PYTHON,image::TAG]);
     }
     cmd.args(["-I","-B","-c",include_str!("roster.py")]);
     Ok(cmd)
@@ -628,15 +587,12 @@ fn directory_read(id:&str,tenant_only:bool,term:&str)->Res<Value>{
 }
 pub fn binding(id:&str)->Res<std::process::Child>{
     workspace::verify_runtime(id)?;
-    let root=workspace::path_for(id)?;
-    let exe=executable().ok_or(NOT_INSTALLED)?;
-    let target=Target{exe,root,project:format!("labrelay-{id}")};
+    let target=Target::of(id)?;
     if target.current()?.is_some_and(|c|!matches!(c.state.as_str(),"created"|"exited")){
         return Err("请先停止该实例的服务，再修改飞书应用。".into())
     }
     let marker=format!("io.labrelay.binding={id}-{}",std::process::id());
-    os::quiet(target.compose().args(["run","--rm","--label",&marker,"--no-deps","--pull","never","-T","hermes",
-        "/opt/hermes/.venv/bin/python","-B","-u","/opt/lab/policy/bind_feishu.py","--desktop"]))
+    os::quiet(target.beside(&["-T","--label",&marker],"bind_feishu.py").arg("--desktop"))
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())
         .spawn().map_err(|_|"无法打开本机飞书绑定。".into())
 }
@@ -656,18 +612,15 @@ pub fn cancel_binding(id:&str){
 pub fn open_pipe(id:&str)->Result<std::process::Child,Seen>{
     let exe=executable().ok_or(Seen::NoEngine)?;
     let target=Target{exe,root:workspace::path_for(id).map_err(|_|Seen::Changed)?,project:format!("labrelay-{id}")};
-    let container=target.containers().map_err(|_|Seen::NoEngine)?.gateway.ok_or(Seen::Missing)?;
+    let container=target.containers().map_err(|_|Seen::NoEngine)?.robot.ok_or(Seen::Missing)?;
     if !matches!(container.state.as_str(),"running"|"restarting"|"created"){return Err(Seen::Stopped)}
-    os::quiet(cli(&target.exe).args(["exec","-i","--user","hermes",&container.id,
-        "/opt/hermes/.venv/bin/python","-I","-B","-u","/opt/lab/policy/provider.py"]))
+    os::quiet(cli(&target.exe).args(["exec","-i","--user",USER,&container.id,PYTHON,"-I","-B","-u"]).arg(format!("{POLICY}/pipe.py")))
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())
         .spawn().map_err(|_|Seen::Refused)
 }
-/// Both containers run. A single docker call for the periodic check in model.rs.
+/// Both containers run. A single docker call for the periodic check in broker.rs.
 pub fn serving(id:&str)->bool{
-    let (Some(exe),Ok(root))=(executable(),workspace::path_for(id))else{return false};
-    Target{exe,root,project:format!("labrelay-{id}")}.containers().is_ok_and(|p|
-        [p.gateway,p.work].iter().all(|c|c.as_ref().is_some_and(|c|c.state=="running")))
+    Target::of(id).and_then(|t|t.containers()).is_ok_and(|p|[p.robot,p.work].iter().all(|c|c.as_ref().is_some_and(|c|c.state=="running")))
 }
 
 // Removal never runs Compose or reads a command from the instance. Its current
@@ -684,7 +637,7 @@ mod removal {
 
     #[derive(Default, PartialEq)]
     struct Plan {
-        // Stable service order stops the gateway before the worker.
+        // In this order they are stopped: first the one that talks to Feishu.
         containers:Vec<(String,String)>,
         anonymous:BTreeMap<String,String>,
         networks:BTreeMap<String,String>,
@@ -716,9 +669,10 @@ mod removal {
             format!("{project}_{role}")!=name{return Err(FOREIGN.into())}
         Ok(role.to_owned())
     }
-    fn validate_users(plan:&Plan,users:&str)->Res<()>{
+    /// `desks` are the robot's own too. They end with it.
+    fn validate_users(plan:&Plan,desks:&[String],users:&str)->Res<()>{
         for id in users.lines().filter(|s|!s.is_empty()){
-            if !full_id(id)||!plan.containers.iter().any(|(own,_)|own==id){return Err(SHARED.into())}
+            if !full_id(id)||!plan.containers.iter().map(|(own,_)|own).chain(desks).any(|own|own==id){return Err(SHARED.into())}
         }
         Ok(())
     }
@@ -738,7 +692,7 @@ mod removal {
         resource_tag(&t.project,"network",v[0].as_str().unwrap_or(""),&v[3])?;
         if v[1]!="bridge"||v[2]!="local"{return Err(FOREIGN.into())}
         if !v[4].is_null(){
-            for cid in v[4].as_object().ok_or(FOREIGN)?.keys(){validate_users(plan,cid)?}
+            for cid in v[4].as_object().ok_or(FOREIGN)?.keys(){validate_users(plan,&[],cid)?}
         }
         Ok((fingerprint(&json!([t.root,id,v[0],v[1],v[2],v[3]])),verified_path(&v[3],&t.root)?))
     }
@@ -770,7 +724,8 @@ mod removal {
         let mut mounts=BTreeMap::new();
         let mut network_modes=Vec::new();
         let project=t.containers()?.alone()?;
-        for (role,item) in [("hermes",project.gateway),("work",project.work)]{
+        let desks=t.jobs();
+        for (role,item) in [("robot",project.robot),("hermes",project.old),("work",project.work)]{
             let Some(c)=item else{continue};
             if !matches!(c.state.as_str(),"running"|"exited"|"created"){
                 return Err("容器正在切换状态或暂停中，请先恢复或停止该实例。".into())
@@ -824,7 +779,7 @@ mod removal {
                 return Err(UNPROVEN.into())
             }
             let users=inspection(t,&["ps","--all","--quiet","--no-trunc","--filter",&format!("volume={name}")])?;
-            validate_users(&plan,&users)?;
+            validate_users(&plan,&desks,&users)?;
             if plan.volumes.insert(name.to_owned(),stamp).is_some(){return Err(FOREIGN.into())}
         }
         if mounts.keys().any(|name|!plan.volumes.contains_key(name)){return Err(FOREIGN.into())}
@@ -833,7 +788,7 @@ mod removal {
             if !full_id(id)||!plan.networks.is_empty(){return Err(FOREIGN.into())}
             let (stamp,has_path)=network_stamp(t,id,&plan)?;
             let users=inspection(t,&["ps","--all","--quiet","--no-trunc","--filter",&format!("network={id}")])?;
-            validate_users(&plan,&users)?;
+            validate_users(&plan,&[],&users)?;
             // A stopped container can have no live endpoint. Its persisted
             // network mode still identifies the network used by Compose.
             let default=format!("{}_default",t.project);
@@ -858,10 +813,10 @@ mod removal {
         let Ok(entries)=fs::read_dir(state)else{return false};
         for e in entries{
             let Ok(e)=e else{return false};
-            let Some((_,first))=workspace::FIRST.iter().find(|(name,_)|e.file_name()==*name)else{return false};
+            if !workspace::FIRST.iter().any(|name|e.file_name()==*name){return false}
             if workspace::check_link(&e.path()).is_err()||!e.metadata().is_ok_and(|m|m.is_file()&&m.len()<=256){return false}
-            let Ok(text)=fs::read_to_string(e.path())else{return false};
-            if !text.trim().is_empty()&&text.replace("\r\n","\n").trim()!=first.trim(){return false}
+            // Up to 1.7.13 they began with two switches that were off.
+            if !fs::read_to_string(e.path()).is_ok_and(|text|text.lines().all(|l|l.trim().is_empty()||l.trim_end().ends_with("=false"))){return false}
         }
         true
     }
@@ -901,6 +856,8 @@ mod removal {
             }
         }
         for (_,state) in &mut plan.containers{if state=="running"{*state="exited".into()}}
+        let start=Instant::now();
+        while t.end_jobs()&&start.elapsed().as_secs()<90{thread::sleep(Duration::from_millis(500))}
         if collect(t)?!=plan{return Err(CHANGED.into())}
         for (id,_) in &plan.containers{
             if !hidden(cli(&t.exe).args(["rm","--volumes",id]),45)?.success(){
@@ -958,9 +915,11 @@ mod removal {
         #[test]fn block_shared_volume_or_network_before_any_stop(){
             let own="a".repeat(64);
             let plan=Plan{containers:vec![(own.clone(),"running".into())],..Plan::default()};
-            assert!(validate_users(&plan,&format!("{own}\r\n")).is_ok());
-            assert!(validate_users(&plan,&format!("{own}\n{}","b".repeat(64))).is_err());
-            assert!(validate_users(&plan,&own[..12]).is_err())
+            let desk=["b".repeat(64)];
+            assert!(validate_users(&plan,&[],&format!("{own}\r\n")).is_ok());
+            assert!(validate_users(&plan,&[],&format!("{own}\n{}",desk[0])).is_err());
+            assert!(validate_users(&plan,&desk,&format!("{own}\n{}",desk[0])).is_ok());
+            assert!(validate_users(&plan,&desk,&own[..12]).is_err())
         }
     }
 }
@@ -970,6 +929,11 @@ pub(crate) fn never_started(root:&Path)->bool{removal::never_started(root)}
 pub fn removal_info(id:&str)->Res<Value>{removal::inspect(id,None)}
 pub fn remove_instance(id:&str,expected:&Value)->Res<()>{removal::inspect(id,Some(expected)).map(|_|())}
 
+/// The Codex or Claude Code that answers for this robot is there and signed in.
+fn answers(id:&str)->Res<()>{
+    let a=brains::settings(id)?;
+    clients::ready(a["source"].as_str().unwrap_or(""),a["custom"].as_str().unwrap_or(""))
+}
 pub fn handle(op:&str, args:&Value) -> Res<Value> {
     if op=="probe" { return Ok(probe()); }
     if !matches!(op,"status"|"logs"|"setup"|"feishu"|"pull"|"check"|"start"|"launch"|"stop") {
@@ -989,9 +953,18 @@ pub fn handle(op:&str, args:&Value) -> Res<Value> {
     // The permission check may repeat for days beside a robot in use. Looking at
     // the robot or stopping it need not wait for that, an update does.
     if args["idle"]==true||!matches!(op,"status"|"logs"|"stop")||
-        project.gateway.as_ref().is_none_or(|c|c.state!="running"){project=project.alone()?}
-    if op=="stop"{return Ok(json!({"detail":target.halt(project,args["idle"]==true,30)?}))}
-    let current=project.gateway;
+        project.front().is_none_or(|c|c.state!="running"){project=project.alone()?}
+    if op=="stop"{
+        let all:Vec<_>=[&project.robot,&project.old,&project.work].into_iter().flatten().map(|c|c.id.clone()).collect();
+        let detail=target.halt(project,args["idle"]==true,30)?;
+        // Before the robot gets new files. A container that is only stopped keeps its image on the disk, and up to 1.7.13 it has a volume
+        // without a name beside those of the robot, which goes only together with it.
+        if args["remove"]==true&&!all.is_empty()&&!hidden(cli(&target.exe).args(["rm","--volumes"]).args(&all),60)?.success(){
+            return Err("旧版的容器没有删除成功，还没有更换文件。请检查 Docker Desktop，然后重试。".into())
+        }
+        return Ok(json!({"detail":detail}))
+    }
+    let current=project.front().cloned();
     if matches!(op,"start"|"launch"){
         workspace::stage_materials(id)?;
         workspace::initialize_owner(&target.root)?;
@@ -1000,7 +973,7 @@ pub fn handle(op:&str, args:&Value) -> Res<Value> {
         "status" => {
             let mut v=state(current.as_ref());
             v["workRunning"]=json!(project.work.as_ref().is_some_and(|v|v.state=="running"));
-            v["modelOnline"]=json!(crate::model::online(id));
+            v["modelOnline"]=json!(broker::online(id));
             v["busy"]=json!(busy(&target.root));
             v["refused"]=json!(workspace::refused(&target.root));
             if let Some(c)=current.as_ref(){
@@ -1012,15 +985,15 @@ pub fn handle(op:&str, args:&Value) -> Res<Value> {
         },
         "logs" => {
             let item = current.as_ref().ok_or("尚无可诊断的服务容器。")?;
-            if let Some(detail)=instance_activity(id,&target.exe,&item.id){return Ok(json!({"detail":detail}))}
-            let log = hidden(cli(&target.exe).args(["logs","--tail","200",&item.id]),25)?;
+            let log = hidden(cli(&target.exe).args(["logs","--tail","500",&item.id]),25)?;
             if !log.success() { return Err("无法取得容器诊断。请检查服务状态。".into()); }
-            return Ok(json!({"detail":classify(&log)}));
+            // While it runs, the reason why it once did not is old.
+            let why=if item.state=="running"{None}else{complaint(&log.out)};
+            return Ok(json!({"detail":why.unwrap_or_else(||classify(&log))}));
         }
         "setup"=>{
-            let a=workspace::assistant(id)?.ok_or(crate::model::UNSET)?;
-            crate::model::ready(a["kind"].as_str().unwrap_or(""),a["custom"].as_str().unwrap_or(""))?;
-            if current.as_ref().is_some_and(|c|c.state=="running"){crate::model::attach(id)?}
+            answers(id)?;
+            if current.as_ref().is_some_and(|c|c.state=="running"){broker::attach(id)?}
             "已核对本机助手，不需要另选模型。"
         }
         "feishu" => {
@@ -1029,41 +1002,33 @@ pub fn handle(op:&str, args:&Value) -> Res<Value> {
             }
             return target.interactive();
         }
-        "pull" =>prepare_image(&target.exe)?,
+        "pull" => {brains::prepare(|_|Ok(()))?;"运行环境已就绪。"}
         "check" => {
             target.check()?;
-            "本地自检通过。长连接建立后请用私聊核实收发。"
+            "自检通过。"
         }
         "launch"=>{
             if current.as_ref().is_some_and(|c|!matches!(c.state.as_str(),"exited"|"created")){return Err("该实例状态已经改变，请重新核对。".into())}
-            if workspace::assistant(id)?.is_none()||!image_state(&target.exe,image::TAG)?{return Err("缺少本机助手或镜像。".into())}
-            if !hidden(target.compose().args(["up","-d","--no-build","--pull","never","--force-recreate","hermes"]),180)?.success(){
-                return Err("Docker 未能启动此实例，请检查工作容器和磁盘空间。".into())
-            }
-            let item=target.current()?.ok_or("未找到本机服务。")?;
-            crate::model::attach(id)?;
-            wait_guard(&target.exe,&item.id)?;
+            if workspace::assistant(id)?.is_none(){return Err(brains::UNSET.into())}
+            if !image_state(&target.exe,image::TAG)?{return Err(NO_IMAGE.into())}
+            if !target.up(240)?{return Err(UNSTARTED.into())}
+            broker::attach(id)?;
+            target.begun(id)?;
             "本机已启动。"
         }
         "start" => {
-            let a=workspace::assistant(id)?.ok_or(crate::model::UNSET)?;
-            crate::model::ready(a["kind"].as_str().unwrap_or(""),a["custom"].as_str().unwrap_or(""))?;
+            answers(id)?;
+            brains::prepare(|_|Ok(()))?;
             target.check()?;
             workspace::verify_runtime(id)?;
             let fresh = target.current()?;
             if fresh.as_ref().map(|c|&c.id)!=current.as_ref().map(|c|&c.id) {
                 return Err("实例在自检期间发生变化，请刷新状态后再试。".into());
             }
-            if !hidden(target.compose().args(["up","-d","--no-build","--pull","never",
-                "--force-recreate","hermes"]),240)?.success() {
-                return Err("服务启动失败。请检查 Docker Desktop，刷新状态后查看诊断。".into());
-            }
-            let item = target.current()?;
-            if !item.is_some_and(|c| c.state=="running") {
-                return Err("容器未持续运行。请查看脱敏诊断。".into());
-            }
-            crate::model::attach(id)?;
-            "已启动网关和独立工作容器。请在飞书确认消息及计算结果。"
+            if !target.up(240)?{return Err(UNSTARTED.into())}
+            broker::attach(id)?;
+            target.begun(id)?;
+            "已启动机器人和它的工作容器。"
         }
         _ => unreachable!()
     };
@@ -1076,19 +1041,6 @@ mod tests {
     use super::*;
 
     const ROOT:&str = if cfg!(windows){r"C:\实验室\工作站 A\lin"}else{"/实验室/工作站 A/lin"};
-    #[test]
-    fn image_accepts_both_docker_stores_and_rejects_swaps() {
-        let c = image::channel().unwrap();
-        let prefix = format!("linux|amd64|{}|bundled-v1|[/opt/hermes/docker/entrypoint-dispatch.sh]|{}|",
-            image::LABEL, image::TAG.rsplit(':').next().unwrap());
-        for id in [&c.digest, &c.config] {
-            let row = format!("{prefix}{id}");
-            assert_eq!(&check_runtime_identity(&row,&c).unwrap(), id);
-            assert!(check_runtime_identity(&row.replace("amd64","arm64"),&c).is_err());
-            assert!(check_runtime_identity(&row.replace("bundled-v1",""),&c).is_err());
-        }
-        assert!(check_runtime_identity(&format!("{prefix}sha256:{}", "a".repeat(64)),&c).is_err());
-    }
     #[test] fn feishu_says_in_its_own_words_why_an_application_is_refused(){
         assert_eq!(refusal(&json!({"refused":"app has been deleted"})).unwrap(),"飞书不接受这个应用：app has been deleted。");
         assert_eq!(refusal(&json!({"refused":"已停用。\u{7}"})).unwrap(),"飞书不接受这个应用：已停用。");
@@ -1101,22 +1053,16 @@ mod tests {
                      "0abc1234abcd: Pulling fs layer","private-path: not logged"] {
             layers.observe(line)
         }
-        assert!(layers.status(3,1).contains("1/2"));
+        assert!(layers.status(1_004_000_000,3,1).contains("（约 1.0 GB），已完成 1/2 层"));
         layers.observe("0abc1234abcd: Download complete");
         layers.observe("0abc1234abcd: Pull complete");
-        assert!(layers.status(9,2).contains("正在解压"));
+        assert!(layers.status(0,9,2).contains("正在解压"));
         assert_eq!(layers.finished.len(),2);
     }
-    fn listing() -> String {
-        format!("{}|running|hermes|False|{ROOT}|{}\r\n","a".repeat(64),Path::new(ROOT).join("compose.yaml").display())
+    fn listing(service:&str) -> String {
+        format!("{}|running|{service}|False|{ROOT}|{}\r\n","a".repeat(64),Path::new(ROOT).join("compose.yaml").display())
     }
 
-    #[test] fn count_gateway_events_only_once_for_the_current_boot(){
-        let rows="2026-10-16 05:30:06,524 ERROR Lark: connect failed\n2026-10-17 06:20:00,123 INFO Lark: connected to [Feishu WebSocket]\n2026-10-17 06:20:12,999 INFO worker: [Feishu] Received raw message type=text message_id=private42\n2026-10-17 06:20:13,046 INFO gateway.platforms.base: [Feishu] Sending response (10 chars) to private42\n2026-10-17 06:20:14,005 WARNING sender: [Feishu] Send attempt 1/3 failed\nrequests.exceptions.SSLError: private42";
-        let text=activity_summary(rows,"2026-10-17T06:20:00.000Z").unwrap();
-        assert!(text.contains("握手成功 1")&&text.contains("收到消息 1")&&text.contains("发起回复 1"));
-        assert!(text.contains("连接失败 0")&&text.contains("发送重试 1")&&!text.contains("private42"));
-    }
     #[test] fn handshake_must_belong_to_this_boot_and_container(){
         let mut row=json!({"container":"a1234f678901","observed":"2026-12-17T20:56:51","state":"connected","name":"Demo"});
         assert_eq!(validated_link(&row,"a1234f678901bc","2026-12-17T20:44:01.590Z")["feishu"],"connected");
@@ -1126,6 +1072,15 @@ mod tests {
         assert_eq!(validated_link(&row,"a1234f678901bc","2026-12-17T20:44:01Z")["feishu"],"disconnected");
     }
 
+    #[test] fn a_folder_with_a_comma_is_still_one_folder(){
+        assert_eq!(bind(Path::new("C:/lab/a"),"/x"),"type=bind,source=C:/lab/a,target=/x,readonly");
+        assert_eq!(bind(Path::new("C:/lab/a, b"),"/x"),"type=bind,\"source=C:/lab/a, b\",target=/x,readonly");
+    }
+
+    #[test] fn an_engine_that_is_too_old_is_no_missing_one(){
+        for (info,is) in [("linux|Docker Desktop|29.10.2",Ok(())),("linux|Docker Desktop|25.0.5",Err(OLD.into())),
+            ("linux|Ubuntu 24.04|29.1.0",Err(NO_ENGINE.into())),("windows|Docker Desktop|29.1.0",Err(NO_ENGINE.into()))]{assert_eq!(usable(info),is,"{info}")}
+    }
     #[test] fn sandbox_denial_is_not_a_missing_daemon(){
         for msg in ["permission denied while trying to connect to the docker API at npipe","Access is denied.","拒绝访问。"]{
             assert!(permission_denied(&Capture{err:msg.into(),code:Some(1),..Default::default()}));
@@ -1136,13 +1091,13 @@ mod tests {
     #[test]
     fn labels_must_belong_to_the_local_project_and_service() {
         let root=Path::new(ROOT);
-        let line=listing();
+        let line=listing("robot");
         let item=owned(&line,root).unwrap().unwrap();
         assert_eq!(item.id,"a".repeat(64));
         assert_eq!(state(Some(&item))["running"],true);
         assert!(owned(&line.replace('\\',"/"),root).is_ok());
         assert!(owned("",root).unwrap().is_none());
-        for other in [line.replace("工作站 A","工作站 B"),line.replace("hermes","unrelated"),
+        for other in [line.replace("工作站 A","工作站 B"),line.replace("robot","unrelated"),
             line.replace("compose.yaml","other.yaml"),line.replace("False","True"),
             line.replace(&"a".repeat(64),"bad-id"),line.repeat(2),String::from("unexpected")] {
             assert!(owned(&other,root).is_err());
@@ -1151,8 +1106,19 @@ mod tests {
         let check=line.replace(&"a".repeat(64),&"b".repeat(64)).replace("False","True");
         assert!(owned(&format!("{line}{check}"),root).is_err());
         let both=parse_project(&format!("{line}{check}"),root).unwrap();
-        assert!(both.extra&&both.gateway.is_some_and(|c|c.id==item.id));
+        assert!(both.extra&&both.robot.is_some_and(|c|c.id==item.id));
         assert!(parse_project(&check.replace("工作站 A","工作站 B"),root).is_err());
+    }
+    #[test]
+    fn a_robot_of_1_7_is_known_until_an_update_has_replaced_it() {
+        let root=Path::new(ROOT);
+        // It can be looked at, stopped and removed, but nothing of this version talks to it.
+        let before=parse_project(&listing("hermes"),root).unwrap();
+        assert!(before.robot.is_none()&&before.front().is_some_and(|c|c.state=="running"));
+        // Docker has made the new one and not yet taken the old one away.
+        let new=listing("robot").replace(&"a".repeat(64),&"b".repeat(64));
+        let between=parse_project(&format!("{}{new}",listing("hermes")),root).unwrap();
+        assert!(between.old.is_some()&&between.front().is_some_and(|c|c.id=="b".repeat(64)));
     }
 
     #[test]
@@ -1166,18 +1132,13 @@ mod tests {
 
     #[test]
     fn diagnose_without_echoing_logs_or_private_values() {
-        let fake=Capture{code:Some(0),out:"LABRELAY_OK\n[Feishu] Connected in websocket mode\ninbound message: platform=feishu user=private42 chat=private42\ninbound message: platform=slack user=other\n".into(),
-            err:"[Feishu] Send error: private42".into(),truncated:false};
-        assert!(guard(&fake).is_ok());
-        let text=classify(&fake);
-        assert!(text.contains("连接 0") && text.contains("收件 1") && text.contains("异常 1"));
-        assert!(!text.contains("private42"));
-        assert!(guard(&Capture{code:Some(0),..Default::default()}).is_err());
-        for code in [1,20,21,22,23,24,25] {
-            let mut refused=Capture{code:Some(code),..Default::default()};
-            refused.out="LABRELAY_OK\nprivate42".into();
-            assert!(!guard(&refused).unwrap_err().contains("private42"));
-        }
+        let log=Capture{err:"2026-12-28 10:00:00,1 INFO feishu: Feishu: connected\n2026-12-28 10:00:02,1 ERROR talk: private42\nTraceback\nKeyError: private42\n".into(),..Default::default()};
+        assert_eq!(classify(&log),"最近 4 行日志里，连上飞书 1 次，断开 0 次，出错 1 次。");
+        assert!(guard(&Capture{code:Some(0),..Default::default()}).is_ok());
+        let mut refused=Capture{code:Some(1),out:"private42\n{\"on\":\"progress\",\"text\":\"private42\"}\n".into(),..Default::default()};
+        assert!(!guard(&refused).unwrap_err().contains("private42"));
+        refused.out.push_str("{\"on\":\"failed\",\"text\":\"知识正文为空。\"}\nprivate42\n");
+        assert_eq!(guard(&refused).unwrap_err(),"知识正文为空。");
     }
 
     fn scratch()->PathBuf{
@@ -1204,26 +1165,26 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
     #[test]
-    fn stop_ends_jobs_while_the_gateway_waits_for_them(){
-        // The gateway of this stand-in stays up until the job that arrived
-        // during its shutdown is gone.
+    fn stop_ends_jobs_while_the_robot_waits_for_them(){
+        // The robot of this stand-in stays up until the job that arrived
+        // during its shutdown is gone, like one of 1.7.
         let dir=scratch();
-        let [gateway,work,job]=["a","b","c"].map(|c|c.repeat(64));
+        let [robot,work,job]=["a","b","c"].map(|c|c.repeat(64));
         std::fs::write(dir.join("docker.cmd"),format!("@echo off\r\ncd /d \"%~dp0\"\r\n\
-            if %3==ps (if exist job type job)& exit /b 0\r\nif %5==5 (del job& echo %6>>order)& exit /b 0\r\n\
+            if %3==ps (if exist job type job)& exit /b 0\r\nif %5==20 (del job& echo %6>>order)& exit /b 0\r\n\
             if %6=={work} goto done\r\necho {job}>job\r\n:drain\r\nif exist job (ping -n 2 127.0.0.1 >nul& goto drain)\r\n\
             :done\r\necho %6>>order\r\n")).unwrap();
         let target=Target{exe:dir.join("docker.cmd"),root:dir.clone(),project:"labrelay-lin".into()};
         let project=||{
             let item=|id:&str|Some(Container{id:id.into(),state:"running".into()});
-            Project{gateway:item(&gateway),work:item(&work),extra:false}
+            Project{old:item(&robot),work:item(&work),..Default::default()}
         };
         let order=||{
             let text=std::fs::read_to_string(dir.join("order")).unwrap_or_default();
             let _=std::fs::remove_file(dir.join("order"));
             text.split_whitespace().map(str::to_owned).collect::<Vec<_>>()
         };
-        let all=[job.clone(),gateway.clone(),work.clone()];
+        let all=[job.clone(),robot.clone(),work.clone()];
         let program=job_lease(&dir,false).unwrap();
         // An update asks for an idle robot and touches nothing.
         assert_eq!(target.halt(project(),true,1).unwrap_err(),BUSY);
@@ -1233,9 +1194,10 @@ mod tests {
         drop(program);
         assert_eq!(target.halt(project(),false,1).unwrap(),"已停止该实例，知识与配置已保留。");
         assert_eq!(order(),all);
+        // A conversation that is open but has nothing to do holds no update up.
         std::fs::write(dir.join("job"),format!("{job}\r\n")).unwrap();
-        assert_eq!(target.halt(project(),true,1).unwrap_err(),BUSY);
-        assert!(order().is_empty());
+        assert!(target.halt(project(),true,1).is_ok());
+        assert_eq!(order().last(),Some(&work));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -1259,7 +1221,7 @@ mod tests {
         assert_eq!(cmd.get_current_dir(), Some(Path::new(ROOT)));
         assert!(!cmd.get_envs().any(|(s,_)| {
             let key=s.to_string_lossy();
-            key.starts_with("DOCKER_")&&key!="DOCKER_DEFAULT_PLATFORM" || key.starts_with("COMPOSE_")
+            key.starts_with("DOCKER_") || key.starts_with("COMPOSE_")
         }));
         assert!(handle("exec",&json!({"id":"lin"})).is_err());
         assert!(handle("status",&json!({"id":"../other"})).is_err());

@@ -2,18 +2,22 @@
 
 An answer is read by the CommonMark rules and written again in the form Feishu's cards know. So there is one rule for
 everything a model can write: what is formatting there is formatting here, and every other character stands for itself.
-What is no text in a card gets a component of its own: a table is a table, a formula is a picture.
+What is no text in a card gets a component of its own: a table is a table, a formula is a picture, and so is a picture of the
+folder where the answer shows it.
 """
 import html
 import json
 import re
 import unicodedata
+import urllib.parse
 
 LIMIT=22_000  # Bytes of one card. Feishu allows 30 KB.
 TABLES=5  # In one card.
 MOST=6  # Cards for one answer. The rest goes out as a file.
-OPENED="labtwin_writing"  # The name of the first element of a card that is not finished.
-MATH=re.compile(r"(?s)(`{3,}|~{3,}).*?(?:\1|\Z)|(`+)(?!`).*?(?<!`)\2(?!`)|(?<!\\)\$\$(.+?)(?<!\\)\$\$|\\\[(.+?)\\\]")
+OPENED="labtwin_writing"  # The name of the element that says what a LabTwin is at. A card that has one is not finished.
+# Code, display formulas, pictures. Whatever stands in code is only code.
+PARTS=re.compile(r"(?s)(`{3,}|~{3,}).*?(?:\1|\Z)|(`+)(?!`).*?(?<!`)\2(?!`)|(?<!\\)\$\$(.+?)(?<!\\)\$\$|\\\[(.+?)\\\]"
+                 r"|!\[([^\]\n]*)\]\(\s*(<[^>\n]*>|(?:[^()\n]|\([^()\n]*\))*?)(?:\s+\"[^\"\n]*\")?\s*\)")
 OPEN=re.compile(r"(?s)(?<!\\)(?:\$\$|\\\[)(?:(?!\n\s*\n).)*\Z")
 SLOT=re.compile("\ue000(\\d+)\ue001")
 LINK=re.compile(r"https?://[^\s<>\"'`，。；、）》】”’]+")
@@ -32,7 +36,18 @@ def parser():
 
 def formulas(text):
     """The display formulas of a text, each once."""
-    return list(dict.fromkeys(found for m in MATH.finditer(text) if (found:=(m[3] or m[4] or "").strip())))
+    return list(dict.fromkeys(found for m in PARTS.finditer(text) if (found:=(m[3] or m[4] or "").strip())))
+
+
+def local(source):
+    """The file of the folder that a picture in a text means, or nothing if it is one of the web."""
+    source=urllib.parse.unquote((source or "").strip().strip("<>")).removeprefix("file://")
+    return "" if re.match(r"[a-zA-Z][\w+.-]+:",source) else source
+
+
+def pictures(text):
+    """The files that a text shows, each once."""
+    return list(dict.fromkeys(found for m in PARTS.finditer(text) if (found:=local(m[6]))))
 
 
 def space(c):return not c or c.isspace()
@@ -125,15 +140,15 @@ def plain(text):
 class Flow:
     """The answer as a row of pieces: a string is Markdown, everything else a component."""
     def __init__(self,text,pictures):
-        self.exprs=[];self.pictures=pictures;self.out=[]
+        self.parts=[];self.pictures=pictures;self.out=[]  # parts: a formula, or a picture with its title and its file.
         self.apart=False  # The last thing stood at the very start of a line.
         def slot(m):
-            expr=(m[3] or m[4] or "").strip()
-            if not expr:return m[0]
-            self.exprs.append(expr)
-            return f"\ue000{len(self.exprs)-1}\ue001"
+            part=(m[3] or m[4] or "").strip() or local(m[6]) and (m[5],local(m[6]))
+            if not part:return m[0]
+            self.parts.append(part)
+            return f"\ue000{len(self.parts)-1}\ue001"
         from markdown_it.tree import SyntaxTreeNode
-        text=MATH.sub(slot,re.sub("[\ue000-\ue002]","",text.replace("\r\n","\n")))
+        text=PARTS.sub(slot,re.sub("[\ue000-\ue002]","",text.replace("\r\n","\n")))
         for node in SyntaxTreeNode(parser().parse(text)).children:
             self.put("\n\n")
             self.block(node,"","")
@@ -180,16 +195,18 @@ class Flow:
         parts=SLOT.split(source)
         for i,part in enumerate(parts):
             if i%2:
-                self.formula(self.exprs[int(part)]);lead=rest=""
+                self.shown(self.parts[int(part)]);lead=rest=""
                 continue
             said=inline(part.strip("\n") if len(parts)>1 else part).strip()
             if said or len(parts)==1:self.put((lead+said).replace("\n","\n"+rest));self.apart=False
             elif lead.strip() and i==0:self.put(lead.rstrip()+" ")
 
-    def formula(self,expr):
-        key=self.pictures.get(expr)
-        if key:self.part({"tag":"img","img_key":key,"alt":{"tag":"plain_text","content":"公式 "+expr[:900]},"scale_type":"fit_horizontal"})
-        else:self.code(expr,"latex")
+    def shown(self,part):
+        if isinstance(part,str):
+            if key:=self.pictures.get(part):self.part(picture(key,"公式 "+part[:900]))
+            else:self.code(part,"latex")
+        elif key:=self.pictures.get(part[1]):self.part(picture(key,part[0] or named(part)))
+        else:self.put(f"[图片 {quoted(named(part))}]");self.apart=False
 
     def code(self,text,name):
         fence="`"*max(3,1+max(map(len,re.findall(r"`+",text)),default=0))
@@ -199,12 +216,16 @@ class Flow:
         rows=[[c.children[0].content if c.children else "" for c in row.children] for part in node.children for row in part.children]
         heads=node.children[0].children[0].children
         side=[(re.search(r"text-align:(\w+)",str(c.attrs.get("style") or "")) or [0,"left"])[1] for c in heads]
-        full=lambda s:SLOT.sub(lambda m:"`"+re.sub(r"\s+"," ",self.exprs[int(m[1])])+"`",s)
+        def name(part):return re.sub(r"\s+"," ",part) if isinstance(part,str) else named(part)
+        full=lambda s:SLOT.sub(lambda m:"`"+name(self.parts[int(m[1])])+"`",s)
         cell=lambda s:inline(re.sub(r"(?i)<br\s*/?>","\n",full(s)))
         self.part({"tag":"table","page_size":max(1,min(10,len(rows)-1)),"row_height":"auto","row_max_height":"600px",
             "header_style":{"text_align":"left","text_size":"normal","background_style":"grey","bold":True,"lines":2},
             "columns":[{"name":f"c{i}","display_name":plain(full(h)) or " ","data_type":"markdown","width":"auto","horizontal_align":side[i]} for i,h in enumerate(rows[0])],
             "rows":[{f"c{i}":cell(v) for i,v in enumerate(row)} for row in rows[1:]]})
+
+
+def named(part):return part[1].rpartition("/")[2] or part[0]
 
 
 def weight(item):return len(json.dumps(item,ensure_ascii=False).encode())
@@ -237,9 +258,9 @@ def cut(piece,room=LIMIT):
     return [x for x in (*out,now) if x.strip()]
 
 
-def sheets(text,pictures=None):
-    """The elements of every card that this answer needs."""
-    out=[[]];size=tables=0
+def sheets(text,pictures=None,above=()):
+    """The elements of every card that this answer needs. The first one goes on below what stands `above`."""
+    out=[[*above]];size,tables=sum(map(weight,above)),sum(x["tag"]=="table" for x in above)
     for piece in (p for whole in Flow(text,pictures or {}).out for p in cut(whole)):
         item={"tag":"markdown","content":piece.strip("\n")} if isinstance(piece,str) else piece
         if isinstance(piece,str) and not item["content"].strip():continue
@@ -251,26 +272,25 @@ def sheets(text,pictures=None):
 
 def draft(text):
     """An answer that is still being written. A formula without an end is not shown yet."""
-    at=max((m.end() for m in MATH.finditer(text)),default=0)
+    at=max((m.end() for m in PARTS.finditer(text)),default=0)
     return text[:at]+OPEN.sub("",text[at:])
 
 
-def card(elements,summary="",open=False):
-    """`open`: it is going to be written on. finished() tells the other robots in a group."""
-    elements=elements or [{"tag":"markdown","content":" "}]
+def card(elements,summary="",doing=""):
+    """`doing`: it is going to be written on. What the robot is at stands below its words and has a name. So the other robots in a
+    group know that the card is not finished, and do not take the one for the other."""
     config={"update_multi":True}
-    if open:elements=[{**elements[0],"element_id":OPENED},*elements[1:]]
+    if doing:elements=[*elements,{**bare(doing)[0],"element_id":OPENED}]
     else:config["streaming_mode"]=False
     if summary:config["summary"]={"content":summary[:120]}
-    return {"schema":"2.0","config":config,"body":{"elements":elements}}
+    return {"schema":"2.0","config":config,"body":{"elements":elements or [{"tag":"markdown","content":" "}]}}
 
 
 def finished(payload):
     """Whether a card is complete. None: it does not say."""
     card=payload["card"] if isinstance(payload.get("card"),dict) else payload
     config,body=(card.get(k) if isinstance(card.get(k),dict) else {} for k in ("config","body"))
-    first=next(iter(body.get("elements") or []),None)
-    if config.get("streaming_mode") or isinstance(first,dict) and first.get("element_id")==OPENED:return False
+    if config.get("streaming_mode") or any(isinstance(x,dict) and x.get("element_id")==OPENED for x in body.get("elements") or []):return False
     return True if config.get("streaming_mode") is False else None
 
 
@@ -293,28 +313,34 @@ def brief(text):
     return ""
 
 
-def said(node):
-    """The words of any card, whoever has made it, in the order in which they stand there."""
+PIECES={"text","a","at","img","media","emotion","plain_text","link","code_span"}  # Of one line, as Feishu names them.
+
+
+def said(node,doing=True):
+    """The words of any card, whoever has made it, in the order in which they stand there. `doing`: also what a LabTwin is at."""
     if isinstance(node,list):
-        rows=[said(x) for x in node]
-        # Feishu gives a card as lines of small pieces.
-        return ("" if node and all(isinstance(x,dict) and x.get("tag") in ("text","a","at","img","media","emotion") for x in node) else "\n").join(r for r in rows if r)
-    if not isinstance(node,dict):return ""
+        rows=[said(x,doing) for x in node]
+        return ("" if node and all(isinstance(x,dict) and x.get("tag") in PIECES for x in node) else "\n").join(r for r in rows if r)
+    if not isinstance(node,dict) or not doing and node.get("element_id")==OPENED:return ""
     kind=node.get("tag")
     if kind=="table" and isinstance(node.get("columns"),list):
         names=[c.get("name") for c in node["columns"]]
-        rows=[[str(c.get("display_name") or "") for c in node["columns"]],["---"]*len(names),*[[str(r.get(n) or "") for n in names] for r in node.get("rows") or []]]
+        cell=lambda v:said(v,doing) if isinstance(v,(dict,list)) else "" if v is None else str(v)
+        rows=[[str(c.get("display_name") or "") for c in node["columns"]],["---"]*len(names),*[[cell(r.get(n)) for n in names] for r in node.get("rows") or []]]
         return "\n".join("| "+" | ".join(v.replace("\n"," ").replace("|","\\|") for v in row)+" |" for row in rows)
+    # The cells of a table come back from Feishu in this shape.
+    if isinstance(node.get("property"),dict):node=node["property"]
     if kind=="img":
         alt=str((node["alt"].get("content") if isinstance(node.get("alt"),dict) else "") or "")
         return "$$"+alt[3:]+"$$" if alt.startswith("公式 ") else "[图片"+(" "+alt if alt else "")+"]"
     # As Feishu writes them in a plain text. The name for "@_user_1" comes with the message.
-    if kind=="at":return "@"+str(node["user_name"]) if node.get("user_name") else str(node.get("user_id") or "")
+    if kind=="at" and (node.get("user_name") or node.get("user_id")):return "@"+str(node["user_name"]) if node.get("user_name") else str(node["user_id"])
     if kind=="media":return "[视频]"
     if kind=="emotion":return f"[{node.get('emoji_type') or '表情'}]"
-    link=node["href"] if kind=="a" and isinstance(node.get("href"),str) else ""
+    link=node.get("href") if kind=="a" else node["url"].get("url") if kind=="link" and isinstance(node.get("url"),dict) else ""
+    if not isinstance(link,str):link=""
     own=node.get("content") if isinstance(node.get("content"),str) else node.get("text") if isinstance(node.get("text"),str) else ""
     if own or link:
         own=re.sub(r"&#\d+;",lambda m:html.unescape(m[0]),str(own))
-        return f"[{own}]({link})" if own and link not in ("",own) else own or link
-    return "\n".join(x for k,v in node.items() if k not in ("config","behaviors","value","header_style","style","card_link") and isinstance(v,(dict,list)) for x in (said(v),) if x)
+        return f"[{own}]({link})" if own and link and link!=own else own or link
+    return "\n".join(x for k,v in node.items() if k not in ("config","behaviors","value","header_style","style","card_link") and isinstance(v,(dict,list)) for x in (said(v,doing),) if x)

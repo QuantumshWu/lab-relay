@@ -96,6 +96,23 @@ async function docker(){
   })
 }
 
+/** Claude Code answers in every robot. This PC gets it once, and again when a version brings a newer one. */
+async function brain(){
+  const look=()=>api<{installed:boolean;progress?:string}>("brains.status")
+  if((await look()).installed)return
+  let open=true
+  // It can take a while, so the line says how far it is.
+  const follow=async()=>{
+    while(open){
+      await new Promise(next=>setTimeout(next,1000))
+      const {progress}=await look().catch(()=>({progress:""}))
+      if(open&&progress)say(progress,"task")
+    }
+  }
+  try{await task("正在把 Claude Code 安装到机器人里。需要新镜像时会先下载，请稍候…",()=>{void follow();return api("brains.install")})}
+  finally{open=false}
+}
+
 /** Every robot gets what this program brings: the one that runs is restarted, the one that was stopped stays so.
  *  `asked` is what brought this program here: "updated-all" after the question above, "updated" after the one of a version up to
  *  1.7.7, which did not say that a running task ends, "" if nobody has said yes yet. */
@@ -106,14 +123,15 @@ export async function updateRobots(asked:string,removed:Removed){
   if(asked!=="updated-all"&&(asked!=="updated"||late.some(b=>b.busy))&&
     !await ask("更新机器人",names(late)+"还没有换成 v"+__VERSION__+"。更新会重启它们。\n\n"+effect(late)+
       (newer.length?"\n\n"+names(newer)+"用的是更新的 v"+newer[0]!.newer+"，这样会退回旧版。请先看看有没有打开错程序。":""),"全部更新"))return
-  try{await docker()}
-  catch(e){await show("机器人还没有更新",reason(e)+"\n\n好了以后点「全部更新」。");return}
+  try{await docker();await brain()}
+  catch(e){say("");await show("机器人还没有更新",reason(e)+"\n\n好了以后点「全部更新」。");return}
   const renewed:Instance[]=[],failed:string[]=[],reach:string[]=[]
+  let freed=0
   for(const bot of await present(late,removed)){
     const {id,name}=bot
     try{
-      const r=await task("正在更新机器人「"+name+"」。需要新镜像时会先下载，请稍候…",()=>api<{reach:number}>("updateRobot",{id}))
-      renewed.push(bot)
+      const r=await task("正在更新机器人「"+name+"」，请稍候…",()=>api<{reach:number;freed:number}>("updateRobot",{id}))
+      renewed.push(bot);freed+=r.freed
       if(r.reach)reach.push("「"+name+"」的 "+r.reach+" 位实验操作成员")
     }catch(e){failed.push(name+"："+reason(e))}
   }
@@ -122,6 +140,6 @@ export async function updateRobots(asked:string,removed:Removed){
   if(reach.length)await show("实验操作成员现在能用整台电脑",reach.join("、")+"以前只能运行准备好的程序，从这一版起可以让机器人像坐在电脑前一样操作这台电脑。\n\n要改的话，打开「管理 → 成员与沙盒」。")
   // Docker may have been too young to ask Feishu above.
   await permit(renewed.filter(b=>!b.refused),removed)
-  if(renewed.length)say("已更新到 v"+__VERSION__+"，机器人 "+renewed.map(b=>b.name).join("、")+" 已换成新版。","running")
+  if(renewed.length)say("已更新到 v"+__VERSION__+"，机器人 "+renewed.map(b=>b.name).join("、")+" 已换成新版。"+(freed?"旧镜像不再使用，已经删除，腾出约 "+(freed/1e9).toFixed(1)+" GB。":""),"running")
   else if(!failed.length)done()
 }

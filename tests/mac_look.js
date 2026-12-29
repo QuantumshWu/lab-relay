@@ -53,7 +53,7 @@ function run(args){
     if(!hit)return "nothing to close"
     const [x,y]=hit.e.position(),[w,h]=hit.e.size();mouse(x+w/2,y+h/2);return "closed with "+hit.text
   }
-  // The question about the network that macOS asks because of the Python of these tests.
+  // The question about the local network, which macOS asks for LabTwin and for the Python of these tests.
   if(what==="deny"||what==="allow"){
     let said="no question";try{for(const w of events.processes.byName("UserNotificationCenter").windows())
       for(const e of w.entireContents())if((what==="deny"?/^Don.t Allow$/:/^(Allow|OK)$/).test(get(e,"title"))){said=w.entireContents().map(x=>get(x,"value")).filter(Boolean).join(" ")||what;e.click();break}}catch{}

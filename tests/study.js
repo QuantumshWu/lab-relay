@@ -9,26 +9,29 @@
     const long=!includeChats&&"PILOT_ASSISTANT"==="Codex"
     if(!resumed){
     const opt="包含对话"
+    // The chats lie folded under their projects.
+    const chat=name=>{document.querySelectorAll(".project-toggle[aria-expanded=false]").forEach(b=>b.click());return find(name)}
     if(find(opt).getAttribute("aria-checked")!=="false")throw Error("unexpected-history")
     if(includeChats){
       await click(opt)
-      await until("chats",()=>find("双镜校准笔记"))
+      await until("chats",()=>chat("双镜校准笔记"))
       if(!find("归档中的接线图")||!find("探测器标定"))throw Error("chat-names")
       await trace("chats")
       await fill("搜索对话","双镜")
       await click("全选筛选结果")
       await click("确认选择 · 1")
       await click("改选 · 1 条")
-      await until("selected",()=>find("双镜校准笔记")?.getAttribute("aria-checked")==="true")
+      await until("selected",()=>chat("双镜校准笔记")?.getAttribute("aria-checked")==="true")
       await click("探测器标定")
       await click("取消",".chat-picker + * button, dialog:last-of-type button")
       await until("preserved",()=>find("改选 · 1 条"))
       await click("改选 · 1 条")
+      await until("compressed",()=>chat("压缩后的对话"))
       await click("压缩后的对话")
       await click("添加导出包")
-      await until("chat-file",()=>find("相位漂移复测"))
+      await until("chat-file",()=>chat("相位漂移复测"))
       await click("相位漂移复测")
-      await until("archive",()=>find("桌面端实验笔记"))
+      await until("archive",()=>chat("桌面端实验笔记"))
       await fill("搜索对话","归档的桌面")
       if(!find("归档的桌面对话"))throw Error("archived-desktop")
       await fill("搜索对话","实验笔记")

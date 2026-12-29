@@ -1,169 +1,146 @@
-"""Assemble the public Feishu, science and template layers for the unified runtime.
-The image has two halves. assets/image/base.Dockerfile is the full recipe of the
-slow one: upstream Hermes, Debian packages and the locked dependencies below.
-assets/image/Dockerfile adds the reviewed LabTwin files to its published digest,
-so members only download that small layer. Uncompressed tar digests are verified,
-independent of zlib versions.
-No instance, developer profile or credential files are used as inputs.
+"""Build the container image of LabTwin and try it. assets/image/Dockerfile is the whole recipe.
+
+  python -B tools/image.py build [name]     build it for this computer's processor and try it
+  python -B tools/image.py pack <folder>    the same as the archive that gets published, with its part of channel.json
+  python -B tools/image.py channel <folder> put both published parts under one tag and write channel.json
+
+The workflow publish-runtime.yml runs pack on both kinds of processors, then channel.
 """
-from __future__ import annotations
-from pathlib import Path, PurePosixPath
-import hashlib,io,gzip,json,tarfile,zipfile
+from pathlib import Path
+import argparse
+import base64
+import hashlib
+import json
+import re
+import subprocess
+import tarfile
+
 ROOT=Path(__file__).resolve().parents[1]
-OUT=ROOT/'assets/image'
-LAYER_SHA='23e8e44924d59ee30b3d5fcbce4d3875cb811f55fe458a4d166835f22572bf5d'
-HERMES='d4d5a7ccb8970eb225a094b96e310c3ab72f7ce271d79e9c54e91b5e7bf2bd7b'
-TAG="ghcr.io/quantumshwu/labrelay-hermes-feishu:1.0.4-2.0.1-r13"
-# The published base, and the locks() value it was built from. After any change
-# to a lock or to base.Dockerfile, publish a new base under BASE_TAG first.
-BASE="ghcr.io/quantumshwu/labrelay-hermes-feishu@sha256:11129de2183355e87b26ead928b76a3b9f2c399f7f23f5fff9e03d37d21ef57c"
-BASE_LOCKS="85dcfa2b085325a943ff649338f069cc41464985340baa27e590eedba8171f1c"
-BASE_TAG="ghcr.io/quantumshwu/labrelay-hermes-feishu:1.0.4-2.0.1-base1"
-COMMIT="4ddf7c2c7ed6d4664e7c17b24f17c20e94225116"
-PLUGIN='89ebf0637ba70f24949775133253d6fab6a81fd786c6776251eb230967b8f687'
-LARK=('1.0.101','39bdfb5e290bd81061117b66d994f2cdf160a23139ee7bb2e01301c4e3253334')
-# Each wheel is platform-independent. The base image already contains
-# requests, Crypto, httpx, websockets, pypng, and qrcode 7.4.2.
-WHEELS={
- 'lark_oapi-1.7.5-py3-none-any.whl':'ff70fd5cdf436e26d80bf903fdd7a80cbdbd71981b87ce4c2aa49bb95fc96020',
- 'requests_toolbelt-1.0.0-py2.py3-none-any.whl':'cccfdd665f0a24fcf4726e690f65639d272bb0637b9b92dfd91a5568ccf6bd06'}
-SCIENCE=json.loads((OUT/'science.json').read_text(encoding='utf-8'))
-DEBIAN=json.loads((OUT/'debian-packages.json').read_text(encoding='utf-8'))
-FONTS={'NotoSansSC-Regular.otf':('Sans/SubsetOTF/SC/NotoSansSC-Regular.otf','faa6c9df652116dde789d351359f3d7e5d2285a2b2a1f04a2d7244df706d5ea9'),
-       'OFL-NotoSansSC.txt':('LICENSE','6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2')}
-def sha(data):return hashlib.sha256(data).hexdigest()
-def hash_file(path):
-    with path.open("rb") as f:return hashlib.file_digest(f,"sha256").hexdigest()
-def encode(v):return json.dumps(v,separators=(",",":"),sort_keys=True).encode()
-def info(name,size,mode=0o644):
-    t=tarfile.TarInfo(name)
-    t.mode=mode;t.size=size;t.mtime=0
-    return t
-def add(t,name,b):t.addfile(info(name,len(b)),io.BytesIO(b))
-def safe(path):
-    p=PurePosixPath(path)
-    if p.is_absolute() or '..' in p.parts or '\\' in path or ':' in path:raise ValueError("Unexpected archive entry")
-    return p.as_posix()
-def locks():
-    """One digest over every input of the base image, including its recipe."""
-    recipe=[line for line in (OUT/'base.Dockerfile').read_text(encoding='utf-8').splitlines() if line and not line.startswith('#')]
-    return sha(encode({"recipe":recipe,"hermes":HERMES,"debian":DEBIAN["packages"],"feishu":[COMMIT,PLUGIN],
-                       "lark_cli":LARK,"wheels":WHEELS,"science":SCIENCE,"fonts":FONTS}))
+RECIPE=ROOT/"assets/image/Dockerfile"
+REPOSITORY="ghcr.io/quantumshwu/labrelay-hermes-feishu"
+VERSION=re.search(r"(?m)^ARG VERSION=(\S+)$",RECIPE.read_text("utf8"))[1]
+TAG=REPOSITORY+":"+VERSION
+PROCESSORS=("amd64","arm64")
+# As tex.rs starts it for the PDF of an answer.
+CLOSED=["--network=none","--read-only","--cap-drop=ALL","--security-opt=no-new-privileges","--user=65534:65534",
+        "--tmpfs=/tmp:rw,nodev,nosuid,noexec,size=192m,mode=1777","--workdir=/tmp","--memory=1g","--pids-limit=96"]
 
-def check_base():
-    # Without this, an edited lock is silently ignored: the daily build only
-    # adds files to whatever the pinned base already contains.
-    if locks()!=BASE_LOCKS:
-        raise ValueError("A dependency lock or base.Dockerfile differs from the published base. "
-                         "Build and publish a new base, then update BASE and BASE_LOCKS (docs/image.md). Current locks: "+locks())
 
-def dependencies(cache):
-    # Verify the files by content, not a branch name or archive metadata.
-    data={}
-    with zipfile.ZipFile(cache/'plugin.zip') as z:
-        if z.comment.decode()!=COMMIT:raise ValueError("Feishu revision mismatch")
-        for n in sorted(z.namelist()):
-            parts=n.split('/')[1:]
-            if len(parts)<2 or parts[0]!='feishu' or 'tests' in parts or not parts[-1]:continue
-            if parts[-1] in ['pytest.ini','.gitignore']:continue
-            data['opt/hermes/plugins/'+safe('/'.join(parts))]=z.read(n)
-    digest=sha(b"".join((n+"\n"+sha(b)+"\n").encode() for n,b in sorted(data.items())))
-    if digest!=PLUGIN:raise ValueError('Plugin integrity '+digest)
-    for name,h in WHEELS.items():
-        w=cache/'wheels'/name
-        if hash_file(w)!=h:raise ValueError("Wheel digest mismatch: "+name)
-        with zipfile.ZipFile(w) as z:
-            for f in z.namelist():
-                if f.endswith('/'):continue
-                path=safe(f)
-                if not path.startswith(('lark_oapi/','requests_toolbelt/','lark_oapi-1.7.5.dist-info/','requests_toolbelt-1.0.0.dist-info/')):raise ValueError(path)
-                data['opt/hermes/.venv/lib/python3.14/site-packages/'+path]=z.read(f)
-    return office(data,cache/'lark.tar.gz')
+def docker(*args,**more):
+    return subprocess.run(["docker",*map(str,args)],check=True,**more)
 
-def office(data,cli,scientific_cache=None):
-    cache=scientific_cache or cli.parent
-    for name,expected in SCIENCE.items():
-        source=cache/'science'/name
-        if hash_file(source)!=expected:raise ValueError("Scientific dependency checksum mismatch "+name)
-        with zipfile.ZipFile(source) as z:
-            for f in z.namelist():
-                if f.endswith('/'):continue
-                dest='opt/labtwin/science/'+safe(f)
-                if dest in data:raise ValueError('Duplicate wheel file: '+dest)
-                data[dest]=z.read(f)
-    for name,(url,expected) in FONTS.items():
-        font=cache/name
-        if hash_file(font)!=expected:raise ValueError("Font source mismatch")
-        data['usr/local/share/fonts/labtwin/'+name]=font.read_bytes()
-    if hash_file(cli)!=LARK[1]:
-        raise ValueError('Unverified official Linux x64 lark-cli '+LARK[0]+' release')
-    with tarfile.open(cli) as src:
-        data['usr/local/bin/lark-cli']=src.extractfile('lark-cli').read()
-        data['opt/labrelay/LICENSE-lark-cli']=src.extractfile('LICENSE').read()
-    return data
 
-def overlay():
-    # The base already holds the vendor runtime, science stack and Debian packages.
-    # Only reviewed public software files are admitted to the incremental build.
-    check_base()
-    raw,packed=pack(managed_files())
-    if sha(raw)!=LAYER_SHA:
-        raise ValueError('Runtime layer content changed. Review the managed files before updating the pin: '+sha(raw))
-    return raw,packed
+def answer(*args):
+    return docker(*args,stdout=subprocess.PIPE,timeout=300).stdout
 
-def managed_files():
-    data={}
-    import export_plot
-    theme=export_plot.THEME.read_bytes()
-    data["opt/labtwin/science/zlc-plot.json"]=theme
-    data["opt/labtwin/science/labplot.py"]=(ROOT/"assets/runner/labplot.py").read_bytes()
-    data["opt/labtwin/science/labtwin.mplstyle"]=export_plot.matplotlibrc(json.loads(theme))
-    data["opt/hermes/plugins/lab_shell/labtwin-plot.tex"]=export_plot.pgfplots(json.loads(theme))
-    face=(ROOT/"assets/runner/Helvetica-Light.ttf").read_bytes()
-    if sha(face)!="cd17c5157c4ab1fa2a6826338331ae14fedc687e2cc72bac95e1b94d8b933f94":
-        raise ValueError("Unexpected ZLC figure font")
-    data["usr/local/share/fonts/labtwin/Helvetica-Light.ttf"]=face
-    data["usr/local/share/fonts/labtwin/NOTICE-LabTwin.txt"]=(ROOT/"THIRD-PARTY-NOTICES.txt").read_bytes()
-    for file in ("runner/boot.py","runtime/policy/layer.py","runtime/policy/runner.py"):
-        data["opt/labrelay/root/"+Path(file).name]=(ROOT/"assets"/file).read_bytes()
-    data["usr/local/bin/labtwin"]=(ROOT/"assets/runner/labtwin").read_bytes()
-    data['opt/labrelay/FEISHU.md']=(OUT/'FEISHU.md').read_bytes()
-    for name,out in {'delivery.py':'delivery.py','inbox.py':'inbox.py','room.py':'room.py','cards.py':'cards.py','feishu_actions.py':'feishu_actions.py','lab_shell.py':'__init__.py',
-                     'lab_shell.yaml':'plugin.yaml','feishu_link.py':'feishu_link.py',
-                     'research.py':'research.py','audience.py':'audience.py','learning.py':'learning.py','live.py':'live.py','compile.sh':'compile.sh'}.items():
-        data['opt/hermes/plugins/lab_shell/'+out]=(ROOT/'assets/runtime/policy'/name).read_bytes()
-    data['opt/labrelay/tex/compile.sh']=(ROOT/'assets/runtime/policy/compile.sh').read_bytes()
-    data['opt/hermes/plugins/lab_shell/labtwin.sty']=(ROOT/'assets/tex/labtwin.sty').read_bytes()
-    for name in ('guard.py','bind_feishu.py','permission_batch.py','feishu-scopes.json','provider.py','worker.py','config.yaml','managed.env'):
-        data['opt/labrelay/policy/'+name]=(ROOT/'assets/runtime/policy'/name).read_bytes()
-    data['opt/labrelay/release.json']=encode({"image":TAG,"lark_cli":LARK[0],"science":SCIENCE,"fonts":FONTS,"hermes":HERMES,"feishu":COMMIT,"wheels":WHEELS})
-    return data
 
-def pack(data):
-    raw=io.BytesIO()
-    with tarfile.open(fileobj=raw,mode='w',format=tarfile.PAX_FORMAT) as t:
-        for name,b in sorted(data.items()):t.addfile(info(name,len(b),0o755 if name in ("usr/local/bin/lark-cli","usr/local/bin/labtwin") else 0o644),io.BytesIO(b))
-    raw=raw.getvalue()
-    packed=gzip.compress(raw,compresslevel=6,mtime=0)
-    return raw,packed
+def archive(folder,processor):
+    return folder/f"labtwin-linux-{processor}-{VERSION}.tar"
 
-def make_archive(archive,raw,stream):
-    tag=TAG
-    manifest=json.loads(raw)
-    digest="sha256:"+sha(raw)
-    sizes={v["digest"][7:]:v["size"] for v in [manifest["config"],*manifest["layers"]]}
-    # Reuse the compressed, verified blobs. A daemon-save tar with uncompressed
-    # layers is too large for a single release asset.
-    ref={"digest":digest,"mediaType":manifest["mediaType"],"size":len(raw),
-         "annotations":{"io.containerd.image.name":tag,"org.opencontainers.image.ref.name":tag},
-         "platform":{"os":"linux","architecture":"amd64"}}
-    with tarfile.open(archive,"x",format=tarfile.USTAR_FORMAT) as t:
-        add(t,"oci-layout",encode({"imageLayoutVersion":"1.0.0"}))
-        add(t,"index.json",encode({"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[ref]}))
-        add(t,"blobs/sha256/"+digest[7:],raw)
-        folder="blobs/sha256/"
-        add(t,"manifest.json",encode([{"Config":folder+manifest["config"]["digest"][7:],
-            "RepoTags":[tag],"Layers":[folder+v["digest"][7:] for v in manifest["layers"]]}]))
-        for key in sorted({v["digest"][7:] for v in [manifest["config"],*manifest["layers"]]}):
-            with stream(key) as f:
-                t.addfile(info(folder+key,sizes[key]),f)
+
+def build(tag,*options):
+    docker("buildx","build","--provenance=false","--sbom=false","--file",RECIPE,"--tag",tag,*options,ROOT)
+
+
+def published():
+    """The image that people have by now. Steps of the recipe that have not changed are taken from it, so that an
+    update downloads only the others."""
+    digest=json.loads((ROOT/"assets/image/channel.json").read_text("utf8"))["digest"]
+    return [f"--cache-from=type=registry,ref={REPOSITORY}@{digest}"] if int(digest.removeprefix("sha256:"),16) else []
+
+
+def attempt(tag):
+    """What people and the other parts of LabTwin rely on, without a network. Gives the processor of the image."""
+    image=json.loads(answer("image","inspect",tag))[0]
+    labels=image["Config"]["Labels"]
+    if (labels["org.opencontainers.image.title"],labels["org.opencontainers.image.version"])!=("LabTwin",VERSION):
+        raise ValueError("Unexpected labels")
+    if image["Config"].get("Entrypoint"):raise ValueError("The image must not start anything by itself")
+    run=["run","--rm","-i","--pull=never"]
+    docker(*run,"--network=none","--user=20000:20000","--env=HOME=/tmp","--entrypoint=/bin/bash",tag,"-euxc",TOOLS,timeout=300)
+    docker(*run,*CLOSED,"--entrypoint=/usr/local/bin/python3",tag,"-IB","-c",DRAW,timeout=300)
+    for name in ("short.tex","main.tex","plot.tex"):
+        made=docker(*run,*CLOSED,"--entrypoint=/bin/sh",tag,"/opt/labrelay/tex/compile.sh",timeout=300,
+                    input=(ROOT/"assets/tex"/name).read_bytes(),stdout=subprocess.PIPE).stdout
+        pdf=base64.b64decode(made,validate=True)
+        if not pdf.startswith(b"%PDF-") or not pdf.rstrip().endswith(b"%%EOF"):raise ValueError("Malformed PDF")
+        print("Compiled",name,len(pdf),"bytes",flush=True)
+    return image["Architecture"]
+
+
+TOOLS='''
+test "$(id -un) $(getent passwd 10000 | cut -d: -f1)" = "person robot"
+for name in cmake curl ffmpeg ffprobe g++ gcc git lark-cli make node npm npx pdftotext pip python python3 rg ssh tmux xelatex xz; do
+    command -v "$name" >/dev/null || { echo "Missing: $name" >&2; exit 1; }
+done
+# Whoever can read this file could read the access token in the environment of a running one.
+test "$(stat -c %a:%U /usr/local/bin/lark-cli)" = 711:root
+test ! -r /usr/local/bin/lark-cli
+lark-cli --version
+python3 -m pip check
+python3 -c 'import lark_oapi,markdown_it,pillow_heif,pypdfium2,docx,openpyxl,pptx,pypdf,reportlab,scipy,xlsxwriter,tkinter'
+# Environments that people made with an older image are bound to these two places.
+test "$(python3 -c 'import sys;print(sys.executable,*sys.version_info[:2])')" = "/usr/local/bin/python3 3 14"
+python3 -IBc 'import labplot;assert labplot.__file__=="/opt/labtwin/science/labplot.py"'
+test -s /opt/labrelay/stock.db
+'''
+DRAW='''
+import os,warnings
+os.environ|={"HOME":"/tmp","MPLCONFIGDIR":"/tmp","MPLBACKEND":"Agg","MATPLOTLIBRC":"/opt/labtwin/science/labtwin.mplstyle"}
+import labplot,matplotlib as mpl,matplotlib.pyplot as plt
+from matplotlib.font_manager import findfont
+warnings.simplefilter("error",UserWarning)
+assert mpl.rcParams["xtick.direction"]=="in"
+assert findfont("Helvetica Light",fallback_to_default=False).endswith("Helvetica-Light.ttf")
+figure,ax=plt.subplots()
+line,=ax.plot([0,1,2],[0,1,0])
+assert line.get_color().lower()==labplot.cycle[0].lower()
+ax.set_xlabel("脉冲时间 $t$ (μs)")
+figure.savefig("/tmp/plot.png")
+print("Drew a figure in the style of the lab")
+'''
+
+
+def pack(folder):
+    folder.mkdir(parents=True,exist_ok=True)
+    file=folder/"new.tar"
+    build(TAG,"--cache-to=type=inline",*published(),f"--output=type=docker,dest={file}")
+    docker("load","--input",file)
+    processor=attempt(TAG)
+    file=file.replace(archive(folder,processor))
+    with tarfile.open(file) as tar:
+        manifest,=json.load(tar.extractfile("index.json"))["manifests"]
+        parts=json.load(tar.extractfile("blobs/sha256/"+manifest["digest"].removeprefix("sha256:")))
+    with file.open("rb") as raw:whole=hashlib.file_digest(raw,"sha256").hexdigest()
+    entry={"manifest":manifest["digest"],"config":parts["config"]["digest"],
+           "bytes":sum(layer["size"] for layer in parts["layers"]),"archive_hash":whole}
+    (folder/(processor+".json")).write_text(json.dumps(entry),encoding="utf8")
+    print(file.name,json.dumps(entry,indent=2),flush=True)
+
+
+def channel(folder):
+    """A published tag is never replaced: every program out there names exactly what is behind it."""
+    there=subprocess.run(["docker","buildx","imagetools","inspect",TAG],capture_output=True,text=True,timeout=300)
+    if not there.returncode:raise SystemExit(TAG+" is published. A change of the image needs a new version in the Dockerfile.")
+    if "not found" not in there.stderr:raise SystemExit("The registry does not answer: "+there.stderr)
+    parts={name:json.loads((folder/(name+".json")).read_text("utf8")) for name in PROCESSORS}
+    docker("buildx","imagetools","create","--tag",TAG,*(REPOSITORY+"@"+part["manifest"] for part in parts.values()))
+    index=answer("buildx","imagetools","inspect","--raw",TAG)
+    if {m["platform"]["architecture"]:m["digest"] for m in json.loads(index)["manifests"]}!={n:p["manifest"] for n,p in parts.items()}:
+        raise ValueError("The registry holds something else")
+    text=json.dumps({"repository":REPOSITORY,"digest":"sha256:"+hashlib.sha256(index).hexdigest(),**parts},indent=2)+"\n"
+    (folder/"channel.json").write_text(text,encoding="utf8",newline="\n")
+    print(text,flush=True)
+
+
+if __name__=="__main__":
+    cli=argparse.ArgumentParser(description=__doc__,formatter_class=argparse.RawDescriptionHelpFormatter)
+    cli.add_argument("what",choices=("build","pack","channel"))
+    cli.add_argument("where",nargs="?")
+    args=cli.parse_args()
+    if args.what=="build":
+        name=args.where or "labtwin:trial"
+        build(name,"--load")
+        attempt(name)
+    elif not args.where:cli.error("name the folder")
+    else:(pack if args.what=="pack" else channel)(Path(args.where).resolve())

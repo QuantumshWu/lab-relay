@@ -7,18 +7,20 @@ const BUSY:&str="环境准备正在进行。请处理 Docker Desktop 的窗口�
 static AT_WORK:AtomicBool=AtomicBool::new(false);
 
 #[derive(Default)]
-struct Facts{app:bool,installed:bool,compose:bool,engine:bool,late:bool,denied:bool,launched:bool}
+struct Facts{app:bool,installed:bool,compose:bool,engine:bool,late:bool,denied:bool,old:bool,launched:bool}
 impl Facts{
     fn collect()->Self{
         let docker=crate::docker::handle("probe",&json!({})).unwrap_or(Value::Null);
         let mut f=Self{app:super::docker::app().is_some(),installed:docker["installed"]==true,compose:docker["compose"]==true,
-            engine:docker["engine"]==true,late:docker["late"]==true,denied:docker["permissionDenied"]==true,launched:false};
+            engine:docker["engine"]==true,late:docker["late"]==true,denied:docker["permissionDenied"]==true,
+            old:docker["old"]==true,launched:false};
         f.launched=f.app&&!f.engine&&super::system("/usr/bin/pgrep").args(["-f","/Docker.app/Contents/MacOS/"]).output().is_ok_and(|o|o.status.success());
         f
     }
     fn next(&self)->(&'static str,&'static str){
         if self.engine&&self.compose{return ("ready","本机 Docker Desktop 引擎和 Compose 已通过检测。")}
         if self.denied{return ("manual",super::docker::DENIED)}
+        if self.old{return ("manual",crate::docker::OLD)}
         if !self.app{return ("manual",super::docker::MISSING)}
         if self.launched{return ("manual","Docker Desktop 已打开。请本人查看首次使用协议或启动提示，等引擎就绪后点「续办」。")}
         if self.installed&&!self.engine&&(self.compose||self.late){return ("docker_start","可打开现有 Docker Desktop。首次使用协议需本人阅读决定，启动后点「续办」。")}
@@ -28,7 +30,7 @@ impl Facts{
     fn value(&self)->Value{
         let (next,detail)=self.next();
         json!({"installed":self.installed,"compose":self.compose,"engine":self.engine,"permissionDenied":self.denied,
-            "next":next,"detail":detail,"rebootRequired":false,"busy":false,"starting":self.launched&&!self.denied})
+            "next":next,"detail":detail,"rebootRequired":false,"busy":false,"starting":self.launched&&!(self.denied||self.old)})
     }
 }
 pub fn inspect()->Value{
@@ -67,6 +69,7 @@ fn every_state_of_docker_has_its_next_step(){
     assert_eq!(next(Facts{launched:true,..there()}),"manual");
     assert_eq!(next(Facts{engine:true,..there()}),"ready");
     assert_eq!(next(Facts{denied:true,..there()}),"manual");
+    assert_eq!(Facts{old:true,launched:true,..there()}.next().1,crate::docker::OLD);
     assert_eq!(next(Facts{compose:false,..there()}),"manual");
     assert_eq!(next(Facts{compose:false,late:true,..there()}),"docker_start");
     assert_eq!(Facts{compose:false,late:true,engine:true,..there()}.next().1,crate::docker::SLOW);

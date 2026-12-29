@@ -6,31 +6,23 @@ use serde_json::Map;
 
 const LIMIT:usize=12*1024*1024;
 
-/// Only sealed, redacted lines advance the byte cursor. The last line is
-/// always replaced so a credential spanning two deltas is checked as a whole.
+/// The manuscript while it is being written. The window asks for what it does not have yet.
 #[derive(Default)]
 pub(super) struct Preview{
-    epoch:u64, lines:String, tail:String, closed:bool,
+    epoch:u64, text:String, closed:bool,
 }
 impl Preview{
     fn clear(&mut self){
-        self.epoch+=1;self.lines.clear();self.tail.clear();self.closed=false;
+        self.epoch+=1;self.text.clear();self.closed=false;
     }
     fn append(&mut self,text:&str){
         if self.closed{self.clear()}
-        for part in text.split_inclusive('\n'){
-            if let Some(line)=part.strip_suffix('\n'){
-                self.tail.push_str(line);
-                self.lines.push_str(&crate::output::public_line(&self.tail));
-                self.lines.push('\n');self.tail.clear();
-            }else{self.tail.push_str(part)}
-        }
+        self.text.extend(text.chars().filter(|c|!c.is_control()||matches!(c,'\t'|'\n')));
     }
     pub(super) fn since(&self,request:&Value)->Value{
         let offset=request["offset"].as_u64().unwrap_or(0) as usize;
-        let from=if request["epoch"]==self.epoch&&self.lines.is_char_boundary(offset){offset}else{0};
-        json!({"epoch":self.epoch,"from":from,"next":self.lines.len(),"append":&self.lines[from..],
-            "tail":crate::output::public_line(&self.tail)})
+        let from=if request["epoch"]==self.epoch&&self.text.is_char_boundary(offset){offset}else{0};
+        json!({"epoch":self.epoch,"from":from,"next":self.text.len(),"append":&self.text[from..]})
     }
 }
 
@@ -131,10 +123,10 @@ fn gui_result(job:&Session,params:&Value)->Value {
 
 fn approval(job:&Session,question:&str,preview:&str)->bool{
     if job.cfg["unattended"]==true{return false}
-    // Approval is never inferred from a chat answer. Show the exact request
-    // locally (not in the transcript) or refuse if it cannot be safely shown.
-    if preview.trim().is_empty()||preview.len()>96*1024||workspace::looks_private(preview) {
-        job.log("error","权限请求缺少可核对的内容、过长或包含凭据。已拒绝，请助手改用本机安全输入。");
+    // Approval is never inferred from a chat answer. The exact request is shown
+    // locally, not in the transcript, or it is refused.
+    if preview.trim().is_empty()||preview.len()>96*1024 {
+        job.log("error","权限请求没有可核对的内容，或者太长，已拒绝。");
         return false
     }
     job.ask(json!({"type":"native","question":question,"preview":preview}))
@@ -238,7 +230,7 @@ impl Job{
     }
     fn message(&self,text:&str){
         let msg=label(text,6000);
-        if msg.is_empty()||msg=="OK"||msg=="[SILENT]"{return}
+        if msg.is_empty(){return}
         let mut st=self.lock();
         if st.running&&!st.cancel&&st.ui["lastText"]!=msg{
             st.ui["lastText"]=json!(msg);st.push("assistant",&msg);
@@ -265,22 +257,20 @@ impl Job{
     }
     fn activity(&self,kind:&str,ok:Option<bool>,name:&str,exit:Option<i64>){
         if self.cfg["task"]=="distill"{
-            let text=super::study::activity(self,kind,name);
+            let text=label(name,160).replace('\n'," ");
             let mut s=self.lock();
             if !s.running||s.cancel{return}
             match ok{
                 None=>{
-                    s.ui["activity"]=json!(format!("正在{text}"));
+                    s.ui["activity"]=json!(format!("正在进行 · {text}"));
                     s.ui["notice"]=s.ui["activity"].clone();
                     s.touch()
                 }
                 Some(done)=>{
                     s.ui["activity"]=Value::Null;
-                    let result=if done{text}else if exit==Some(1)&&text.starts_with("检索相关记录"){
-                        format!("{text}（未匹配或命令未成功）")
-                    }else{format!("{text}未完成{}",exit.map(|c|format!("（退出码 {c}）")).unwrap_or_default())};
-                    s.ui["notice"]=json!(if done{format!("已完成 · {result}")}else{result.clone()});
-                    s.push(if done{"native"}else{"error"},&result);
+                    let result=if done{format!("已完成 · {text}")}else{format!("{text}（{}）",exit.map_or("没有完成".into(),|c|format!("退出码 {c}")))};
+                    s.ui["notice"]=json!(result);
+                    s.push(if done||exit.is_some(){"native"}else{"error"},if done{&text}else{&result});
                 }
             }
             return
@@ -289,19 +279,7 @@ impl Job{
         if !s.running||s.cancel{return}
         let caption=match kind{"command"=>"命令","file"=>"文件","search"=>"查阅",_=>"工具"};
         let state=match ok{None=>"开始",Some(true)=>"完成",Some(false)=>"未通过"};
-        let mut short=label(name,360);
-        // A Windows user path often redacts the entire command line. Report
-        // the specific public operation, with no raw output or argument values.
-        if kind=="command" && short.contains("〔已隐藏"){
-            if let Some((_,desc))=[
-                ("--prepare-image","准备并复核运行镜像"),("--verify-image","校验离线镜像"),
-                ("--instance-status","核对实例、名单和容器归属"),("--check-host","检查运行环境"),
-                ("guard.py --check","运行 Hermes 启动前检查"),("compose version","核对 Compose 版本"),
-                ("--force-recreate","重建所选服务"),("docker","执行本机 Docker 命令")
-            ].iter().find(|(tag,_)|name.contains(tag)){
-                short=desc.to_string();
-            }
-        }
+        let short=label(name,360);
         let line=format!("{caption} · {state}{}  {short}",exit.map(|n|format!(" ({n})")).unwrap_or_default());
         s.ui["notice"]=json!(line);
         s.push(if ok==Some(false){"error"}else{"native"},&line);
@@ -310,6 +288,15 @@ impl Job{
 }
 
 
+/// What Codex itself says about a command: which files it reads, what it looks for.
+fn actions(item:&Value)->Option<String>{
+    item["commandActions"].as_array()?.iter().map(|a|Some(match a["type"].as_str()?{
+        "read"=>format!("读取 {}",field(a,"name")),
+        "listFiles"=>format!("列出 {}",field(a,"path")),
+        "search"=>format!("搜索 {}",field(a,"query")),
+        _=>return None
+    })).collect::<Option<Vec<_>>>().filter(|l|!l.is_empty()).map(|l|l.join("，"))
+}
 struct Progress{
     commands:std::collections::HashMap<String,String>,
     changes:std::collections::HashMap<String,String>,
@@ -339,7 +326,7 @@ impl Progress{
             {
                 let mut s=job.lock();
                 if manuscript{
-                    if s.preview.lines.is_empty()&&s.preview.tail.is_empty(){s.preview.append(text)}
+                    if s.preview.text.is_empty(){s.preview.append(text)}
                     s.preview.closed=true;
                 }else{s.preview.clear()}
                 s.touch();
@@ -370,19 +357,7 @@ impl Progress{
                 let text=if cmd.is_empty(){self.commands.get(&id).cloned().unwrap_or_default()}else{cmd};
                 if !end{self.commands.insert(id,text.clone());}else{self.commands.remove(&id);}
                 let code=item["exitCode"].as_i64();
-                if end&&code!=Some(0){
-                    let output=field(item,"aggregatedOutput");
-                    if output.contains("runtime provisioning")||output.contains("windows sandbox:"){
-                        job.log("error","Windows 客户端的沙箱未就绪。请在本机客户端核对运行环境并重新打开向导。");
-                    }
-                }
-                let text=if job.cfg["task"]=="distill"&&item["commandActions"].is_array(){
-                    let mut with_actions=text;
-                    for a in item["commandActions"].as_array().into_iter().flatten(){
-                        with_actions.push_str(&format!(" {} {} {}",field(a,"type"),field(a,"path"),field(a,"name")));
-                    }
-                    with_actions
-                }else{text};
+                let text=actions(item).unwrap_or(text);
                 job.activity("command",if end{Some(code.map(|v|v==0).unwrap_or(ok==Some(true)))}else{None},&text,code);
             }
             Some("fileChange")=>{
@@ -409,11 +384,8 @@ impl Progress{
                 if block["type"]=="tool_use"{
                     let name=field(block,"name");
                     if name.starts_with("mcp__labrelay__"){continue}
-                    let detail=match name.as_str(){
-                         "Bash"|"PowerShell"=>field(&block["input"],"command"),
-                         "Edit"|"Write"|"Read"=>field(&block["input"],"file_path"),
-                         _=>String::new(),
-                    };
+                    // A command comes with a sentence of the model about it.
+                    let detail=["description","command","file_path","pattern","query","url"].iter().map(|k|field(&block["input"],k)).find(|v|!v.is_empty()).unwrap_or_default();
                     let label=format!("{name} {detail}");
                     self.commands.insert(field(block,"id"),label.clone());
                     job.activity("tool",None,&label,None)
@@ -439,35 +411,18 @@ fn next_turn(job:&Session,progress:&mut Progress)->Res<Option<String>>{
         progress.last.clear();progress.seen_text=false;progress.draft.clear();
         return Ok(Some(text))
     }
-    if job.cfg["task"]=="distill"&&(!summary.ends_with(['?','？'])||job.cfg["unattended"]==true){
+    if job.cfg["task"]=="distill"{
         s.ui["summary"]=json!(summary);
         return Ok(None)
     }
     if !progress.seen_text{
         return Err("助手没有返回可读的结果，请查看活动记录后重试。".into())
     }
-    // A normal message ending with a question is still a human turn, even
-    // when an assistant chose not to use the dedicated GUI tool.
-    let question=summary.ends_with(['?','？']);
-    let connection=job.cfg["task"]=="connect";
-    if question&&!connection{
-        drop(s);
-        let ans=if job.cfg["task"]=="distill"{
-            // The question stands at the end of a long message.
-            let from=summary.char_indices().rev().nth(2047).map_or(0,|(i,_)|i);
-            let ans=job.dispatch("ask_user",json!({"question":&summary[from..],"options":["我来补充","暂时不确定"]}))?;
-            // It was told before that there are no more questions in this round.
-            if ans["over"].as_u64()>Some(1){job.lock().ui["summary"]=json!(summary);return Ok(None)}
-            ans
-        }else{job.ask(json!({"type":"question","question":summary,"source":"conversation"}))?};
-        progress.last.clear();progress.seen_text=false;
-        return Ok(Some(field(&ans,"answer")))
-    }
     s.ui["summary"]=json!(summary);
     // Text alone can be an error, partial result, or advice. A successful
     // status requires complete_task even on a health check or knowledge task.
     s.completed=Some(false);
-    if connection&&!s.has_answer{s.ui["summary"]=json!("助手已回复，但没有完成双向工具联调。请核对客户端与工具版本。")}
+    if job.cfg["task"]=="connect"&&!s.has_answer{s.ui["summary"]=json!("助手已回复，但没有完成双向工具联调。请核对客户端与工具版本。")}
     if job.cfg["task"]=="deploy"&&job.cfg["chat"]!=true{s.ui["summary"]=json!("助手本轮已结束。飞书端的收发结果仍需本人核对。")}
     Ok(None)
 }
@@ -479,9 +434,7 @@ fn current_stage(job:&Job,label:&str){
 fn failed(v:&Value)->String{
     let text=field(v,"message");
     let safe=cli::failure(&text);
-    if !text.is_empty()&&text.len()<240&&!text.contains(['<','>','\n','\r'])&&crate::output::clean(&text)==text&&!text.contains('{')&&!text.contains("://"){
-        format!("{safe} {text}")
-    }else{safe}
+    if text.is_empty(){safe}else{format!("{safe} {}",label(&text,240))}
 }
 fn error_in(stderr:&Arc<Mutex<Vec<u8>>>)->String{
     let out=stderr.lock().unwrap();
@@ -714,20 +667,21 @@ mod tests {
         assert!(p["dynamicTools"].as_array().unwrap().iter().all(|t|
             field(t,"name").starts_with("labrelay_") && field(t,"name")!="labrelay_run_action"));
     }
-    #[test]fn study_activity_keeps_the_operation_without_echoing_credentials(){
+    #[test]fn an_operation_is_shown_in_the_words_of_the_client(){
         let job=Job::new(json!({"task":"distill","kind":"codex"}));
-        let command=r#"Get-Content -LiteralPath 'C:\Users\Someone\notes.md' # api_key=private"#;
-        job.activity("command",None,command,None);
-        assert!(job.snapshot()["events"].as_array().unwrap().is_empty());
-        job.activity("command",Some(true),command,Some(0));
-        job.activity("command",Some(false),"Select-String -Path C:/Users/Someone/secret",Some(2));
+        let mut progress=Progress::new();
+        let item=|status:&str,code:Value|json!({"type":"commandExecution","id":"1","command":"pwsh -c 'Get-Content notes.md; rg MOT'","status":status,"exitCode":code,
+            "commandActions":[{"type":"read","name":"notes.md","path":"C:\\data\\notes.md"},{"type":"search","query":"MOT","path":null}]});
+        progress.codex_item(&job,&item("inProgress",Value::Null),false);
+        assert!(job.snapshot()["events"].as_array().unwrap().is_empty()&&job.snapshot()["activity"]=="正在进行 · 读取 notes.md，搜索 MOT");
+        progress.codex_item(&job,&item("completed",json!(0)),true);
+        progress.codex_item(&job,&item("failed",json!(2)),true);
+        let block=|v:Value|json!({"type":"assistant","message":{"role":"assistant","content":[v]}});
+        progress.claude_message(&job,&block(json!({"type":"tool_use","id":"2","name":"Bash","input":{"command":"ls","description":"List the notes"}})));
+        assert_eq!(job.snapshot()["activity"],"正在进行 · Bash List the notes");
         let state=job.snapshot();
         let rows=state["events"].as_array().unwrap();
-        assert_eq!(rows.len(),2);
-        assert_eq!(rows[0]["text"],"查阅资料");
-        assert_eq!(rows[1]["kind"],"error");
-        assert!(rows[1]["text"].as_str().unwrap().contains("退出码 2"));
-        for word in ["Someone","api_key","private","已隐藏","secret"]{assert!(!state.to_string().contains(word))}
+        assert_eq!((&rows[0]["text"],&rows[1]["text"],&rows[1]["kind"]),(&json!("读取 notes.md，搜索 MOT"),&json!("读取 notes.md，搜索 MOT（退出码 2）"),&json!("native")));
     }
     #[test] fn codex_approval_is_specific_and_does_not_grant_future_calls(){
         let j=Job::new(json!({"task":"deploy","kind":"codex"}));
@@ -741,8 +695,7 @@ mod tests {
             reply(&j,&s,granted);
             assert_eq!(t.join().unwrap()["decision"],if granted{"accept"}else{"decline"});
         }
-        for request in [json!({}),json!({"command":"api_key=private-value"}),
-            json!({"command":"docker info","availableDecisions":["decline"]})]{
+        for request in [json!({}),json!({"command":"docker info","availableDecisions":["decline"]})]{
             assert_eq!(codex_request(&j,"item/commandExecution/requestApproval",&request,&Default::default()).unwrap()["decision"],"decline");
         }
         assert!(!j.lock().safe_snapshot().to_string().contains("docker info"))

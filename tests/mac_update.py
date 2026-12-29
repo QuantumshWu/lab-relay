@@ -58,7 +58,8 @@ def renew(name,folder,work,old,new):
     assert all(("/AppTranslocation/" in x)==(name=="downloaded") for x in first.values()),first
     window.until("The button in the bar",lambda:window.seen("v"+new),60);window.shot(name+"-1-offer")
     window.click(next(w.strip() for line in window.look("tree").splitlines() if "v"+new in line for w in line.split("  ",1)[1].split(" | ") if "v"+new in w))
-    window.until("The question",lambda:window.seen("全部更新"),30);window.shot(name+"-2-question")
+    # macOS may ask whether Python, here the place of GitHub, may reach the network. Until then nothing arrives.
+    window.until("The question",lambda:window.look("allow") and window.seen("全部更新"),60);window.shot(name+"-2-question")
     start=time.monotonic();window.click("全部更新")
     def renewed():
         said=window.look("allow")

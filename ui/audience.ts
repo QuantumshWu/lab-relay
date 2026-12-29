@@ -157,7 +157,7 @@ function audienceEditor(initial:Access,id:string,name:string,load:(query?:string
   const details=row(risk,space(),programs)
   if(!setup)root.append(row(identity,space(),total))
   root.append(settings,compactInfo,details,primaryHint,controls,finder,list,warning,info,error)
-  if(setup)root.append(note("新对话会提取脱敏后的共享经验。保密内容请注明「不要记住」。"))
+  if(setup)root.append(note("机器人会把大家用得上的事记进共享经验。能用它的人都能看到，也都可以请它改。"))
   if(setup)controls.insertBefore(total,reload)
   let timer=0,detached=false
   const onReturn=()=>{
@@ -377,7 +377,7 @@ function audienceEditor(initial:Access,id:string,name:string,load:(query?:string
     if(values.groups.some(g=>!initial.groups.includes(g)))changes.push("新增群授权可能让外部成员使用普通功能。")
     const removed=initial.groups.filter(g=>!groups.has(g))
     if(removed.length)changes.push("取消 "+removed.length+" 个群的授权。")
-    if(values.admins.length)changes.push("与 Owner 同级的成员可使用容器 root 和维护 Hermes，在群里也一样。")
+    if(values.admins.length)changes.push("与 Owner 同级的成员可使用容器 root，在群里也一样。")
     if(!sandbox)changes.push("沙盒关闭。实验操作和 Owner 级成员可以让机器人用当前账户操作这台电脑和接在上面的设备，不再逐次确认。")
     else if(initial.sandbox===false)changes.push("沙盒开启，所有成员都不能操作这台电脑。")
     if(!tenant&&(initial.tenant||!assignments.size))changes.push("普通及以上成员 "+(new Set([...base,...values.users,...values.operators,...values.admins].filter(k=>!values.blocked.includes(k))).size)+" 人。")

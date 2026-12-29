@@ -64,14 +64,10 @@ export function studyLog(rows:LogEntry[],names:Record<string,string>,panel:HTMLE
   for(const item of rows){
     if(!item.text.trim())continue
     if(item.kind==="native"){
-      if(item.text.includes(" · 开始 "))continue
-      const text=item.text.includes("〔已隐藏")?"本机操作已完成（旧版未记录具体内容）":item.text
-      actions.push({...item,text});continue
+      actions.push(item);continue
     }
     flush()
-    const text=item.kind==="error"&&item.text.includes("〔已隐藏")?
-      "本机操作未完成"+(item.text.match(/\(-?\d+\)/)?.[0]??""):item.text
-    items.push(wrap("vbox",note(clock(item)+" · "+(names[item.kind]??"记录")),words(text)))
+    items.push(wrap("vbox",note(clock(item)+" · "+(names[item.kind]??"记录")),words(item.text)))
   }
   flush()
   return items

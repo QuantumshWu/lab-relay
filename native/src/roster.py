@@ -1,9 +1,11 @@
-"""Application-scoped contact picker (executed only inside the gateway).
+"""Application-scoped contact picker. The desktop program hands this text to Python in the robot's container, or in an empty one
+that holds only the robot's .env, so it uses nothing else of ours.
 
 Directory rows are candidates, not grants. Read only the app's authorized
 scope and SDK identifiers. Never infer department visibility from list size.
 """
 import json
+import re
 import sys
 import time
 import unicodedata
@@ -12,8 +14,8 @@ import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
-sys.path.insert(0,"/opt/hermes/plugins/lab_shell")
-from audience import valid
+def valid(value,prefix):
+    return isinstance(value,str) and re.fullmatch(prefix+r"[A-Za-z0-9_-]{1,128}",value) is not None
 
 class ApiError(Exception):
     def __init__(self,code):
@@ -68,7 +70,7 @@ def roster(get,owners,tenant_only=False,query=""):
     def rows(path,**params):
         for page in pages(path,**params):yield from page.get("items") or []
     def add(contact):
-        # Only a contact/v3 Open ID belongs in the gateway's allow list.
+        # Only a contact/v3 Open ID belongs in the robot's list of people.
         # A directory employee ID can also start with ou_ but need not be
         # resolvable by this application. Names are filters, never join keys.
         oid=contact.get("open_id")

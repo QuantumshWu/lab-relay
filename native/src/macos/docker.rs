@@ -18,9 +18,9 @@ pub fn host()->String{
     format!("unix://{}",own.unwrap_or_else(||"/var/run/docker.sock".into()).display())
 }
 /// The profile and the registry login of Docker Desktop. No API keys, arbitrary PATH entries, DOCKER_HOST/CONTEXT, or
-/// COMPOSE_FILE overrides. The image of the robots is made for Intel, and Docker Desktop runs it on every Mac.
+/// COMPOSE_FILE overrides.
 pub fn environment(command:&mut Command,bin:&Path){
-    command.env_clear().env("DOCKER_DEFAULT_PLATFORM","linux/amd64");
+    command.env_clear();
     for name in ["HOME","USER","LOGNAME","TMPDIR","LANG"]{
         if let Some(value)=env::var_os(name){command.env(name,value);}
     }

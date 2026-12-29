@@ -13,7 +13,11 @@ fn embed(path:&Path,root:&Path,src:&mut String){
         let mut file=p.canonicalize().unwrap();
         // Every version differs here, so an update always renews the robots and their model process.
         if rel=="compose.yaml" {
-            let text=fs::read_to_string(&file).unwrap();
+            let mut text=fs::read_to_string(&file).unwrap();
+            // The image of a trial (image.rs).
+            if let Ok(tag)=env::var("LABTWIN_TRIAL_IMAGE"){
+                text=text.lines().map(|l|match l.split_once("image: "){Some((room,_)) if room.trim().is_empty()=>format!("{room}image: {tag}\n"),_=>format!("{l}\n")}).collect();
+            }
             file=PathBuf::from(env::var("OUT_DIR").unwrap()).join("compose.yaml");
             fs::write(&file,format!("{}\n# LabTwin {}\n",text.trim_end(),env!("CARGO_PKG_VERSION"))).unwrap();
         }
@@ -48,7 +52,11 @@ fn main() {
         if let Some(file)=env::var_os("LABTWIN_ICON"){icon::png(Path::new(&file));}
     }
     println!("cargo:rerun-if-changed=icon.rs");
+    println!("cargo:rerun-if-env-changed=LABTWIN_TRIAL_IMAGE");
     println!("cargo:rerun-if-changed=../assets/image");
+    // The numbers of an image are known when it has been published.
+    let published=!fs::read_to_string("../assets/image/channel.json").unwrap().contains(&"0".repeat(64));
+    assert!(published||env::var("PROFILE").as_deref()!=Ok("release"),"The image of this version is not published yet");
     let mut src=String::new();
     for (name,dir) in [("RUNTIME","../assets/runtime"),("WEB","../build/web"),("AUTHOR","../assets/author"),("HELP","../docs"),("SKILLS","../assets/skills"),("GUIDES","../assets/guides")]{
         println!("cargo:rerun-if-changed={dir}");

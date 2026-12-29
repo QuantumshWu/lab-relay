@@ -20,7 +20,7 @@ const PARALLEL:usize = 8;
 const SHORT:Duration = Duration::from_secs(5);
 const WAIT:Duration = Duration::from_secs(60*60);
 const UNAVAILABLE:&str = "桌面会话已结束、响应超时或正忙。请在向导核对操作状态，不要自动重复执行。";
-const INVALID:&str = "工具名称或参数不符合 tools/list 声明。不可传入密码、凭据、命令或本机路径。";
+const INVALID:&str = "工具名称或参数不符合 tools/list 声明。";
 const GUIDANCE:&str="LabTwin 是当前任务的桌面交互工具。请用自己的终端、文件编辑、搜索和已配置工具执行用户任务，用这里的工具报告进度、接收答复、核对需要本人参与的操作。不要在对话中索取或发送凭据。";
 
 pub(crate) fn tools() -> &'static Vec<Value> {
@@ -98,15 +98,9 @@ fn conforms(spec:&Value,v:&Value)->bool {
     }
 }
 
-fn sensitive(s:&str)->bool {
-    let text=s.to_ascii_lowercase();
-    ["labrelay_session","feishu_app_secret=","authorization: bearer ","-----begin private key",
-     "access_token=","refresh_token=","api_key=","app_secret=","sk-proj-"].iter().any(|p|text.contains(p))
-}
-
 pub(crate) fn valid(name:&str,args:&Value)->bool {
     let Some(tool)=tools().iter().find(|t|t["name"]==name) else {return false};
-    if !conforms(&tool["inputSchema"],args) || sensitive(&args.to_string()) {return false}
+    if !conforms(&tool["inputSchema"],args) {return false}
     match name {
         "instance_dialog"=>match args["action"].as_str() {
             Some("skill")=>args["title"].is_string() && args["body"].is_string() && args.get("notes").is_none(),
@@ -204,8 +198,8 @@ fn serve(mut s:TcpStream,key:Digest,f:&Handler,stop:&AtomicBool)->Res<()>{
         Err(e)=>json!({"error":e}),
     };
     let text=result.to_string();
-    let out=if sensitive(&text)||text.contains(&B64.encode(key))||text.len()>LIMIT {
-        json!({"error":"结果含敏感字段或体积过大，已停止回传。请在本机核对。"})
+    let out=if text.contains(&B64.encode(key))||text.len()>LIMIT {
+        json!({"error":"结果体积过大，已停止回传。请在本机核对。"})
     } else {result};
     frame(&mut s,&key,3,&nonce,&out)
 }
@@ -540,7 +534,6 @@ mod tests {
             ("instance_dialog",json!({"action":"publish"})),
             ("instance_dialog",json!({"action":"skill","notes":"不可"})),
             ("instance_dialog",json!({"action":"access","users":["ou_demo"]})),
-            ("show_message",json!({"text":"FEISHU_APP_SECRET=do-not-send"})),
             ("show_qrcode",json!({"text":"a","url":"http://open.feishu.cn/login"})),
             ("show_qrcode",json!({"text":"a","url":"https://open.feishu.cn@example.org/"})),
             ("show_qrcode",json!({"text":"a","url":"https://open.feishu.cn/unrelated"})),
@@ -563,7 +556,7 @@ mod tests {
             match name {
                 "request_approval"=>Ok(json!({"approved":true,"unrelated":"private"})),
                 "ask_user"=>Ok(json!({"answer":"确定","unrelated":"private"})),
-                "show_report"=>Err("LABRELAY_SESSION=hidden".into()),
+                "show_report"=>Ok(json!({"text":"x".repeat(LIMIT)})),
                 _=>Ok(args),
             }
         }).unwrap();
@@ -577,7 +570,7 @@ mod tests {
         assert_eq!(session.call("request_approval",&params,&Pending::default()).unwrap(),json!({"approved":true}));
         assert_eq!(session.call("ask_user",&params,&Pending::default()).unwrap(),json!({"answer":"确定"}));
         let err=session.call("show_report",&json!({"text":"test"}),&Pending::default()).unwrap_err();
-        assert!(!err.contains("hidden"));
+        assert!(err.contains("体积过大"));
         assert_eq!(count.load(Ordering::SeqCst),3);
     }
 

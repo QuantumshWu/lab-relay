@@ -173,6 +173,18 @@ def owner(hwnd):
     return pid.value
 
 
+def open_to_all(desktop):
+    """The sandbox of Codex runs its commands as another user, who has to be let into a hidden desktop of ours."""
+    A = c.WinDLL("advapi32", use_last_error=True)
+    A.InitializeSecurityDescriptor.argtypes = [P, U32]
+    A.SetSecurityDescriptorDacl.argtypes = [P, wt.BOOL, P, wt.BOOL]
+    U.SetUserObjectSecurity.argtypes = [H, c.POINTER(U32), P]
+    empty = c.create_string_buffer(64)
+    checked(A.InitializeSecurityDescriptor(empty, 1) and A.SetSecurityDescriptorDacl(empty, True, None, False))
+    checked(U.SetUserObjectSecurity(desktop, c.byref(U32(4)), empty))
+    return desktop
+
+
 def capture(hwnd):
     _, _, w, h = box(hwnd)
     require(100 < w <= 12800 and 100 < h <= 8192, "Invalid window dimensions")

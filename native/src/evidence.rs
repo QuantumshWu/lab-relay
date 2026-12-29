@@ -4,38 +4,29 @@ use serde_json::{Value,json};
 use sha2::{Digest,Sha256};
 use std::{fs,path::{Path,PathBuf},io::Read,collections::{BTreeMap,BTreeSet}};
 type Res<T>=Result<T,String>;
-const TYPES:&[&str]=&["pdf","pptx","docx","xlsx","ipynb","py","jl","rs","m","matlab","tex","bib","md","txt","csv","tsv","json","cpp","h","hpp","c","ts","js","toml","yaml","yml","rst"];
 pub fn digest(data:&[u8])->String{format!("{:x}",Sha256::digest(data))}
 fn label(v:&Value,k:&str)->String{v[k].as_str().unwrap_or("").trim().to_owned()}
 fn stable(s:&str)->String{digest(s.as_bytes())[..16].to_owned()}
 fn ext(p:&Path)->String{p.extension().and_then(|n|n.to_str()).unwrap_or("").to_ascii_lowercase()}
+/// A place on this computer that the person has chosen. A link leads elsewhere than it says.
 pub(crate) fn allowed_path(p:&Path)->bool{
     let raw=p.to_string_lossy();
-    if !crate::os::plain(p)||crate::os::reserved(p)||p.parent().is_none()||raw.chars().any(char::is_control)||
-        raw.split(['\\','/']).any(|s|s==".."||s=="."){return false}
-    for part in p.ancestors(){
-        if workspace::check_link(part).is_err(){return false}
-        let n=part.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
-        if n.starts_with('.')||matches!(n.as_str(),"node_modules"|"target"|"__pycache__"|"knowledge"|"dist"|"build")
-          ||["secret","password","credential","private_key","api_key","access_token","auth.json","keyring"].iter().any(|v|n.contains(v)){return false}
-    }
-    true
+    crate::os::plain(p)&&p.parent().is_some()&&!raw.chars().any(char::is_control)&&
+        !raw.split(['\\','/']).any(|s|s==".."||s==".")&&p.ancestors().all(|a|workspace::check_link(a).is_ok())
 }
 pub fn valid_filename(n:&str)->bool{
-    let p=Path::new(n);
-    !n.is_empty()&&n.encode_utf16().count()<=152&&n.trim()==n&&!n.starts_with('.')&&
-        n.chars().all(|c|!c.is_control()&&!"/\\:*?\"<>|".contains(c))&&TYPES.contains(&ext(p).as_str())&&
+    !n.is_empty()&&n.encode_utf16().count()<=152&&n.trim()==n&&!n.starts_with('.')&&!n.eq_ignore_ascii_case(workspace::LIBRARY)&&
+        n.chars().all(|c|!c.is_control()&&!"/\\:*?\"<>|".contains(c))&&
         {let stem=n.split('.').next().unwrap_or_default().trim_end().to_ascii_lowercase();
         !["con","aux","nul","prn","conin$","conout$"].contains(&stem.as_str())&&
         !["com","lpt"].iter().any(|k|stem.strip_prefix(k).is_some_and(|z|z.len()==1&&z.bytes().all(|c|c.is_ascii_digit())))}
 }
 fn supported(p:&Path)->bool{
-    TYPES.contains(&ext(p).as_str())&&allowed_path(p)&&!workspace::looks_private(&p.to_string_lossy())&&
-    fs::metadata(p).is_ok_and(|m|m.is_file()&&m.len()<=64*1024*1024)
+    allowed_path(p)&&fs::metadata(p).is_ok_and(|m|m.is_file()&&m.len()<=64*1024*1024)
 }
 pub fn read_file(p:&Path)->Res<Vec<u8>>{read_once(p).map(|(_,data)|data)}
 fn read_once(p:&Path)->Res<(fs::File,Vec<u8>)>{
-    if !supported(p){return Err("仅允许普通本地研究文件，不能读取隐藏、凭据、链接或超过 64 MB 的文件。".into())}
+    if !supported(p){return Err("只能读取这台电脑上的普通文件，不能是链接，最大 64 MB。".into())}
     let mut bytes=Vec::new();
     let mut f=fs::File::open(p).map_err(|_|"原文件读取失败。")?;
     (&mut f).take(64*1024*1024+1).read_to_end(&mut bytes).map_err(|_|"原文件读取失败。")?;
@@ -50,21 +41,21 @@ pub(crate) fn chat_file(p:&Path)->bool{
     let raw=p.to_string_lossy();
     crate::os::plain(p)&&!raw.chars().any(char::is_control)&&
         !p.components().any(|c|matches!(c,std::path::Component::ParentDir))&&
-        !matches!(name.as_str(),"auth.json"|"credentials.json"|"secrets.json")&&
         (matches!(ext(p).as_str(),"zip"|"json"|"jsonl")||name.ends_with(".jsonl.zst"))&&
         p.ancestors().all(|a|workspace::check_link(a).is_ok())&&p.is_file()
 }
 /// What the person is asked for in the file dialog of the system.
 #[derive(Clone,Copy)]
-pub enum Choice{Chats,Folder,Files}
+pub enum Choice{Chats,Folder,Files,Program}
 pub fn pick(a:&Value)->Res<Value>{
     // Fixed, foreground file dialog launched only by a local button.
+    if a["program"]==true{return Ok(json!(crate::os::choose(Choice::Program)?))}
     let paths=crate::os::choose(if a["export"]==true{Choice::Chats}else if a["folder"]==true{Choice::Folder}else{Choice::Files})?;
     if a["export"]==true{
         if paths.iter().any(|p|!chat_file(p)){return Err("请选择普通本地 ZIP、JSON、JSONL 或 JSONL.ZST 对话文件。".into())}
         return Ok(json!(paths))
     }
-    if paths.iter().any(|p|!allowed_path(p)||(!p.is_dir()&&!supported(p))){return Err("请只选择受支持的普通本机文件或项目文件夹。".into())}
+    if paths.iter().any(|p|!allowed_path(p)||(!p.is_dir()&&!supported(p))){return Err("请选择这台电脑上的普通文件或文件夹，不能是链接，单个文件最大 64 MB。".into())}
     Ok(json!(paths))
 }
 
@@ -78,7 +69,7 @@ pub struct Source{
 
 #[derive(Default)]
 pub struct Library{
-    pub sources:BTreeMap<String,Source>,pub paths:Vec<PathBuf>,pub limited:usize,pub excluded:usize,chosen:crate::conversations::Selected,
+    pub sources:BTreeMap<String,Source>,pub paths:Vec<PathBuf>,pub limited:usize,chosen:crate::conversations::Selected,
 }
 impl Library{
     fn include_file(&mut self,file:PathBuf,kind:&str,origin:&str){
@@ -95,18 +86,14 @@ impl Library{
         Self::discover_for_job(cfg,cancelled,None)
     }
     pub fn discover_for_job(cfg:&Value,cancelled:impl Fn()->bool,progress:Option<&dyn Fn(&str)>)->Res<Self>{
-        let terms=label(cfg,"query").to_lowercase().split(|c:char|c.is_whitespace()||",，、;；".contains(c))
-            .filter(|x|!x.is_empty()).take(20).map(String::from).collect::<Vec<_>>();
-        let (items,limited,excluded)=materials::for_study(&terms);
-        let mut out=Self{sources:BTreeMap::new(),paths:Vec::new(),limited,excluded,chosen:Default::default()};
+        let (items,limited)=materials::for_study();
+        let mut out=Self{sources:BTreeMap::new(),paths:Vec::new(),limited,chosen:Default::default()};
         for item in items{
             let loc=label(&item,"location");
             let origin=label(&item,"source");
             let kind=label(&item,"kind");
-            let title=materials::clean_excerpt(&label(&item,"title"),96);
+            let title=label(&item,"title");
             let raw=item["body"].as_str().unwrap_or("");
-            if !terms.is_empty()&&!terms.iter().any(|w|title.to_lowercase().contains(w)||
-                loc.to_lowercase().contains(w)||raw.to_lowercase().contains(w)){continue}
             let Some(root)=materials::home(if origin=="Codex"{"codex"}else{"claude"})else{continue};
             let (file,note)=if loc=="Codex 记忆库"{
                 (root.join("memories_1.sqlite"),format!("stage1_outputs.rollout_summary / thread_id={}",label(&item,"thread")))
@@ -199,7 +186,8 @@ pub fn pin(a:&Value,study:&Value)->Res<Value>{
         let data=read_file(&path)?;
         let hash=digest(&data);
         let file=label(f,"file");
-        if f["hash"]!=hash || !valid_filename(&file)||path.file_name().and_then(|s|s.to_str())!=Some(&file){
+        if !valid_filename(&file){return Err(format!("「{file}」这个文件名不能用作原件，请改名后重新选择。"))}
+        if f["hash"]!=hash||path.file_name().and_then(|s|s.to_str())!=Some(&file){
             return Err("原件已变化，请先重新学习并核对，未发布。".into())
         }
         let stored=blob(&dir,&hash)?;
@@ -251,7 +239,7 @@ pub fn mount(instance:&Path,id:&str,items:&Value)->Res<()>{
     for entry in fs::read_dir(&root).map_err(|_|"无法核对原件。")?{
         let entry=entry.map_err(|_|"无法核对原件。")?;
         let name=entry.file_name().to_string_lossy().to_string();
-        if name.starts_with('.'){continue}  // From the Finder. An original never has such a name.
+        if name.starts_with('.')||name==workspace::LIBRARY{continue}  // From the Finder, and the texts. No original has such a name.
         let path=workspace::child(&root,&name)?;
         let actual=digest(&fs::read(&path).map_err(|_|"原件目录含有异常文件。")?);
         if wanted[&name]==actual{continue}

@@ -1,0 +1,11 @@
+{
+  "name": "labtwin-brains",
+  "description": "The program that thinks in a desk. After a change of the version: npm install --package-lock-only",
+  "private": true,
+  "dependencies": {
+    "@anthropic-ai/claude-code": "2.1.358"
+  },
+  "allowScripts": {
+    "@anthropic-ai/claude-code": true
+  }
+}

@@ -29,10 +29,10 @@ export function access(host:HTMLElement,p:Instance,ctrl:Ops,dirty:(v:boolean)=>v
   const dReady=envLabel(ctrl.env)
   const left=col(group('本机接入',[action("重新检测",async()=>{if(allow.value!==p.users.join('\n')&&!await ask("重新检测","这将丢弃未保存的名单修改。","放弃并刷新"))return;await ctrl.refresh();await ctrl.reload("已重新检查本机环境。")})],
     list(line("Docker Desktop",ctrl.env.detail,dReady?status("就绪","running"):link("安装说明","docker")),
-    actionLine("pull","运行镜像","Hermes、飞书和中文排版共用一份镜像",ctrl),
+    actionLine("pull","运行镜像","飞书连接和中文排版共用一份镜像",ctrl),
     actionLine("setup","模型接入",p.selectedClient?"自动使用本机 "+(p.selectedClient==="codex"?"Codex":"Claude Code"):"在部署向导中选择助手一次即可。",ctrl),
     actionLine("feishu","飞书应用","选择正确机构，扫码新建或复用现有应用。",ctrl))),
-    group("飞书后台",[action("权限清单",scopes),link("开发者后台","feishu"),link("插件说明","hermes")],
+    group("飞书后台",[action("权限清单",scopes),link("开发者后台","feishu")],
       list(line("应用能力","开启机器人，配置 WebSocket 长连接和事件 im.message.receive_v1。"),
         line("最小业务权限","im:message.p2p_msg:readonly\nim:message.group_at_msg:readonly\nim:message:send_as_bot"),
         line("发布并核对","按机构要求审核，确认目标成员在正式版本的可用范围内。插件额外需求以自检和接口反馈为准。"))))
@@ -144,7 +144,7 @@ export function maintenance(host:HTMLElement,p:Instance,ctrl:Ops,state:Result|un
     receipt.textContent=(when?`本窗口曾于 ${when} 核对私聊回复。`:"本窗口尚未核对私聊回复。")+"群聊未测试。"
   }
   updateReceipt()
-  const gateway=group("Hermes 网关",[dockBtn("status",ctrl),dockBtn("logs",ctrl)],
+  const gateway=group("机器人",[dockBtn("status",ctrl),dockBtn("logs",ctrl)],
     line("本机容器",state?.detail??"请刷新状态。",status(state?.running?"运行中":state?.stopped?"未运行":"待检测",state?.running?"running":"idle")),
     feishuConnection(state),
     line("模型通道",state?.modelOnline?"已连接本机助手。":"确认助手已登录，启动服务后刷新。",status(state?.modelOnline?"已连接":"待连接",state?.modelOnline?"running":"idle")),
