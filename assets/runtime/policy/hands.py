@@ -28,6 +28,10 @@ REPLY={"name":"reply","description":"把内容立刻发到飞书聊天里，答�
         "text":{"type":"string","description":"Markdown 文字"},
         "files":{"type":"array","items":{"type":"string"},"description":"要发的文件和图片的路径，最多 8 个，每个不超过 30 MB"}}}}
 
+GOAL={"name":"goal","description":"设定目标。设定后，每一轮结束时由模型判断 condition 是否已经达到：没有达到就自动开始下一轮，达到了或者判断为做不到才停下来。"
+    "连续 9 轮没有达到也会停，对方再说话时接着做。它从这一轮结束时开始。condition 留空是取消目标。","inputSchema":{"type":"object","properties":{
+        "condition":{"type":"string","description":"达到什么才算完成"}}}}
+
 START={"name":"labtwin_start","description":"再启动一次电脑上的这个 MCP 服务器。启动以后，它自己的工具就在这里。","inputSchema":{"type":"object","properties":{}}}
 ANSWER=100  # So many seconds a server of the PC has for its first answer. Claude Code itself would give up after 120.
 LONG=30_000  # Characters that the brain sees of a result from a server, as many as Claude Code shows of the output of a command.
@@ -293,16 +297,20 @@ def share(argv):
     return 0
 
 
+OWN={"reply":(REPLY,send),"goal":(GOAL,lambda args:robot("goal",**args))}  # The tools of the brain that only the robot can do.
+
+
 def serve(lines,tools):
-    """A small MCP server of our own."""
+    """A small MCP server of our own. `tools`: for each name what it is and what does it."""
     for line in lines:
         m=json.loads(line)
         if "id" not in m or "method" not in m:continue
         said={}
         if m["method"]=="initialize":said={"protocolVersion":m["params"]["protocolVersion"],"capabilities":{"tools":{}},"serverInfo":{"name":"labtwin","version":"2"}}
-        elif m["method"]=="tools/list":said={"tools":tools}
+        elif m["method"]=="tools/list":said={"tools":[about for about,_ in tools.values()]}
         elif m["method"]=="tools/call":
-            try:text,wrong=send(m["params"].get("arguments") or {}),False
+            does=tools.get(m["params"].get("name"),(None,None))[1]
+            try:text,wrong=(does(m["params"].get("arguments") or {}),False) if does else ("没有这个工具",True)
             except (Wrong,OSError) as e:text,wrong=str(e),True
             said={"content":[{"type":"text","text":text}],"isError":wrong}
         print(json.dumps({"jsonrpc":"2.0","id":m["id"],"result":said}),flush=True)
@@ -314,7 +322,7 @@ def main():
     try:
         if name=="pc":return pc(argv)
         if name=="mcp":return mcp(argv[0])
-        if name=="reply":return serve(sys.stdin,[REPLY])
+        if name=="reply":return serve(sys.stdin,OWN)
         if name=="share":return share(argv)
         # The other names run something in our place: a command of the brain, a command as root, lark-cli with the robot's identity.
         # `-` is how lark-cli is told to read its input. The rights are looked at before it starts, so the text goes along.

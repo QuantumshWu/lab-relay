@@ -6,7 +6,9 @@
    that in the background goes on in the same card, and what comes of it stands there. With `reply` the brain answers another one,
    says something in between, or adds files.
 3. A break of any kind loses nothing. What has no answer yet is given to the brain again, and it is told that there was a break.
+   So it is with what went on after an answer: the brain is told, and what it does about it stands in the same card.
 4. Without the PC or without the model everything waits, and its card says for what. It goes on by itself.
+5. Every card says at a glance how things stand: a sign and its colour, and the time at which that was true.
 """
 import asyncio
 import logging
@@ -18,7 +20,7 @@ from attachments import Problem,stamp
 import cards
 from desks import Broken,Desk,Refusal
 from feishu import Refused
-from inbox import either,spawn
+from inbox import FAILED,either,spawn
 import knowledge
 
 log=logging.getLogger(__name__)
@@ -30,6 +32,9 @@ FILES=("image","file","media")
 OWN=("text","post","audio","sticker")  # Kinds with which somebody says something. All others only hand something over.
 TRIES=3  # A message that was under way at so many breakdowns in a row may be the reason for them.
 TYPED=("/new","/help","/whoami")
+GOAL="/goal"  # A command of Claude Code itself. It gets it as it was typed.
+AGAIN="again"  # The name of what the brain is told after a break, among the things that go on in its desk.
+GREEN,ORANGE,RED,GREY="🟢","🟠","🔴","⚪"  # At work; stuck, and it goes on by itself; it takes a person; over.
 SOURCES={"codex":"Codex","claude":"Claude Code"}
 AWAY={"network":"现在连不上模型服务。请检查运行 LabTwin 的电脑的网络和代理，连上后会自动接着做","busy":"模型服务繁忙，稍后会自动接着做"}
 OFF="运行 LabTwin 的电脑没有连上。在那台电脑上打开 LabTwin，会自动接着做"
@@ -38,12 +43,18 @@ DOING={"Bash":"正在运行命令","Read":"正在看文件","Glob":"正在找文
 STOPPED="已停止。已经完成的操作不会撤销。"
 ELSEWHERE="已经在别的程序里开始的事，例如仪器正在做的扫描，可能还在继续，要停它请直接说。"
 CUT_OFF="还在后台运行的任务中断了，没有做完。还需要的话请再说一次。"
-UNTOLD="后台的任务有了结果，但模型当时用不了，还没有写出来。需要的话请问一句。"
+MOVED="这里在后台做的事中断了。机器人已经得知，后面的进展见它最新的回答。"
+BROKEN="刚才中断过：{what}消息 {n} 的卡片还在等结果，你现在写的接在它的答复下面。"
+GONE="这个容器是重新打开的，当时在运行的命令和后台任务都已结束。"
+AWAY_THEN="当时连不上模型，现在恢复了。"
+MET=GREY+" 目标已达到"
+CAPPED=RED+" 停了：连续 9 轮都没有达到目标。再说一句话，会接着做"
 CROWDED="机器人的位置不够了，而这里很久没有动静，所以还在后台运行的任务已经结束。还需要的话请再说一次。"
 ABOVE="已在上面的回答里一并答复。"
 GIVEN_UP="处理这条消息时，机器人多次意外中断，所以没有继续。可以把任务拆小，再发一次。"
 HELP="""直接说要做什么就行。做的过程中可以接着说，我做完手上这一步就看。要运行命令、把文件给同事、看或改共享经验，也直接说。
-- `/stop` 立即停止这个对话里正在做的一切
+- `/stop` 立即停止这个对话里正在做的一切，目标也一起取消
+- `/goal 条件` 一直做到条件达到为止，`/goal clear` 取消
 - `/new` 开始新的对话，文件夹里的文件都还在
 - `/whoami` 查看自己和当前会话的编号"""
 
@@ -59,6 +70,8 @@ class Turn:
         self.said=""  # and what it said before the step it is at.
         self.steps={}
         self.stage=self.away=""
+        self.light=ORANGE  # Of what it says while the model is away.
+        self.kept=[]  # What it has kept for later in this turn, each in a line for the card.
         self.files=[]  # They go with the answer.
         self.parts={}
 
@@ -80,6 +93,12 @@ class Talk:
         self.tasks={}  # What goes on in the desk after the turn that has begun it, and for which message.
         self.outside=False  # It has used an MCP server of the PC. What that has begun in another program goes on without the desk.
         self.pledges={}  # For each of these messages: what comes in its card next. If the work is cut off, that is said there.
+        self.owed=None  # The one of them whose work was broken off. The brain is told as soon as it can be. `gone`: the desk too.
+        self.gone=False
+        self.goal=""  # What the brain is set to reach (/goal of Claude Code), and how the run for it has ended: the kind, the goal, the reason.
+        self.ending=None
+        self.aimless=False  # A stop has come without a desk. The next one gives up the goal.
+        self.list=[]  # What the brain has set out to do, as Claude Code keeps it: what and its state.
         self.failures=0
         self.trouble=""  # Why the desk cannot be opened.
         self.stopping=False
@@ -115,7 +134,7 @@ class Talk:
     def wake(self):
         self.more.set()
         if self.talks.down:return
-        if self.line and (not self.feeder or self.feeder.done()):self.feeder=spawn(self.feed())
+        if (self.line or self.owed) and (not self.feeder or self.feeder.done()):self.feeder=spawn(self.feed())
         if (self.line or self.open or self.typed or self.pledges) and (not self.ticker or self.ticker.done()):self.ticker=spawn(self.tick())
 
     async def reads(self,m):
@@ -195,11 +214,15 @@ class Talk:
         return [x for x in m.also if x.mid!=m.raw.get("parent_id")]
 
     async def feed(self):
-        """One message after the other goes to the brain, each as soon as it has been read."""
-        while self.line and not self.talks.down:
+        """One message after the other goes to the brain, each as soon as it has been read. What was broken off comes first."""
+        while (self.line or self.owed) and not self.talks.down:
             self.more.clear()
-            m,after=self.line[0],next(iter(self.line[1:]),None)
-            if not m.ready.done():await self.more.wait()
+            m,after=next(iter(self.line),None),next(iter(self.line[1:]),None)
+            if self.owed and not (self.talks.trouble or self.stopping):
+                p=self.pledges.get(self.owed)
+                if self.there or not p or p.tries>=TRIES:self.again()  # Nothing is opened for what is given up.
+                else:await self.at_desk()
+            elif not m or not m.ready.done():await self.more.wait()
             elif self.loose(m) and (after or time.monotonic()-m.started<GO):
                 # What comes without a word goes along with the next message. Often that says what to do with it.
                 if after and after.ready.done():
@@ -216,7 +239,35 @@ class Talk:
                 await self.robot.inbox.keep(m,tries=m.tries+1)
                 if self.open.get(m.n) is m:self.say(m)
 
-    def say(self,m):self.desk.say(do="say",n=[m.n],text=self.text(m),see=[f.see for x in (*self.along(m),m) for f in x.files if f.see])
+    def say(self,m):
+        typed=self.robot.rooms.word(m)
+        if typed.split(None,1)[:1]==[GOAL] and not self.robot.rooms.is_robot(m.who):return self.desk.say(do="say",n=[m.n],text=typed,see=[],typed=True)
+        self.desk.say(do="say",n=[m.n],text=self.text(m),see=[f.see for x in (*self.along(m),m) for f in x.files if f.see])
+
+    def again(self):
+        """What went on after an answer was broken off. The brain is told in this desk, and what it does about it stands in the card
+        of the newest one."""
+        m,self.owed=self.broken(self.owed),None
+        p=self.pledges.get(m)
+        if not p:return
+        if p.tries>=TRIES:return spawn(self.robot.delivery.deliver(self.pledges.pop(m)))  # It may be the reason for the breaks.
+        self.robot.inbox.keep(p,tries=p.tries+1)  # See owes().
+        self.tasks[AGAIN]=m
+        self.desk.say(do="say",n=[],text=f"<labtwin>{BROKEN.format(what=GONE if self.gone else AWAY_THEN,n=p.n)}</labtwin>",see=[],task=AGAIN)
+
+    def broken(self,keep=None):
+        """One card goes on, that of the newest answer after which something went on. The others say so."""
+        keep=keep if keep in self.pledges else next(reversed(self.pledges),None)
+        for m in [m for m in self.pledges if m is not keep]:spawn(self.tell(self.pledges.pop(m),MOVED))
+        self.tasks={i:m for i,m in self.tasks.items() if m is keep}
+        return keep
+
+    def owes(self,m,gone,fault=False):
+        """What went on below this answer was broken off, and the brain is to be told. `gone`: its desk is gone too. `fault`: maybe
+        this work is the reason, as for a message (back)."""
+        self.owed,self.gone=m,gone
+        p=self.pledges.get(m)
+        if p and not fault:self.robot.inbox.keep(p,tries=max(0,p.tries-1))
 
     def loose(self,m):return not self.group and not m.asked and m.raw.get("message_type") not in OWN
 
@@ -237,7 +288,7 @@ class Talk:
     def rests(self):return self.there and not (self.busy or self.line or self.opening.locked())
 
     @property
-    def background(self):return bool(self.tasks)
+    def background(self):return bool(self.tasks or self.owed)
 
     @property
     def writes(self):
@@ -262,6 +313,7 @@ class Talk:
                 await attachments.work(prepare=True,scope=self.scope,actor=self.robot.actor(self.who))
                 self.links=self.robot.program.links
                 await self.desk.open(scope=self.scope,actor=self.robot.actor(self.who),about=await self.about())
+                if self.aimless:self.unaim()
                 while self.untold:self.fact(self.untold.pop(0))
                 self.trouble=""
             except Broken:return
@@ -276,11 +328,11 @@ class Talk:
         """The desk is gone, whatever the reason."""
         mine,self.open=list(self.open.values()),{}
         # What a break of the connection has ended, or the PC, is not the fault of a message.
-        fault=self.robot.program.up.is_set() and self.robot.program.links==self.links
+        fault=own=self.robot.program.up.is_set() and self.robot.program.links==self.links
         if why and fault and mine and not any(m.seen for m in mine):  # It has ended before the brain could begin.
             self.failures+=1
             self.trouble,fault=why.rstrip("。")+"。稍后会自动再试",False
-        self.cut_off()
+        self.cut_off(own)
         self.desk=self.turn=self.leaving=None
         self.talks.desks.discard(self)
         if self.talks.down:return
@@ -291,23 +343,31 @@ class Talk:
         self.halted.set()
         self.wake()
 
-    def cut_off(self,but=None):
-        """What went on in the background is over, and nothing has come of it. When the robot goes down, the next run says that."""
-        for m in [m for m in self.pledges if m is not but]:
-            p=self.pledges.pop(m)
-            if self.stopping:spawn(self.tell(p,STOPPED))
-            elif not self.talks.down:spawn(self.robot.delivery.deliver(p))
-        self.tasks={}
+    def cut_off(self,fault=False):
+        """The desk is gone, and with it what went on in the background. After a stop the cards say so, and so they do when the
+        place was needed for somebody else. After anything else the brain is told in its next desk. When the robot goes down, the
+        next run does that."""
+        self.tasks,self.owed={},None
+        for m,p in list(self.pledges.items()):
+            if self.stopping:spawn(self.tell(self.pledges.pop(m),STOPPED))
+            elif not p.answer.get("goes_on"):spawn(self.robot.delivery.deliver(self.pledges.pop(m)))
+        if self.pledges and not self.talks.down:self.owes(self.broken(),True,fault)
+
+    def adopt(self,p):
+        """What went on after an answer when the robot went down. It stands for itself now: its message is answered."""
+        self.pledges[p]=p
+        self.owes(p,True,True)
+        self.wake()
 
     def promise(self,said=None):
         """Work goes on after an answer. Its card shows that until what comes of it stands there. If it is cut off, by whatever, the
         card says so, from the next run if need be. `said`: what has just come of it, and more goes on."""
         waits=[*self.line,*self.open.values()]  # They have no answer yet.
-        at_work=[m for m in dict.fromkeys(self.tasks.values()) if m and not m.quiet and m not in waits]
+        at_work=[m for m in dict.fromkeys([*self.tasks.values(),self.owed]) if m and not m.quiet and m not in waits]
         for m in [m for m in self.pledges if m not in at_work]:spawn(self.robot.delivery.forget(self.pledges.pop(m)))
         for m in at_work:
             if m in self.pledges:continue
-            p=self.pledges[m]=self.robot.inbox.besides(m,{"text":CUT_OFF,"files":[]})
+            p=self.pledges[m]=self.robot.inbox.besides(m,{"text":CUT_OFF,"files":[],"goes_on":True,"ended":FAILED})
             p.above,p.started=said if said and said.n==m.n else m,m.started
         self.wake()
 
@@ -334,7 +394,7 @@ class Talk:
 
     async def leave(self):
         self.leaving=asyncio.current_task()
-        for p in self.pledges.values():p.answer["text"]=CROWDED
+        for p in self.pledges.values():p.answer={**p.answer,"text":CROWDED,"goes_on":False}
         await self.desk.leave()
 
     async def about(self):
@@ -356,7 +416,17 @@ class Talk:
     def heard(self,line):
         on=line.get("on")
         if on=="failed":return self.failed(line)
-        if on=="ready":return self.cut_off(self.turn and self.turn.about)  # At first there is nothing. Later Claude Code has died, and goes on with its turn.
+        # At first there is nothing. Later Claude Code has died. It goes on with its turn, or it begins one to say so.
+        if on=="ready":
+            if not line.get("resumed"):self.list=[]  # A new conversation has no list. Of one that goes on, the brain tells what it finds.
+            return self.broken(self.turn and self.turn.about)
+        if on=="goal":return self.aims(line)
+        if on=="list":
+            self.list=[(str(t.get("what") or ""),str(t.get("state") or "")) for t in line.get("tasks") or []]
+            return
+        if on=="kept":
+            if self.turn:self.turn.kept.append(f"已记住（{line.get('where')}）：{attachments.short(str(line.get('title') or ''),60)}")
+            return
         if on=="begun":
             self.failures,self.trouble=0,""
             if not self.background:self.outside=False
@@ -382,7 +452,7 @@ class Talk:
                 turn.steps[line.get("id")]=tool,str(line.get("about") or "")
                 self.outside|=tool.startswith("mcp__") and not tool.startswith("mcp__labtwin__")
         elif on=="compacting":turn.stage="" if line.get("over") else "正在整理较长的对话"
-        elif on=="away":turn.away=self.talks.gone(line["why"],line.get("text") or "") if line.get("why") else ""
+        elif on=="away":turn.away,turn.light=self.talks.gone(line["why"],line.get("text") or "") if line.get("why") else "",light(line.get("why"))
         elif on=="call":spawn(self.call(turn,self.desk,line))
         elif on=="done":
             self.turn=None
@@ -402,7 +472,7 @@ class Talk:
         text,why=str(line.get("text") or "").strip(),line.get("why")
         if line.get("stopped"):
             for m in [*self.open.values(),*self.pledges.values()]:spawn(self.tell(m,STOPPED))
-            self.open,self.tasks,self.pledges={},{},{}
+            self.open,self.tasks,self.pledges,self.owed,self.ending={},{},{},None,None
             self.halted.set()
             return
         mine=[self.open.pop(m.n) for m in list(self.open.values()) if m.seen]
@@ -411,27 +481,50 @@ class Talk:
         asked=first or turn.first
         self.tasks={i:self.tasks.get(i) or asked or turn.about or self.last for i in line.get("open") or ()}
         if why and self.talks.lost(why,text):
+            # The model is away. What it was to write comes when it is back: the messages are given again, and so is what went on.
             for m in mine:self.back(m)
-            if goes_on:spawn(self.tell(self.pledges.pop(turn.about),UNTOLD))
+            if goes_on:self.owes(turn.about,False)
             return self.promise(goes_on)
+        lost=line.get("lost")  # It has written its words, but could not be asked whether the goal is reached.
+        if lost and not self.talks.lost(*lost):lost=self.tasks.pop("goal",None) and None
+        (kind,goal,reason),self.ending=self.ending or ("","",""),None
+        notes=[*["目标："+attachments.short(goal,200)]*bool(kind),*turn.kept]
+        ended={"met":MET,"impossible":f"{RED} 停了："+attachments.short(reason or "这个目标做不到",200),"cap":CAPPED}.get(kind)
+        goes=lambda m:m in self.tasks.values()  # Its card is going to be written on and has no end yet. How the goal has ended stands with the notes then.
+        end=lambda m:"" if goes(m) else ended
+        note=lambda m:[*notes,*[ended]*bool(ended and goes(m))]
         for m in mine:
             if m.quiet:self.robot.delivery.close(m)
-            elif m is first:spawn(self.finish(m,text,turn.files,turn.parts,why is not None))
+            elif m is first:spawn(self.finish(m,text,turn.files,turn.parts,why is not None,note(m),end(m)))
             else:spawn(self.finish(m,"" if m.told else m.aside or ABOVE))
         said=not asked and (text or turn.files)
-        if said and goes_on:spawn(self.finish(self.pledges.pop(turn.about),text,turn.files,turn.parts,why is not None))
-        elif said and (m:=turn.about or turn.last) and not m.quiet:self.beside(m,text,turn.files,turn.parts)
+        if said and goes_on:spawn(self.finish(self.pledges.pop(turn.about),text,turn.files,turn.parts,why is not None,note(turn.about),end(turn.about)))
+        elif kind and goes_on and not asked and turn.about not in self.tasks.values():spawn(self.robot.delivery.forget(self.pledges.pop(turn.about),notes,ended))
+        elif said and (m:=turn.about or turn.last) and not m.quiet:self.beside(m,text,turn.files,turn.parts,notes,ended)
         self.last=asked or self.last
         self.promise(said and goes_on)
+        if lost:self.owes(self.tasks.get("goal"),False)
 
-    async def finish(self,m,text,files=(),parts=None,failed=False):
+    def aims(self,line):
+        """Claude Code has a goal now, or none any more. `why`: the run for it is over."""
+        was,self.goal=self.goal,str(line.get("text") or "")
+        if line.get("why"):self.ending=line["why"],was or self.goal,str(line.get("reason") or "").strip()
+        if not self.goal and self.tasks.pop("goal",None) and not self.turn:self.promise()  # It was to be set, and has not been.
+
+    def unaim(self):
+        """A stop also gives up the goal: in this desk, or in the next one. After a break the service may not have heard of the
+        goal yet, so it does not look whether it knows one."""
+        self.goal,self.ending,self.aimless="",None,not self.there
+        if self.there:self.desk.say(do="aim",text="")
+
+    async def finish(self,m,text,files=(),parts=None,failed=False,notes=(),ended=None):
         """The answer to a message."""
         m.parts=dict(parts or {})
-        await self.robot.delivery.answer(m,text or "回答见下方。"*(m.told and not files),files,failed)
+        await self.robot.delivery.answer(m,text or "回答见下方。"*(m.told and not files),files,failed,notes,ended)
 
-    def beside(self,m,text,files,parts):
+    def beside(self,m,text,files,parts,notes=(),ended=None):
         """Something more below a message."""
-        more=self.robot.inbox.besides(m,{"text":text,"files":files})
+        more=self.robot.inbox.besides(m,{"text":text,"files":files,"notes":list(notes),**({} if ended is None else {"ended":ended})})
         more.parts=dict(parts)
         spawn(self.robot.delivery.deliver(more))
 
@@ -494,6 +587,9 @@ class Talk:
             self.desk.say(do="stop")
             await either(10,self.halted)
             if not self.halted.is_set():self.desk.close()
+        for m in list(self.pledges):spawn(self.tell(self.pledges.pop(m),STOPPED))  # What was to go on in a desk that is not there.
+        self.owed=None
+        self.unaim()
         self.stopping=False
         self.more.set()
 
@@ -511,8 +607,11 @@ class Talk:
         if self.busy or self.background:
             await self.halt()
             await self.tell(m,STOPPED+ELSEWHERE*bool(outside))
-        elif before:await self.tell(m,"已取消，前面的没有执行。")
+        elif before:
+            self.unaim()
+            await self.tell(m,"已取消，前面的没有执行。")
         else:
+            self.unaim()
             # Nothing is left here that could be ended. What the brain has begun elsewhere may go on, such as the scan of an
             # instrument. So it gets this like any other word.
             m.raw["content"]='{"text":"stop"}'
@@ -566,21 +665,35 @@ class Talk:
             await asyncio.sleep(.9)
 
     def view(self,m):
-        """What the card of a message says as long as its answer is not there: the words so far, what the robot is at, and maybe
-        a line for the case that Feishu does not take the words."""
+        """What the card of a message says as long as its answer is not there: the words so far, and below them what there is to
+        know besides and how things stand. The time shows that this is still true: a card that nobody writes on keeps an old one."""
+        words,sign,doing=self.state(m)
+        notes=self.notes(self.writes is m) if m.answer and not m.typed or self.writes is m else []
+        return words,"\n".join([*notes," ".join(f"{sign} {doing} · 更新于 {attachments.local(time.time()):%H:%M}".split())])
+
+    def state(self,m):
+        """The words so far, the sign for how things stand, and what the robot is at."""
         turn,whose=self.turn,self.writes
-        if self.stopping:return "","正在停止…"
-        if self.robot.program.away()>10:return "",OFF
-        if m.answer and whose is not m:return "",clock(m,"后台还在做")  # It is what comes next below an answer.
-        if wait:=self.talks.trouble or self.trouble:return "",wait
-        if m.typed:return "",clock(m,"正在处理")
-        if self in self.talks.waiting:return "","前面还有别的任务，正在排队"
-        if not whose:return "",clock(m,"正在思考")
-        if whose is not m:return "","已看到。正在处理你的另一条消息，随后就是这条。" if m.seen else "已收到，手上这一步做完就看。"
-        if text:=cards.draft(turn.text).strip():return text,"…","正在写回答"
+        if self.stopping:return "",GREY,"正在停止…"
+        if self.robot.program.away()>10:return "",ORANGE,OFF
+        if m.answer and whose is not m and not self.owed:return "",GREEN,clock(m,"后台还在做")  # It is what comes next below an answer.
+        if self.talks.trouble:return "",self.talks.light,self.talks.trouble
+        if self.trouble:return "",ORANGE,self.trouble
+        if m.answer and whose is not m:return "",GREEN,clock(m,"中断过，正在接着做")
+        if m.typed:return "",GREEN,clock(m,"正在处理")
+        if self in self.talks.waiting:return "",ORANGE,"前面还有别的任务，正在排队"
+        if not whose:return "",GREEN,clock(m,"正在思考")
+        if whose is not m:return "",GREEN,"已看到。正在处理你的另一条消息，随后就是这条。" if m.seen else "已收到，手上这一步做完就看。"
+        text=cards.draft(turn.text).strip()
+        if turn.away:return text or turn.said,turn.light,clock(m,turn.away)
+        if text:return text,GREEN,"正在写回答"
         tool,about=next(reversed(turn.steps.values()),("",""))
         doing=DOING.get(tool) or (f"正在用 {tool.split('__')[1]}" if tool.startswith("mcp__") else "正在操作" if tool else "正在思考")
-        return turn.said,clock(m,turn.away or turn.stage or doing+(f"（{about[:80]}）" if about else ""))
+        return turn.said,GREEN,clock(m,turn.stage or doing+(f"（{about[:80]}）" if about else ""))
+
+    def notes(self,writing):
+        """What there is to know besides: the goal, what the brain has set out to do, and what it has kept in the turn under way."""
+        return [*["目标："+attachments.short(self.goal,200)]*bool(self.goal),*progress(self.list),*(self.turn.kept if writing and self.turn else ())]
 
 
 async def nothing():return None
@@ -590,6 +703,20 @@ def plain(name):return re.sub(r'[<>"\s]+'," ",str(name)).strip()
 
 
 def listed(files):return "\n<files>\n"+"\n".join(map(str,files))+"\n</files>" if files else ""
+
+
+def light(why):
+    """The sign for the model being away: for most reasons it comes back by itself, for a login it takes a person."""
+    return RED if why=="login" else ORANGE
+
+
+def progress(tasks):
+    """The list of the brain in one line, as long as something on it is not done: ✓ done, ▶ under way, ○ to come."""
+    done,rest=[what for what,state in tasks if state=="completed"],[(what,state) for what,state in tasks if state!="completed"]
+    if not rest:return []
+    marks=[f"✓ {what[:30]}" for what in done] if len(tasks)<=6 else [f"✓ {len(done)} 项"]*bool(done)
+    marks+=[("▶ " if state=="in_progress" else "○ ")+what[:30] for what,state in rest[:5]]+[f"○ 另 {len(rest)-5} 项"]*(len(rest)>5)
+    return ["　".join(marks)]
 
 
 def clock(m,doing):
@@ -606,7 +733,8 @@ class Talks:
         self.desks=set()  # The conversations that have one.
         self.waiting=[]  # Those that need one, in this order.
         self.down=False
-        self.trouble=""  # Why the model does not answer anybody.
+        self.trouble=""  # Why the model does not answer anybody, and the sign for it.
+        self.light=ORANGE
         self.back=asyncio.Event()  # It does.
         self.back.set()
         self.knock=asyncio.Event()
@@ -644,7 +772,7 @@ class Talks:
             now=time.monotonic()
             for key,t in list(self.all.items()):
                 if t.idle and now-t.used>REST:t.compact() if t.size>LONG else spawn(t.leave())
-                elif not t.desk and not (t.line or t.typed) and now-t.used>4*REST:del self.all[key]
+                elif not t.desk and not (t.line or t.typed or t.owed or t.pledges) and now-t.used>4*REST:del self.all[key]
 
     def gone(self,why,text):
         """What a card says while the model does not answer. For what has no words here, those of the program on the PC."""
@@ -660,7 +788,7 @@ class Talks:
             self.back.clear()
             self.knock.clear()
             spawn(self.probe())
-        self.trouble=self.gone(why,text)
+        self.trouble,self.light=self.gone(why,text),light(why)
         return True
 
     async def probe(self):

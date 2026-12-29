@@ -103,7 +103,10 @@ class Robot:
     def resume(self,m):
         """What the last run has left open."""
         if m.key not in self.inbox.open or any(m in x.also for x in self.inbox.open.values()):return
-        if m.answer:spawn(self.delivery.deliver(m))
+        if m.answer and m.answer.get("goes_on") and time.time()-m.created/1000<=OLD:
+            self.rooms.welcome(m.event)
+            self.talks.of(m).adopt(m)  # It went on after an answer. The brain is told, and goes on in its card.
+        elif m.answer:spawn(self.delivery.deliver(m))
         elif m.tries>=TRIES:spawn(self.delivery.answer(m,GIVEN_UP,failed=True))
         elif time.time()-m.created/1000>OLD:spawn(self.delivery.answer(m,LATE,failed=True)) if m.asked else self.delivery.close(m)
         else:

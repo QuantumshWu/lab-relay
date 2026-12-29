@@ -3,7 +3,7 @@
 Made up are Feishu (made_up_feishu.py), the desktop program (Rig), the brain (Desk), which says exactly what a test has it say, and worker.py with
 its folders (Rig.folders). Unix sockets are TCP here, and the signal with which Docker ends a container is a line on stdin. So it runs on Windows too.
 """
-import base64,hashlib,importlib,io,json,signal,socket,threading
+import base64,hashlib,importlib,io,json,re,signal,socket,threading
 from pathlib import PurePosixPath
 from common import *
 import cards
@@ -30,24 +30,33 @@ def actor(who):return hashlib.sha256(f"LabTwin-owner-v1\0{Feishu.app}\0{who}".en
 def scope(who,chat,thread=""):return hashlib.sha256(json.dumps([who,chat,thread,""],ensure_ascii=False,separators=(",",":")).encode()).hexdigest()
 
 
+AIMLESS={"do":"aim","text":""}  # A stop gives up the goal, whether the service knows of one or not.
+
+
 class Desk:
     """A desk whose brain is the test."""
     def __init__(self,rig,line):self.rig,self.id,self.about,self.scope,self.actor=rig,line["desk"],line["about"],line["scope"],line["actor"];self.lines=asyncio.Queue();self.given=self.over=False;self.all=[]
     async def next(self,do="say",text="",seconds=10):
-        """The next line, which has to be of this kind and to hold this text. Answers that are repeated after a break are passed over."""
+        """The next line, which has to be of this kind and to hold this text. Answers that are repeated after a break are passed over.
+        So is the end of the goal, which comes with every stop, unless it is asked for."""
         try:
-            while (l:=await asyncio.wait_for(self.lines.get(),seconds))["do"]=="answer"!=do:pass
+            while (l:=await asyncio.wait_for(self.lines.get(),seconds))["do"]!=do and (l["do"]=="answer" or l==AIMLESS):pass
         except TimeoutError:raise AssertionError(f"no {do} came to the desk within {seconds} s") from None
         if l["do"]!=do or text not in json.dumps(l,ensure_ascii=False):raise AssertionError(f"{do} {text} was expected, {json.dumps(l,ensure_ascii=False)[:600]} came")
         return l
     async def quiet(self,seconds=1):
-        with contextlib.suppress(TimeoutError):raise AssertionError(f"nothing was expected, {await asyncio.wait_for(self.lines.get(),seconds)} came")
+        """Nothing comes, but the end of the goal after a stop."""
+        clock=asyncio.get_running_loop().time;end=clock()+seconds
+        with contextlib.suppress(TimeoutError):
+            while (l:=await asyncio.wait_for(self.lines.get(),max(.01,end-clock())))==AIMLESS:pass
+            raise AssertionError(f"nothing was expected, {l} came")
     def up(self,**line):self.rig.send({"desk":self.id,"line":line})
     def begun(self,*lines,task=None):self.up(on="begun",n=[n for l in lines for n in l["n"]],task=task)
+    def goal(self,text,why=None,reason=""):self.up(on="goal",text=text,**({"why":why,"reason":reason} if why else {}))
     def read(self,*lines):self.up(on="read",n=[n for l in lines for n in l["n"]])
     def text(self,text):self.up(on="text",text=text)
     def step(self,tool,about="",id="a"):self.up(on="step",id=id,tool=tool,about=about)
-    def done(self,text,why=None,stopped=False,open=(),size=0):self.up(on="done",text=text,stopped=stopped,why=why,open=[*open],size=size)
+    def done(self,text,why=None,stopped=False,open=(),size=0,**more):self.up(on="done",text=text,stopped=stopped,why=why,open=[*open],size=size,**more)
     async def says(self,text,*lines):
         """A whole turn that answers these lines, or the next one."""
         lines=lines or [await self.next()];self.begun(*lines);self.done(text);return lines[0]
@@ -176,8 +185,17 @@ class Rig:
     # --- What is to be seen in Feishu ---
     def answers(self,mid,kind=""):return [m for m in [*self.feishu.messages.values()] if m.get("parent_id")==mid and m["sender"]["id"]==self.feishu.app and not m["deleted"] and kind in("",m["msg_type"])]
     def words(self,m):
+        """What a card says, without the sign and the time of the line that tells how things stand, and without the one for how it
+        has ended (light)."""
         d=json.loads(m["body"]["content"])
-        return cards.said(d) if m["msg_type"]=="interactive" else d.get("text") or f"[{m['msg_type']}]"
+        if m["msg_type"]!="interactive":return d.get("text") or f"[{m['msg_type']}]"
+        d["body"]["elements"]=[e for e in d["body"]["elements"] if e.get("element_id")!=cards.ENDED]
+        return re.sub(r"(?m)^[🟢🟠🔴⚪] | · 更新于 \d\d:\d\d$","",cards.said(d))
+    def light(self,mid,n=0):
+        """How things stand in a card: the colour of that line and its words, the time left out."""
+        found=self.answers(mid,"interactive")
+        e=next((e for e in reversed(json.loads(found[n]["body"]["content"])["body"]["elements"]) if e.get("element_id") in (cards.OPENED,cards.ENDED)),None) if len(found)>n else None
+        return (e["text"].get("text_color"),re.sub(r" · (更新于 )?\d\d:\d\d$","",e["text"]["content"])) if e else (None,"")
     def card(self,mid,n=0):return self.words(found[n]) if len(found:=self.answers(mid,"interactive"))>n else ""
     def finished(self,mid,n=0):return len(found:=self.answers(mid,"interactive"))>n and cards.finished(json.loads(found[n]["body"]["content"]))
     def marks(self,mid):return [k for m,k in [*self.feishu.reactions.values()] if m==mid]

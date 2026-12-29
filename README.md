@@ -1,4 +1,4 @@
-# LabTwin 2.0.1
+# LabTwin 2.1.0
 
 **[下载 LabTwin.exe · Windows x64](https://github.com/QuantumshWu/lab-relay/releases/latest/download/LabTwin.exe)**　**[下载 LabTwin-macos.zip · macOS 14 以上](https://github.com/QuantumshWu/lab-relay/releases/latest/download/LabTwin-macos.zip)**
 
@@ -6,7 +6,7 @@
 
 LabTwin 在自己的电脑上运行飞书机器人，给实验室的人用。机器人就是 Claude Code，在 Docker 容器里工作。模型的回答来自这台电脑上已经登录的 Codex 或 Claude Code 订阅，容器里不用登录，也不需要 API 密钥。
 
-- **做事**　回答问题、写代码、计算、画图、写带公式的 PDF、处理文件、读写飞书文档和日程。每条消息有自己的卡片，边做边更新。做的过程中可以接着说话，它做完手上这一步就看。`/stop` 立即停下。
+- **做事**　回答问题、写代码、计算、画图、写带公式的 PDF、处理文件、读写飞书文档和日程。每条消息有自己的卡片，边做边更新，最下面一行用颜色标明是在做、暂时卡住、停了还是已结束。做的过程中可以接着说话，它几秒内就看到。可以让它一直做到某个目标达到为止。`/stop` 立即停下。
 - **在群里**　它听得到群里的话，自己判断要不要开口，不必 @。
 - **操作这台电脑**　关闭沙盒后，得到授权的人可以让机器人像坐在电脑前一样使用上面的程序、文件和 MCP，例如实验控制程序。
 - **积累经验**　可以把自己的记忆、技能和对话整理成资料交给机器人。机器人也会把聊天里大家用得上的事记进共享经验。

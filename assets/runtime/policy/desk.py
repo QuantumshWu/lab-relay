@@ -110,7 +110,8 @@ class Desk:
             if "pc" in m:
                 heard=self.jobs.pop(m["id"],None) if m["pc"]=="end" else self.jobs.get(m["id"])
                 if heard:heard(m)
-            elif do=="say":spawn(self.brain.say(m["n"],m["text"],m.get("see") or []))
+            elif do=="say":spawn(self.brain.say(m["n"],m["text"],m.get("see") or [],m.get("task"),m.get("typed")==True))
+            elif do=="aim":self.brain.aims(str(m.get("text") or ""))
             elif do=="stop":spawn(self.brain.stop())
             elif do=="new":spawn(self.brain.new())
             elif do=="compact":spawn(self.brain.compact())
@@ -162,6 +163,7 @@ class Desk:
             if not first.startswith(("POST /v1/messages ","POST /v1/messages?")):return self.refuse(writer,404,"not here")
             i=next(self.numbers)
             begun=False
+            aside=[] if headers.get("x-claude-code-request-class")=="auxiliary" else None  # A question beside the conversation, and its answer.
             def heard(m):
                 nonlocal begun
                 if m["pc"]=="away":return self.is_away(m["why"])
@@ -169,6 +171,10 @@ class Desk:
                     if not begun:writer.write(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncache-control: no-cache\r\nconnection: close\r\n\r\n")
                     begun,self.fault=True,None
                     self.is_away(None)
+                    if aside is not None:
+                        delta=m["event"].get("delta") or {}
+                        if delta.get("type")=="text_delta":aside.append(delta.get("text") or "")
+                        elif m["event"]["type"]=="message_stop":self.brain.judges("".join(aside))
                     return writer.write(f"event: {m['event']['type']}\ndata: {json.dumps(m['event'])}\n\n".encode())
                 if "error" in m:
                     status,self.fault=m.get("status") or 500,(m.get("why") or "client",m["error"])
@@ -200,7 +206,7 @@ class Desk:
         os.makedirs(BIN,exist_ok=True)
         shutil.copy(HERE/"hands.py",BIN+"/hands.py")
         os.chmod(BIN+"/hands.py",0o755)
-        for name in ("command","sudo","lark-cli","pc","mcp","reply","share"):
+        for name in ("command","sudo","lark-cli","pc","mcp","reply","share"):  # `reply` is the MCP server with the brain's own tools.
             with contextlib.suppress(FileExistsError):os.symlink("hands.py",f"{BIN}/{name}")
         os.chmod(LARK,0o711)  # Nobody can read the environment of a program whose file is not readable, and there its token is.
         self.door=socket.socket(socket.AF_UNIX)
@@ -226,6 +232,7 @@ class Desk:
             what=wants.get("what")
             if what=="pc":await self.pass_on(reader,writer,tell)
             elif what in ("reply","share"):tell({"ok":await self.call(what,**wants["args"])})
+            elif what=="goal":tell({"ok":{"text":self.brain.aims(str(wants["args"].get("condition") or ""))}})
             elif what:await self.stand_in(wants,fds,reader,tell)
         except Refusal as no:tell({"error":str(no)})
         except OSError:pass

@@ -29,6 +29,9 @@ PAGES=20
 TASKS=set()
 # What the next run says in the place of a command that was under way when the robot broke down.
 CUT="机器人中途停机，这条指令可能没有执行完，也不会自动重做。请先核对已有的结果，需要的话再发一次。"
+# The line below a finished card (cards.py): it has its answer, or it has none.
+DONE="⚪ 已结束"
+FAILED="🔴 没有完成"
 
 
 def spawn(coro):
@@ -247,7 +250,7 @@ class Inbox:
     def once(self,m):
         """A command is never repeated by itself. If the robot breaks down over it, the next run finds this answer to it."""
         m.typed=True
-        self.store.do("update messages set answer=? where mid=?",json.dumps({"text":CUT,"files":[],"typed":True},ensure_ascii=False),m.key)
+        self.store.do("update messages set answer=? where mid=?",json.dumps({"text":CUT,"files":[],"typed":True,"ended":FAILED},ensure_ascii=False),m.key)
 
     def settled(self):
         """Comes back when everything until now is on the disk."""
