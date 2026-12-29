@@ -20,7 +20,6 @@ SETTINGS={"autoMemoryDirectory":"/person","cleanupPeriodDays":36500,"skipWebFetc
     "disableBundledSkills":True,"attribution":False,"includeGitInstructions":False,  # They are for people who write programs.
     # Its own tools for files, which run with its group, stay in the folders of the conversation. Commands have the rights of the person anyway.
     "permissions":{"blockReadsOutsideWorkingDirectories":True,"blockWritesOutsideWorkingDirectories":True}}
-WHY={401:"login",403:"login",429:"quota",400:"other",413:"other"}  # Everything else is the way to the model.
 KINDS={b"\x89PNG":"image/png",b"\xff\xd8\xff":"image/jpeg",b"GIF8":"image/gif",b"RIFF":"image/webp"}
 INDEX=25_000  # Bytes of the list of the shared experience, as many as Claude Code reads of its own. New lines stand at its end.
 PICTURE=3_700_000  # Bytes. A larger picture is not taken by the model as it is. The brain opens it itself, then it is made smaller.
@@ -332,8 +331,7 @@ class Brain:
         if self.stopped:return  # stop() has the last word.
         why,text=None,self.text
         if m.get("is_error"):
-            status,said=self.desk.fault or (None,"")
-            why=WHY.get(status,"network") if status else "other"
+            why,said=self.desk.fault or ("other","")
             text=said or str(m.get("result") or "") or "；".join(m.get("errors") or [])
         self.done(text,why)
 

@@ -144,7 +144,7 @@ impl Hands{
         match text("pc"){
             "model"=>{
                 let up=|mut news:Value|{news["id"]=id.clone();(self.down)(news)};
-                Ok(match source::answer(&self.robot,&self.desk,&line["request"],&line["headers"],&job.over,&up){Ok(())=>json!({}),Err((status,e))=>json!({"error":e,"status":status})})
+                Ok(match source::answer(&self.robot,&self.desk,&line["request"],&line["headers"],&job.over,&up){Ok(())=>json!({}),Err((status,e))=>json!({"error":e,"status":status,"why":source::why(status)})})
             }
             "programs"=>{
                 let mut all:String=programs(&folder(&self.person.root,"instruments")?)?.iter().map(|(name,(_,about))|format!("{name}  {about}\n")).collect();

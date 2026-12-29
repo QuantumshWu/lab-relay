@@ -110,10 +110,13 @@ async def feishu_gone():
 async def model_gone():
     """Nobody is signed in on the PC, or the allowance is used up: every card says so, and as soon as the model answers again, everything goes on."""
     async with robot() as r:
-        why=["login"];r.mind=lambda *_:{"error":"usage limit reached","why":why[0]} if why[0] else "1";p,q=r.person("out"),r.person("also")
+        why=["login"];r.mind=lambda *_:{"error":why[0]+" in the words of the PC","why":why[0]} if why[0] else "1";p,q=r.person("out"),r.person("also")
         m,d,l=await p.begin();d.begun(l);d.done("not signed in",why="login");await r.shows(m,"Codex 还没有登录");a=q.say("我也来");await r.shows(a,"Codex 还没有登录")
-        why[0]="quota";b=q.say("再来");await r.shows(m,"usage limit reached");why[0]="";c=q.say("还是我");l=await d.next();assert "中断" in l["text"];await d.says("你好！",l);await r.says(m,"你好！")
-        e=await q.desk();await e.says("好。",*[await e.next() for _ in range(3)]);await r.says(a,"好。");await r.says(b,"上面");await r.says(c,"上面")
+        why[0]="quota";b=q.say("再来");await r.shows(m,"quota in the words of the PC。恢复后会自动接着做");others=[]
+        for why[0],said in (("client","client in the words of the PC。恢复后会自动接着做"),("busy","模型服务繁忙"),("network","的网络和代理")):others.append(q.say(why[0]));await r.shows(m,said)
+        why[0]="";c=q.say("还是我");l=await d.next();assert "中断" in l["text"];await d.says("你好！",l);await r.says(m,"你好！")
+        e=await q.desk();await e.says("好。",*[await e.next() for _ in range(3+len(others))]);await r.says(a,"好。")
+        for x in (b,*others,c):await r.says(x,"上面")
         r.send({"source":"claude"});m=p.say(kind="audio",content={"file_key":r.feishu.put("",b"OggS"),"duration":3000});await d.says("请写给我。",await d.next(text="听不了语音"));await r.says(m,"请写给我。")
 
 

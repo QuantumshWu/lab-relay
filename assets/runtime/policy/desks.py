@@ -18,7 +18,7 @@ NUMBER=itertools.count(1)
 
 
 class Refusal(Exception):
-    """No, with a sentence for the chat. `why`: login, quota, network or other."""
+    """No, with a sentence for the chat. `why`: login, quota, network, busy, client (the program on the PC that gives the model) or other."""
     def __init__(self,text,why=None):
         super().__init__(text)
         self.why=why or "other"
