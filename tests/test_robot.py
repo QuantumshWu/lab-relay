@@ -165,9 +165,13 @@ async def lost(r):
 
 @case
 async def kinds(r):
-    """A forwarded record is read with its file, a place in words. A sticker is a message like any other."""
+    """A forwarded record is read with its file, a place in words. What is written to them just afterwards goes along, also as the answer
+    that Feishu makes of it. A sticker is a message like any other."""
     f=r.feishu;p=r.person("kinds");key=f.put("Messung.csv",b"1\n");x=[f.message("ou_ben","oc_ben","text",json.dumps({"text":"im Archiv"}))["message_id"],f.message("ou_ben","oc_ben","file",json.dumps({"file_key":key,"file_name":"Messung.csv"}))["message_id"]]
     m=f.send_on(p.who,p.chat,*x);d=await p.desk();l=await d.next(text="Ben：im Archiv");assert "inbox/Messung.csv" in l["text"],l["text"];await d.says("gelesen",l);await r.says(m,"gelesen")
+    for note in (False,True):
+        y=f.send_on(p.who,p.chat,x[0]);await asyncio.sleep(.4);m=p.say("Wo war das?",parent=y if note else "");l=await d.next(text="Wo war das?")
+        same((l["text"].count("Ben：im Archiv"),len(l["n"]),"<quoted" in l["text"],"没有写文字" in l["text"]),(1,1,note,False));await d.says("dort",l);await r.says(m,"dort");same(r.answers(y),[])
     m=p.say(kind="sticker",content={"file_key":"s"});await d.says("Gruß",await d.next(text="[表情]\\n</message>"));await r.says(m,"Gruß");m=p.say(kind="location",content={"name":"Labor","longitude":"8.6","latitude":"49.4"});await d.says("da",await d.next(text="Labor"));await r.says(m,"da")
 
 

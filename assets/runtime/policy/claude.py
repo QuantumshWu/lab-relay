@@ -239,8 +239,9 @@ class Brain:
             if answer and not answer.done():answer.set_result(m["response"].get("response") or {})
         elif kind=="control_request":self.permit(m["request_id"],m["request"])
         elif kind=="result":self.result(m)
-        elif kind=="system" and sub=="task_notification":  # Nothing is told to the brain of what it has stopped itself.
-            if m["run_id"] in self.tasks and m["status"]!="stopped":self.ended.append(m["run_id"])
+        elif kind=="system" and sub=="task_notification":
+            # The brain does not read of the end of what it has stopped itself, nor of what a sub-agent has begun for itself.
+            if m.get("run_id") in self.tasks and m["status"]!="stopped" and not m.get("owned_by_subagent"):self.ended.append(m["run_id"])
         elif kind=="system" and sub=="background_tasks_changed":
             self.tasks={**{run:self.tasks[run] for run in self.ended},**{t["run_id"]:t["task_id"] for t in m["tasks"] if not t.get("ambient")}}
         elif m.get("isReplay"):

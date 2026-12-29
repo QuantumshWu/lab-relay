@@ -128,17 +128,18 @@ async def stopped():
 
 @case
 async def goes_on():
-    """What goes on in the background is told by name, until the brain has read of its end: in a turn that begins with it, in the middle of another one, or together with others. What it has stopped itself is over at once."""
+    """What goes on in the background is told by name, until the brain has read of its end: in a turn that begins with it, in the middle of another one, or together with others. What it has stopped itself is over at once, and so is what a sub-agent has begun for itself, or what the last run of it has left."""
     async with brain() as x:
         p=await x.program();await x.up.next(on="ready");there=lambda *names:p.says("system","background_tasks_changed",tasks=[{"task_id":"t"+n,"run_id":n} for n in names])
         def over(name,*left,status="completed"):p.says("system","task_notification",task_id="t"+name,run_id=name,status=status);there(*left)
         async def says(*left,**more):await p.writes("好");await x.up.next(on="text");p.says("result","success",**more);await x.up.next(on="done",open=[*left])
-        ended=lambda name:{"origin":{"kind":"task-notification","runId":name}}
+        ended=lambda name:{"origin":{"kind":"task-notification","runId":name}};p.says("system","task_notification",task_id="t",status="stopped",reason="unfinished_at_resume")
         p.asks(await spoken(x,p,2));await x.up.next(on="begun",n=[2]);there(*"abcdef");over("f",*"abcde",status="stopped");over("not one of them",*"abcde");await says(*"abcde")
         over("a",*"bcde",status="failed");p.asks();await x.up.next(on="begun",n=[],task="a");await says(*"bcde",**ended("a"))
         p.asks();await x.up.next(on="begun",n=[],task=None);await says(*"bcde")  # A report of one that still runs.
         p.asks(await spoken(x,p,3));await x.up.next(on="begun",n=[3]);over("b",*"cde");p.says("user",isReplay=True,uuid="x",message={"content":"over"},**ended("b"));await says(*"cde")
         p.asks(await spoken(x,p,4));await x.up.next(on="begun",n=[4]);over("c",*"de");over("d","e");await says(*"cde");p.says("result","success",**ended("c"));p.asks();await x.up.next(on="begun",n=[],task="d");await says("e",**ended("d"))
+        there("e","s");p.says("system","task_notification",task_id="ts",run_id="s",status="completed",owned_by_subagent=True);there("e");p.asks();await x.up.next(on="begun",n=[],task=None);await says("e")
 
 
 @case

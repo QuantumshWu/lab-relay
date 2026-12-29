@@ -48,8 +48,40 @@ async def goes_on():
         c=p.say("/stop");await d.next("stop");d.done("",stopped=True);await stands(w,"在看。","31 度了。","已停止。已经完成的操作不会撤销。");await stands(c,"已停止。已经完成的操作不会撤销。")
         m=await begins("内存","在算。","e");d.gone("out of memory");d=None;await stands(m,"在算。",CUT)
         m=await begins("停电","在算了。","f");await r.kill();d=None;assert GOING in r.card(m);await r.start();await r.connect();await stands(m,"在算了。",CUT)
-        m=await begins("停机","又在算。","g");stop=asyncio.create_task(r.stop());d=None;await r.shows(m,"又在算。\n"+CUT);await stop;await r.start();await r.connect();await stands(m,"又在算。",CUT)
+        m=await begins("停机","又在算。","g");stop=asyncio.create_task(r.stop());d=None;await r.says(m,"又在算。\n"+CUT);await stop;await r.start();await r.connect();await stands(m,"又在算。",CUT)
         m=await begins("没说完","也在算。","h");d.begun(task="h");d.done("算好了。");await stands(m,"也在算。","算好了。");await r.kill();d=None;await r.start();await r.connect();await asyncio.sleep(1.5);await stands(m,"也在算。","算好了。")
+
+
+@case
+async def together():
+    """Something goes on in the background, and at the same time somebody speaks, the model is away, its program dies, or files take long. Every card gets what belongs to it, and no words are lost."""
+    async with robot("talk=3") as r:
+        p=r.person("together");GOING="后台还在做";CUT="还在后台运行的任务中断了，没有做完。还需要的话请再说一次。";STOPPED="已停止。已经完成的操作不会撤销。";p.write("data.csv",b"1,2\n")
+        def cards_of(m):return [r.words(x) for x in r.answers(m)]
+        async def stands(m,*cards):
+            try:await until(lambda:cards_of(m)==[*cards] and all(r.finished(m,n) for n in range(len(r.answers(m,"interactive")))),10)
+            except AssertionError:raise AssertionError(f"there should be {cards}, there is {cards_of(m)}") from None
+        m,d,l=await p.begin("扫描")
+        async def begins(text,answer,*tasks):m=p.say(text);d.begun(l:=await d.next(text=text));d.done(answer,open=tasks);await r.shows(m,answer+"\n"+GOING);return m,l
+        # Words that are read while the result is being written get their own answer.
+        d.begun(l);d.done("在扫。",open=["a"]);await r.shows(m,GOING);d.begun(task="a");d.step("Bash","画图");await r.shows(m,"正在运行命令")
+        x=p.say("几点了");k=await d.next(text="几点了");assert f"消息 {l['n'][0]} 还没有答复完" in k["text"] and f"to={k['n'][0]}" in k["text"],k["text"];await r.shows(x,"手上这一步做完就看");d.read(k);await r.shows(x,"已看到")
+        d.text("三点。");d.step("Bash","存图",id="b");y=p.say("谢谢");d.read(await d.next(text="谢谢"));assert "一起发出" in await d.reply(files=["data.csv"]);d.done("扫完了，不客气。");await stands(x,"三点。");await stands(y,"已在上面的回答里一并答复。");await stands(m,"在扫。\n扫完了，不客气。","[file]")
+        # Files that are up only when the turn is over.
+        m,_=await begins("再扫","又在扫。","b");d.begun(task="b");r.feishu.fail(r"im/v1/files$",code=0,delay=1.5);late=asyncio.create_task(d.reply(files=["data.csv"]));await asyncio.sleep(.5);d.done("又扫完了。");same(await late,"已发出。");await stands(m,"又在扫。\n又扫完了。","结果见附件。","[file]")
+        # An answer of several cards: the rest stands in the last one.
+        long="\n\n".join(f"第 {n} 段。"+"字"*2500 for n in range(1,5));m=p.say("长的");d.begun(await d.next(text="长的"));d.done(long,open=["c"]);await until(lambda:len(c:=cards_of(m))==2 and GOING in c[1] and GOING not in c[0],10,"the work is shown in the last card")
+        d.begun(task="c");d.done("补充完了。");await until(lambda:len(c:=cards_of(m))==2 and "第 1 段" in c[0] and "补充" not in c[0] and "第 4 段" in c[1] and c[1].endswith("补充完了。") and r.finished(m) and r.finished(m,1),10,"what comes of it, too")
+        # A card that Feishu refuses. What stood there while the brain was at work is gone.
+        m=p.say("怪的");d.begun(await d.next(text="怪的"));d.step("Bash","算");await r.shows(m,"正在运行命令");r.feishu.fail(r"im/v1/messages/om_",2,method="PATCH",code=230099);d.done("怪的回答。",open=["d"]);await r.shows(m,"回答见下方。\n"+GOING);d.begun(task="d");d.done("算完了。");await stands(m,"回答见下方。\n算完了。","怪的回答。")
+        # The program of the brain dies. It goes on with the turn that was under way.
+        m,_=await begins("一","一在做。","e");x,_=await begins("二","二在做。","e","f");d.begun(task="e");d.up(on="ready");d.done("一做完了。");await stands(m,"一在做。\n一做完了。");await stands(x,"二在做。\n"+CUT)
+        m,_=await begins("三","三在做。","g");d.up(on="ready");d.begun();d.done("程序断过，我重新开始。",open=["h"]);await until(lambda:cards_of(m)[0]=="三在做。\n"+CUT and cards_of(m)[1].startswith("程序断过，我重新开始。"),10,"the brain can still say something");d.begun(task="h");d.done("");await asyncio.sleep(.5)
+        # The model is away when the work is over, and after that in the middle of a question that has begun some.
+        why=["login"];r.mind=lambda *_:{"error":"not signed in","why":why[0]} if why[0] else "1"
+        m,_=await begins("四","四在做。","i");d.begun(task="i");d.done("not signed in",why="login");await stands(m,"四在做。\n后台的任务有了结果，但模型当时用不了，还没有写出来。需要的话请问一句。");why[0]=""
+        m=p.say("五");d.begun(await d.next(text="五",seconds=20));why[0]="login";d.done("not signed in",why="login",open=["j"]);await r.shows(m,"还没有登录");why[0]="";d.begun(await d.next(text="刚才中断过",seconds=20));d.done("五在做。",open=["j"]);await r.shows(m,"五在做。\n"+GOING);d.begun(task="j");d.done("五做完了。");await stands(m,"五在做。\n五做完了。")
+        m=p.say("六");d.begun(await d.next(text="六"));why[0]="login";d.done("not signed in",why="login",open=["k"]);await r.shows(m,"还没有登录");c=p.say("/stop");await d.next("stop");d.done("",stopped=True);await stands(m,STOPPED);await stands(c,STOPPED)
 
 
 @case
@@ -61,7 +93,8 @@ async def program_gone():
         k=await d.next(text="还有一条");same("ok" in await d.next("answer"),True);e=await q.desk();await e.says("欢迎。");await r.says(b,"欢迎。");d.read(k);d.done("做完了。")
         await r.says(m,"做完了。");await r.says(a,"上面");same(sum("在中间说的" in r.words(x) for x in r.answers(m)),1)
         m=p.say("下一个");await d.next();r.cut();await r.connect();await d.says("好。",await d.next(text="下一个"));await r.says(m,"好。")  # Nobody knows whether the desk had it.
-        m=p.say("还在？");d.begun(await d.next());r.cut();await r.shows(m,"没有连上",15);await r.connect();d.done("在。");await r.says(m,"在。")
+        m=p.say("还在？");d.begun(await d.next());r.cut();await r.shows(m,"没有连上",15);await r.connect();d.done("在。",open=["t"]);await r.shows(m,"在。\n后台还在做")
+        r.cut();await r.shows(m,"没有连上",15);await r.connect();await r.shows(m,"后台还在做");d.begun(task="t");d.done("做好了。");await r.says(m,"在。\n做好了。")
 
 
 @case
@@ -86,11 +119,16 @@ async def model_gone():
 
 @case
 async def ended():
-    """Docker ends the container in the middle of the work: the cards say so, the desks end in an orderly way, and the next run goes on."""
+    """Docker ends the container in the middle of the work: the cards say so, the desks end in an orderly way, and the next run goes on. What is just going out arrives."""
     async with robot() as r:
         p,q=r.person("ended"),r.person("types");m,d,l=await p.begin("长任务");d.begun(l);d.text("一半");await r.shows(m,"一半");r.refuse[q.scope]="电脑的磁盘满了";a=q.say("/new");await r.shows(a,"磁盘满了")
         ending=asyncio.create_task(r.stop());await d.next("leave");d.gone();took=await ending;assert took<6 and r.robot.returncode==0 and "停机" in r.card(m) and "可能没有执行完" in r.card(a) and not r.finished(m),(took,r.robot.returncode,r.card(m),r.card(a))
         await r.start();await r.connect();await r.says(a,"可能没有执行完");d=await p.desk();await d.says("做完了。",await d.next(text="刚才中断过"));await r.says(m,"做完了。");same(len(r.answers(m)),1)
+        from PIL import Image
+        Image.new("RGB",(30,20),"red").save(b:=io.BytesIO(),"PNG");p.write("plot.png",b.getvalue());m=p.say("画图");d.begun(await d.next(text="画图"));d.done("在画。",open=["t"]);await r.shows(m,"后台还在做");d.begun(task="t");r.feishu.fail(r"im/v1/images$",code=0,delay=1.5);d.done("画好了：\n\n![图](plot.png)")
+        await asyncio.sleep(.5);ending=asyncio.create_task(r.stop());await d.next("leave");await asyncio.sleep(1.5);d.gone();await ending
+        if not r.finished(m):await r.start();await r.connect()
+        await r.says(m,"画好了");await asyncio.sleep(1);assert r.finished(m) and "[图片" in r.card(m) and "中断" not in r.card(m),r.card(m)
 
 
 @case

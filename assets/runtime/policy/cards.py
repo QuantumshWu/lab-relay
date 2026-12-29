@@ -14,7 +14,7 @@ import urllib.parse
 LIMIT=22_000  # Bytes of one card. Feishu allows 30 KB.
 TABLES=5  # In one card.
 MOST=6  # Cards for one answer. The rest goes out as a file.
-OPENED="labtwin_writing"  # The name of the first element of a card that is not finished.
+OPENED="labtwin_writing"  # The name of the element that says what a LabTwin is at. A card that has one is not finished.
 # Code, display formulas, pictures. Whatever stands in code is only code.
 PARTS=re.compile(r"(?s)(`{3,}|~{3,}).*?(?:\1|\Z)|(`+)(?!`).*?(?<!`)\2(?!`)|(?<!\\)\$\$(.+?)(?<!\\)\$\$|\\\[(.+?)\\\]"
                  r"|!\[([^\]\n]*)\]\(\s*(<[^>\n]*>|(?:[^()\n]|\([^()\n]*\))*?)(?:\s+\"[^\"\n]*\")?\s*\)")
@@ -276,22 +276,21 @@ def draft(text):
     return text[:at]+OPEN.sub("",text[at:])
 
 
-def card(elements,summary="",open=False):
-    """`open`: it is going to be written on. finished() tells the other robots in a group."""
-    elements=elements or [{"tag":"markdown","content":" "}]
+def card(elements,summary="",doing=""):
+    """`doing`: it is going to be written on. What the robot is at stands below its words and has a name. So the other robots in a
+    group know that the card is not finished, and do not take the one for the other."""
     config={"update_multi":True}
-    if open:elements=[{**elements[0],"element_id":OPENED},*elements[1:]]
+    if doing:elements=[*elements,{**bare(doing)[0],"element_id":OPENED}]
     else:config["streaming_mode"]=False
     if summary:config["summary"]={"content":summary[:120]}
-    return {"schema":"2.0","config":config,"body":{"elements":elements}}
+    return {"schema":"2.0","config":config,"body":{"elements":elements or [{"tag":"markdown","content":" "}]}}
 
 
 def finished(payload):
     """Whether a card is complete. None: it does not say."""
     card=payload["card"] if isinstance(payload.get("card"),dict) else payload
     config,body=(card.get(k) if isinstance(card.get(k),dict) else {} for k in ("config","body"))
-    first=next(iter(body.get("elements") or []),None)
-    if config.get("streaming_mode") or isinstance(first,dict) and first.get("element_id")==OPENED:return False
+    if config.get("streaming_mode") or any(isinstance(x,dict) and x.get("element_id")==OPENED for x in body.get("elements") or []):return False
     return True if config.get("streaming_mode") is False else None
 
 
@@ -314,28 +313,34 @@ def brief(text):
     return ""
 
 
-def said(node):
-    """The words of any card, whoever has made it, in the order in which they stand there."""
+PIECES={"text","a","at","img","media","emotion","plain_text","link","code_span"}  # Of one line, as Feishu names them.
+
+
+def said(node,doing=True):
+    """The words of any card, whoever has made it, in the order in which they stand there. `doing`: also what a LabTwin is at."""
     if isinstance(node,list):
-        rows=[said(x) for x in node]
-        # Feishu gives a card as lines of small pieces.
-        return ("" if node and all(isinstance(x,dict) and x.get("tag") in ("text","a","at","img","media","emotion") for x in node) else "\n").join(r for r in rows if r)
-    if not isinstance(node,dict):return ""
+        rows=[said(x,doing) for x in node]
+        return ("" if node and all(isinstance(x,dict) and x.get("tag") in PIECES for x in node) else "\n").join(r for r in rows if r)
+    if not isinstance(node,dict) or not doing and node.get("element_id")==OPENED:return ""
     kind=node.get("tag")
     if kind=="table" and isinstance(node.get("columns"),list):
         names=[c.get("name") for c in node["columns"]]
-        rows=[[str(c.get("display_name") or "") for c in node["columns"]],["---"]*len(names),*[[str(r.get(n) or "") for n in names] for r in node.get("rows") or []]]
+        cell=lambda v:said(v,doing) if isinstance(v,(dict,list)) else "" if v is None else str(v)
+        rows=[[str(c.get("display_name") or "") for c in node["columns"]],["---"]*len(names),*[[cell(r.get(n)) for n in names] for r in node.get("rows") or []]]
         return "\n".join("| "+" | ".join(v.replace("\n"," ").replace("|","\\|") for v in row)+" |" for row in rows)
+    # The cells of a table come back from Feishu in this shape.
+    if isinstance(node.get("property"),dict):node=node["property"]
     if kind=="img":
         alt=str((node["alt"].get("content") if isinstance(node.get("alt"),dict) else "") or "")
         return "$$"+alt[3:]+"$$" if alt.startswith("公式 ") else "[图片"+(" "+alt if alt else "")+"]"
     # As Feishu writes them in a plain text. The name for "@_user_1" comes with the message.
-    if kind=="at":return "@"+str(node["user_name"]) if node.get("user_name") else str(node.get("user_id") or "")
+    if kind=="at" and (node.get("user_name") or node.get("user_id")):return "@"+str(node["user_name"]) if node.get("user_name") else str(node["user_id"])
     if kind=="media":return "[视频]"
     if kind=="emotion":return f"[{node.get('emoji_type') or '表情'}]"
-    link=node["href"] if kind=="a" and isinstance(node.get("href"),str) else ""
+    link=node.get("href") if kind=="a" else node["url"].get("url") if kind=="link" and isinstance(node.get("url"),dict) else ""
+    if not isinstance(link,str):link=""
     own=node.get("content") if isinstance(node.get("content"),str) else node.get("text") if isinstance(node.get("text"),str) else ""
     if own or link:
         own=re.sub(r"&#\d+;",lambda m:html.unescape(m[0]),str(own))
-        return f"[{own}]({link})" if own and link not in ("",own) else own or link
-    return "\n".join(x for k,v in node.items() if k not in ("config","behaviors","value","header_style","style","card_link") and isinstance(v,(dict,list)) for x in (said(v),) if x)
+        return f"[{own}]({link})" if own and link and link!=own else own or link
+    return "\n".join(x for k,v in node.items() if k not in ("config","behaviors","value","header_style","style","card_link") and isinstance(v,(dict,list)) for x in (said(v,doing),) if x)

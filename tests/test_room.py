@@ -1,4 +1,5 @@
 """Groups: for whom something is said, and what the brain gets to know of it. The service is the real one, everything around it is made up (rig.py), also what the model decides."""
+import itertools
 from rig import *
 
 INSTEAD={}  # What the model says to a question with this word, one time after the other.
@@ -39,12 +40,25 @@ async def remark(r):
 
 @case
 async def robots(r):
-    """Another robot is heard like a person. Its card is read when it is finished, the model decides about its words also when it names this one, and its commands do nothing."""
+    """Another robot is heard like a person. The model decides about its words also when it names this one, and its commands do nothing."""
     a,=r.group("robots","ou_anna",bots=["ou_robot","ou_other"]);o=Chat(r,"ou_other",a.chat);say=lambda text,over:json.dumps({"config":{"summary":{"content":text}},"body":{"elements":[{"tag":"markdown","content":text}]},"schema":"2.0"}|({} if over else {"config":{"streaming_mode":True}}))
     INSTEAD["/new"]=['{"answer":[1]}'];y=o.say("/new",at=True);await until(lambda:decided(r,"/new") and not INSTEAD["/new"],8);await asyncio.sleep(.5);same(([d for d in r.desks.values() if d.scope==o.scope],r.answers(y)),([],[]))  # A robot gives no commands.
-    x=o.say(kind="interactive",content=json.loads(say("机器人，请报",False)));await asyncio.sleep(2);same(decided(r,"请报"),[]);r.feishu.messages[x]["body"]["content"]=say("机器人，请报告温度",True)
+    x=o.say(kind="interactive",content=json.loads(say("机器人，请报",False)));await asyncio.sleep(1);same(decided(r,"请报"),[]);r.feishu.messages[x]["body"]["content"]=say("机器人，请报告温度",True)
     d=await o.desk(12);l=await d.next(text="请报告温度");assert "Other robot" in d.about and "没有人在等" in l["text"],l["text"];d.begun(l);await asyncio.sleep(1);same(r.marks(x)+r.answers(x),[])
     same(await d.reply(text="21.3 °C"),"已发出。");d.done("");await until(lambda:len(r.answers(x))==1,5);q=json.loads(next(t for _,t,*_ in r.asked if "请报告" in t));same((q["group"],q["robots_only"]>0),({"people":1,"robots":2},True))
+
+
+@case
+async def goes_on(r):
+    """What another robot says counts as soon as it pauses, although it has more to do, and what it adds to its card later is something new. The line about what it is at is none of its words. Whoever is at work hears it too, and so does the brain that answers it."""
+    a,=r.group("goes_on","ou_anna",bots=["ou_robot","ou_other"]);o=Chat(r,"ou_other",a.chat);said,at=[],["正在思考"];made=lambda n:cards.card([{"tag":"markdown","content":t} for t in said],doing=at[0] and f"{at[0]} · 已用 {n} 秒")
+    new=lambda word:sum(any(word in t for t in x) for x in decided(r,word));m,e,l=await a.begin("看一下束流",at=True);e.begun(l);x=o.say(kind="interactive",content=made(0))
+    async def ticks():
+        for n in itertools.count():r.feishu.messages[x]["body"]["content"]=json.dumps(made(n));await asyncio.sleep(.4)
+    clock=asyncio.create_task(ticks());await asyncio.sleep(4);same(new("已用"),0);said.append("开始扫了。");at[0]="后台还在做";await until(lambda:new("开始扫了"),15);k=await e.next(text="开始扫了",seconds=15);same(k["n"],[]);assert "后台还在做" in k["text"],k["text"]
+    await asyncio.sleep(5);same((new("开始扫了"),r.answers(x)),(1,[]));said.append("机器人，峰在 6.8 GHz，对吗？");d=await o.desk(15);l=await d.next(text="6.8 GHz");d.begun(l);said.append("更正，是 6.9 GHz。");k=await d.next(text="6.9 GHz",seconds=20);same(k["n"],[])
+    same(await d.reply(text="对。"),"已发出。");d.done("");await until(lambda:len(r.answers(x))==1,5);await asyncio.sleep(6);same(new("6.9 GHz"),0)
+    said.append("机器人，都做完了。");at[0]="";k=await d.next(text="都做完了",seconds=20);assert k["n"] and k["n"]!=l["n"] and "对。" not in k["text"],k;d.begun(k);d.done("");await asyncio.sleep(4);same((new("都做完了"),len(r.answers(x))),(1,1));clock.cancel();e.done("束流正常。");await r.says(m,"束流正常。")
 
 
 @case

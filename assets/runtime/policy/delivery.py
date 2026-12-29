@@ -19,6 +19,7 @@ log=logging.getLogger(__name__)
 MANY=8  # Files of one answer.
 PICTURE=9*1024*1024
 AT_ONCE=.3  # So long the words wait for pictures and files. After that they are shown before them.
+DOWN="机器人停机了，恢复后会接着做这条。"
 UPLOADS=asyncio.Semaphore(3)  # Files that are in memory at the same time.
 
 
@@ -76,21 +77,22 @@ class Delivery:
             raise
         m.last=payload
 
-    async def status(self,m,text,line=""):
-        """What the card says until the answer is there. `line` stands in for a text that Feishu does not take."""
+    async def status(self,m,words,doing,plain=""):
+        """What the card says until the answer is there: the words so far, and below them what the robot is at. `plain` stands in
+        for both if Feishu does not take the words."""
         async with m.lock:
-            if m.quiet or m.answer and not (m.above or m.stands) or m.key not in self.inbox.open or m.gone and not m.card or m.shown==text or m.refused>2 or time.monotonic()<m.pause:return
+            if m.quiet or m.answer and not (m.above or m.stands) or m.key not in self.inbox.open or m.gone and not m.card or m.shown==(words,doing) or m.refused>2 or time.monotonic()<m.pause:return
             if m.above:
                 if m.above.key in self.inbox.open:return
                 await self.joins(m)
             known=True
-            for said in dict.fromkeys((text,line or text)):
-                try:await self.show(m,cards.card(cards.sheets(said,m.pictures,m.stands)[0] if said==text else [*m.stands,*cards.bare(said)],cards.brief(said),open=True))
+            for said,at in dict.fromkeys(((words,doing),("",plain or doing))):
+                try:await self.show(m,cards.card(cards.sheets(said,m.pictures,m.stands)[0],cards.brief(said or at),at))
                 except Refused:continue
                 except OSError:
                     known=False
                     break
-                m.shown,m.failures,m.refused=text,0,0
+                m.shown,m.failures,m.refused=(words,doing),0,0
                 return
             # Later again. Only a card that Feishu itself refuses is given up.
             m.failures+=1
@@ -102,9 +104,10 @@ class Delivery:
         also in the next run, no card is left saying that something is under way."""
         above,m.above=m.above,None
         if not above.last:return  # That went out without a card.
-        m.last,m.late,above.late=above.last,above.late,False
-        m.stands=above.last["body"]["elements"]
-        await self.inbox.keep(m,card=above.card,answer={**m.answer,"stands":m.stands})
+        card,m.last=above.end or (above.card,above.last)
+        if card==above.card:m.late,above.late=above.late,False
+        m.stands=m.last["body"]["elements"]
+        await self.inbox.keep(m,card=card,answer={**m.answer,"stands":m.stands})
 
     async def forget(self,m):
         """Nothing more is said in that card. It is left as it was."""
@@ -116,9 +119,10 @@ class Delivery:
         """The robot goes down, and the open cards say so if there is time. Nothing depends on it: the next run goes on with every
         message, also when the power was cut."""
         async def tell(m):
-            text=m.answer["text"] if m.answer else CUT if m.typed else "机器人停机了，恢复后会接着做这条。"
+            text=m.answer["text"] if m.answer else CUT if m.typed else ""
             m.refused=9  # No progress after this.
-            async with m.lock:await self.feishu.patch(m.card,cards.card(cards.sheets(text,None,m.stands)[0],text,open=True))
+            async with m.lock:
+                if m.key in self.inbox.open:await self.feishu.patch(m.card,cards.card(cards.sheets(text,None,m.stands)[0],text or DOWN,"" if text else DOWN))
         left=[asyncio.create_task(tell(m)) for m in self.inbox.open.values() if m.card and (not m.answer or m.stands and m.answer["text"])]
         if left:
             await asyncio.wait(left,timeout=4)
@@ -240,7 +244,7 @@ class Delivery:
         await asyncio.wait([pictures,*going.values()],timeout=AT_ONCE)
         if m.refused<3 and not all(t.done() for t in (pictures,*going.values())):
             # Nobody should wait for a picture to read the words.
-            try:await self.show(m,cards.card([*cards.sheets(text,m.pictures,m.stands)[0],{"tag":"markdown","content":"正在准备图片和附件…"}],cards.brief(text),open=True))
+            try:await self.show(m,cards.card(cards.sheets(text,m.pictures,m.stands)[0],cards.brief(text),"正在准备图片和附件…"))
             except (OSError,Refused):pass
         await asyncio.wait([pictures],timeout=60)  # They are worth a wait, but not for ever.
         images,files=[],[]
@@ -271,7 +275,7 @@ class Delivery:
             try:await self.send(m,"text",{"text":text[:30000]},"text")
             except Refused:failed.append("回答")
             if m.card:
-                try:await self.feishu.patch(m.card,cards.card([*m.stands,*cards.bare("回答没有发出，请重发一次。" if failed else "回答见下方。")]))
+                try:await self.show(m,cards.card([*m.stands,*cards.bare("回答没有发出，请重发一次。" if failed else "回答见下方。")]))
                 except Refused:pass
         if paper and (made:=await paper):files.append(made)
         for n,(name,kind,key) in enumerate(files):
@@ -289,7 +293,8 @@ class Delivery:
             sheets=[[*m.stands,*cards.bare(text),*(cards.picture(key,name) for name,_,key in images)]]
             await self.show(m,cards.card(sheets[0],cards.brief(text)),True)
         for n,sheet in enumerate(sheets[1:],2):
-            try:await self.send(m,"interactive",cards.card(sheet),f"card{n}")
+            payload=cards.card(sheet)
+            try:m.end=await self.send(m,"interactive",payload,f"card{n}"),payload
             except Refused:
                 said="\n\n".join(e["content"] for e in sheet if e["tag"]=="markdown")
                 try:await self.send(m,"text",{"text":said or " "},"text")

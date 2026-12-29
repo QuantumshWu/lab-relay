@@ -97,7 +97,7 @@ class Desk:
         self.open_door(loop)
         server=await asyncio.start_server(self.model,"127.0.0.1",0,limit=LINE)
         self.brain=Brain(self,begin,"http://127.0.0.1:%d"%server.sockets[0].getsockname()[1])
-        spawn(self.brain.live())
+        spawn(self.brain.live()).add_done_callback(lambda _:self.ended.set())  # Without it nothing is ever answered here.
         listening=spawn(self.listen(lines))
         listening.add_done_callback(lambda _:self.ended.set())
         await self.ended.wait()

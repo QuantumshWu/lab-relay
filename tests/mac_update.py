@@ -4,7 +4,7 @@ Makes this version and a later one with a key of its own, and answers in the pla
 """
 import functools,http.server,json,os,plistlib,re,shutil,ssl,subprocess,sys,threading,time,uuid
 from pathlib import Path
-import mac_robot as window
+import mac_window as window
 
 REPO=Path(__file__).resolve().parents[1]
 def run(*args,**more):return subprocess.run([str(a) for a in args],check=True,cwd=REPO,**more)

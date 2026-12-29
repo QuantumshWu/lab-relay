@@ -117,7 +117,7 @@ class Message:
     quiet:int=0  # No person waits for it. Nothing is seen of it before there is something to say.
     # Not written down. What it says (talk.py):
     typed:bool=False  # A command. It is never repeated by itself.
-    also:list=field(default_factory=list)  # Files that came just before it. They share its answer.
+    also:list=field(default_factory=list)  # Files and other things without words that came just before it. They share its answer.
     ready:object=None  # The task that reads it.
     name:str=""  # Of its author.
     said:str=""  # Its words,
@@ -128,6 +128,7 @@ class Message:
     lines:list|None=None  # The talk in the group as it stood when this was read (room.py). What of it is new to the brain:
     before:str=""
     after:str=""
+    now:dict|None=None  # The card of another robot, as Feishu had it when somebody looked last (room.py).
     seen:bool=False  # The brain has read it.
     again:bool=False  # It was under way when something broke down.
     told:bool=False  # Something was said to it already, besides its answer.
@@ -137,8 +138,9 @@ class Message:
     started:float=field(default_factory=time.monotonic)
     lock:asyncio.Lock=field(default_factory=asyncio.Lock)
     marking:object=None
-    shown:str=""
+    shown:tuple=()
     last:dict|None=None  # What Feishu has taken last for it.
+    end:tuple|None=None  # The last card, if the answer needs several: its id and what it shows.
     late:bool=False  # A change was given up, and nobody knows whether it still arrives.
     above:object=None  # It goes on in the card of this one, as soon as that is out.
     stands:list=field(default_factory=list)  # What stands in that card, and stays.
@@ -228,9 +230,10 @@ class Inbox:
         self.store.do("insert or ignore into messages(mid,chat,created,event,n,answer,quiet,seen) values(?,?,?,?,?,?,?,?)",m.key,m.chat,m.created,
             json.dumps(m.event,ensure_ascii=False),m.n,json.dumps(m.answer,ensure_ascii=False) if m.answer else "",m.quiet,time.time())
 
-    def besides(self,m,answer):
-        """Something more that goes out below this message. It has a life of its own from here on."""
-        more=Message(f"{m.mid}#{time.time_ns()//1000:x}",m.chat,int(time.time()*1000),m.event,m.n,answer=answer)
+    def besides(self,m,answer=None):
+        """Something more that goes out below this message, or without an answer something more that has come to stand in it. It
+        has a life of its own from here on."""
+        more=Message(f"{m.mid}#{time.time_ns()//1000:x}",m.chat,int(time.time()*1000),m.event,m.n if answer else self.number(),answer=answer)
         self.open[more.key]=more
         self.add(more)
         return more

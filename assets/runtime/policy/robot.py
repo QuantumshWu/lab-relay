@@ -82,10 +82,14 @@ class Robot:
 
     async def overhear(self,m):
         """Something that is not said to the robot by name."""
-        how=await self.rooms.of(m).hear(m)
-        if not how:return self.inbox.close(m)
-        if how=="join" or self.rooms.is_robot(m.who):self.inbox.keep(m,quiet=1)
-        self.talks.take(m)
+        room=self.rooms.of(m)
+        async for m in room.follow(m):
+            how=await room.hear(m)
+            if not how:
+                self.inbox.close(m)
+                continue
+            if how=="join" or self.rooms.is_robot(m.who):self.inbox.keep(m,quiet=1)
+            self.talks.take(m)
 
     def linked(self,on):
         if not on:return

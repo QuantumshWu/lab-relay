@@ -40,7 +40,12 @@ async def others():
     """The words of a card, whoever has made it: in Feishu's own form, and in the form in which it gives the cards of others. An open card says that it is one."""
     told={"title":"告警","elements":[[{"tag":"text","text":"真空"},{"tag":"a","text":"看这里","href":"https://example.com"},{"tag":"at","user_id":"ou_x","user_name":"Ben"}],[{"tag":"img","image_key":"k"}]]}
     assert "真空[看这里](https://example.com)@Ben\n[图片]" in cards.said(told),cards.said(told)
-    one,=cards.sheets("好");same([cards.finished(cards.card(one)),cards.finished(cards.card(one,open=True)),cards.finished(told)],[True,False,None]);same(cards.brief("```\n\n## **结果**：3 mW\n更多"),"结果：3 mW")
+    cell=lambda *pieces:{"tag":"markdown","id":"_4","property":{"originTag":"markdown","markdownElements":[],"elements":[{"id":"0_0","tag":t,"property":p} for t,p in pieces]}}
+    grid={"tag":"table","columns":[{"name":"c0","display_name":"量"},{"name":"c1","display_name":"值"},{"name":"c2","display_name":"次数"}],"rows":[
+        {"c0":cell(("plain_text",{"content":"功率"})),"c1":cell(("plain_text",{"content":"3 mW","textStyle":{"attributes":["bold"]}}),("plain_text",{"content":"，稳定"})),"c2":0},
+        {"c0":cell(("link",{"content":"手册","url":{"url":"https://example.com"}})),"c1":cell(("code_span",{"content":"scan()"})),"c2":None}]}
+    same(cards.said(grid),"| 量 | 值 | 次数 |\n| --- | --- | --- |\n| 功率 | 3 mW，稳定 | 0 |\n| [手册](https://example.com) | scan() |  |")
+    one,=cards.sheets("好");same([cards.finished(cards.card(one)),cards.finished(cards.card(one,doing="正在写")),cards.finished(told)],[True,False,None]);same(cards.brief("```\n\n## **结果**：3 mW\n更多"),"结果：3 mW")
 
 
 @case
