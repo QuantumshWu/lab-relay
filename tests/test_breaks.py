@@ -144,6 +144,31 @@ async def together():
 
 
 @case
+async def not_as_cards():
+    """Feishu does not take an answer as the cards that it should be, and something goes on after it. That shows in the card that the answer has in the end, or in one of its own if it has none, and no card is left saying so when all is over."""
+    async with robot() as r:
+        LONG="\n\n".join(f"第 {i} 句。"*200 for i in range(14));GOING="后台还在做"
+        def said(m):return [r.words(x) for x in r.answers(m,"interactive")]
+        def over(m):return all(r.finished(m,n) for n in range(len(said(m))))
+        # Two cards are out and a file after them is not. At the second attempt Feishu takes the first card only as plain words:
+        # that is one card then, and what goes on belongs into it, not into the second card of the first attempt.
+        p=r.person("a");p.write("d.csv",b"1,2\n");m,d,l=await p.begin("长");d.begun(l);await r.shows(m,"正在思考");await d.reply(files=["d.csv"])
+        lost=r.feishu.fail(r"/reply$",times=6,code=0,drop="before",body=r'"msg_type":\s*"file"');r.feishu.fail(r"im/v1/messages/[^/]+$",method="PATCH",code=230099,after=lost)
+        d.done(LONG,open=["x"]);await until(lambda:r.answers(m,"file"),60,"the answer to go out at the second attempt");same(len(said(m)),2)
+        try:await until(lambda:GOING in said(m)[0] and not r.finished(m) and r.finished(m,1),10)
+        except AssertionError:raise AssertionError(f"what goes on should stand in the first card, which is the whole answer now; finished: {[r.finished(m,n) for n in range(2)]}, they end with {[c[-12:] for c in said(m)]}") from None
+        d.begun(task="x");d.done("都完了。")
+        try:await until(lambda:said(m)[0].endswith("都完了。") and over(m),10)
+        except AssertionError:raise AssertionError(f"every card should be a finished one in the end; finished: {[r.finished(m,n) for n in range(2)]}, they end with {[c[-12:] for c in said(m)]}") from None
+        # Feishu takes an answer only as text, and its message has no card yet. What goes on shows in a card of its own.
+        p=r.person("b");m=p.say("快");r.feishu.fail(r"/reply$",times=2,code=230099);d=await p.desk();d.begun(await d.next())
+        await until(lambda:not any(f["times"]>0 for f in r.feishu.faults),20,"no card for the progress");r.feishu.fail(r"/reply$",times=2,code=230099);d.done("好。",open=["x"])
+        try:await until(lambda:[x["msg_type"] for x in r.answers(m)]==["text","interactive"] and GOING in said(m)[0] and not r.finished(m),10)
+        except AssertionError:raise AssertionError(f"what goes on after an answer without a card should show in a card of its own; there is {[(x['msg_type'],r.words(x)[:20]) for x in r.answers(m)]}") from None
+        d.begun(task="x");d.done("完了。");await until(lambda:said(m)==["完了。"] and over(m),10,"its result in that card")
+
+
+@case
 async def goal():
     """Claude Code goes on by itself until its goal is reached. Every round is reported in the card of the message that began it. The card says what the goal is, what the brain has set out to do and what it has kept, and at a glance how things stand and how they have ended."""
     async with robot("talk=3") as r:

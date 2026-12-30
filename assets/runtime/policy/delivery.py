@@ -218,7 +218,7 @@ class Delivery:
         """Nothing more is to be said to it. What goes on in its card takes the card over in the same moment, in the file too. So a
         card that says that something is under way belongs to exactly one thing that the next run finds."""
         more=self.below(m)
-        if not more:return self.close(m,failed)
+        if not (more and m.last):return self.close(m,failed)  # Nothing goes on, or the answer went out without a card: then that makes its own.
         async with more.lock:await self.inbox.passes(m,more,self.takes(more) if more.above is m else {})
         for x in (m,*m.also):spawn(self.unmark(x,failed and x is m))
         # The last of several cards was made as a finished one. What still goes on there says so at once, now that the card is its own.
@@ -327,6 +327,7 @@ class Delivery:
     async def lay(self,m,text,sheets,images,failed,end="",going=""):
         """The first sheet is the card of the message, the others follow it. Below the last one stands how it has ended. `going`:
         what the work is at that goes on in it, if it is one card."""
+        m.end=None  # An earlier attempt may have needed more cards than this one.
         try:await self.show(m,cards.card(sheets[0],cards.brief(text),going*(len(sheets)==1),end*(len(sheets)==1)),True)
         except Refused as e:
             log.warning("Feishu does not take this answer as it is formatted: %s",e.code)
