@@ -12,6 +12,8 @@ const VERSION:u64=3;
 const LINE:u64=64<<20;
 /// So long the desks go on without the service, and so much of what they say waits for it.
 const PATIENCE:Duration=Duration::from_secs(if cfg!(test){4}else{60});
+/// So long the robot has for tidying up its long conversations before another model answers.
+const SETTLE:Duration=Duration::from_secs(if cfg!(test){4}else{300});
 const ROOM:usize=32<<20;
 const BROKEN:&str="和机器人的连接没有建立。";
 const CLOSED:&str="这个会话的工作环境已经关闭。";
@@ -77,6 +79,7 @@ impl Post{
         mail.up=false;mail.since=Instant::now();
         self.news.notify_all();
     }
+    fn up(&self)->bool{lock(&self.mail).up}
     /// Nobody has asked for a long time. What still waits is of no use any more.
     fn given_up(&self)->bool{
         let mut mail=lock(&self.mail);
@@ -121,11 +124,21 @@ fn send(to:&Mutex<Option<ChildStdin>>,line:&Value)->bool{
 }
 
 /// `source` is what the service knows about whose model answers. `image`: ours, and the processor of the engine.
-pub(crate) struct Desks{robot:String,root:PathBuf,all:Mutex<BTreeMap<String,Arc<Desk>>>,post:Post,source:Mutex<Value>,image:OnceLock<(String,String)>}
+pub(crate) struct Desks{robot:String,root:PathBuf,all:Mutex<BTreeMap<String,Arc<Desk>>>,post:Post,source:Mutex<Value>,image:OnceLock<(String,String)>,choice:Mutex<Choice>}
+/// The choice of the model that this process goes on with, how often the robot was asked to settle for another one, and since when
+/// it is asked now.
+#[derive(Default)]struct Choice{text:Option<String>,n:u64,asked:Option<Instant>}
+/// Which model a choice names. Everything else of it can change without a conversation being too long for anybody.
+fn model(choice:&str)->Value{
+    let v:Value=serde_json::from_str(choice).unwrap_or_default();
+    json!([v["kind"],v["custom"],v["settings"]["model"]])
+}
 impl Desks{
     pub fn new(robot:&str)->Res<Arc<Self>>{Ok(Self::at(robot,workspace::path_for(robot)?))}
     fn at(robot:&str,root:PathBuf)->Arc<Self>{
-        let desks=Arc::new(Self{robot:robot.into(),root,all:Mutex::default(),post:Post::new(),source:Mutex::default(),image:OnceLock::new()});
+        let text=workspace::written(&root);
+        if let Some(text)=&text{workspace::hold(&root,text.clone())}
+        let desks=Arc::new(Self{robot:robot.into(),root,all:Mutex::default(),post:Post::new(),source:Mutex::default(),image:OnceLock::new(),choice:Mutex::new(Choice{text,..Choice::default()})});
         let own=Arc::downgrade(&desks);
         thread::spawn(move||for n in 0u64..{
             let Some(desks)=own.upgrade()else{break};
@@ -186,6 +199,7 @@ impl Desks{
                 ("close",_)=>{if let Some(desk)=own.find(&line){own.close(&[desk],"")}Ok(json!({}))}
                 ("compile",_)=>compile(&line["source"]).map_err(|e|(0,e)),
                 ("think",_)=>source::think(&own.robot,&line,&closed).map(|text|json!({"text":text})),
+                ("settled",_)=>{own.choose(line["n"].as_u64());Ok(json!({}))}
                 _=>Err((0,"这台电脑上的 LabTwin 不认识这个请求。".into()))
             };
             own.post.put(Some(link),&match result{
@@ -358,8 +372,34 @@ impl Desks{
             let _=hidden(cli(&exe).args(["rm","--force"]).args(old),30);
         }
     }
+    /// The owner has chosen another model. A conversation may be longer than the new one takes, and then only the one so far can
+    /// still tidy it up. So this process goes on with the one so far until the robot has had its long conversations tidied up, as
+    /// far as that is done in time. `settled`: the robot says that it is done with what it was asked under this number.
+    fn choose(&self,settled:Option<u64>){
+        let Some(now)=workspace::written(&self.root)else{return};
+        let ask={
+            let mut held=lock(&self.choice);
+            if held.text.as_ref()==Some(&now){held.asked=None;return}
+            let over=match held.asked{
+                // It is the same model with other settings, or there is no robot that could be asked.
+                None=>held.text.as_deref().is_none_or(|text|model(text)==model(&now))||!self.post.up(),
+                Some(since)=>settled==Some(held.n)||since.elapsed()>=SETTLE
+            };
+            if over{
+                (held.text,held.asked)=(Some(now.clone()),None);
+                workspace::hold(&self.root,now);
+                None
+            }else if held.asked.is_none(){
+                held.n+=1;
+                held.asked=Some(Instant::now());
+                Some(held.n)
+            }else{None}
+        };
+        if let Some(n)=ask{self.post.put(None,&json!({"settle":n,"within":SETTLE.as_secs()}))}
+    }
     /// Every second. `also`: what does not hurry.
     fn look(self:&Arc<Self>,also:bool){
+        self.choose(None);
         let (mut off,mut old)=(Vec::new(),Vec::new());
         let away=self.post.given_up();
         for desk in self.list(){

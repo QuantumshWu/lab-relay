@@ -82,12 +82,19 @@ async def spoken(x,p,n,text="你好"):
 
 @case
 async def turn():
-    """Words begin a turn. What comes in the middle joins it, what is written and done is told at once, and the answer is what stands after the last step."""
+    """Words begin a turn. What comes in the middle joins it, what is written and done is told at once, and the answer is all that it has written in the turn, also before its last step."""
     async with brain() as x:
         p=await x.program();await x.up.next(on="ready",resumed=False);assert "--session-id" in p.argv and "你是机器人。" in claude.ABOUT.read_text() and "mcp.json" in claude.ABOUT.read_text();l=await spoken(x,p,1);same([c["type"] for c in l["message"]["content"]],["image","text"])
         p.asks(l);await x.up.next(on="begun",n=[1]);await p.writes("我看","一下。");await x.up.next(on="text",text="我看");await x.up.next(on="text",text="我看一下。");p.uses("Bash",command="ls -l",description="看文件夹");await x.up.next(on="step",tool="Bash",about="看文件夹");k=await spoken(x,p,2,"还有");p.got("a.csv");await x.up.next(on="step",over=True)
         p.asks(k);await x.up.next(on="read",n=[2]);p.says("system","background_tasks_changed",tasks=[{"task_id":"b1","run_id":"r1"},{"task_id":"b2","run_id":"r2","ambient":True}]);p.says("assistant",parent_tool_use_id="t9",message={"content":[{"type":"text","text":"子 agent"}]});await p.writes("有一个文件。");await x.up.next(on="text",text="有一个文件。")
-        p.says("stream_event",event={"type":"message_delta","delta":{},"usage":{"input_tokens":5,"cache_read_input_tokens":200000,"output_tokens":7}});p.says("result","success",is_error=False);await x.up.next(on="done",text="有一个文件。",stopped=False,why=None,open=["r1"],size=200012);assert x.up.lines.empty()
+        p.says("stream_event",event={"type":"message_delta","delta":{},"usage":{"input_tokens":5,"cache_read_input_tokens":200000,"output_tokens":7}});p.says("result","success",is_error=False);await x.up.next(on="done",text="我看一下。\n\n有一个文件。",stopped=False,why=None,open=["r1"],size=200012);assert x.up.lines.empty()
+        # A report before the last step and nothing after it: it is there once. The turn before has left nothing in it.
+        asyncio.create_task(x.b.say([3],"报告",[]))
+        while (l:=await p.stdin.next())["type"]!="user":pass  # What it asked Claude Code for the words in the middle of the turn before.
+        p.asks(l);await x.up.next(on="begun",n=[3]);await p.writes("报告：一二三。");await x.up.next(on="text",text="报告：一二三。");p.uses("Bash",command="cp a b",description="发文件");await x.up.next(on="step",tool="Bash",about="发文件");p.got("ok");await x.up.next(on="step",over=True)
+        # A service that says only at the beginning of its answer how much it has read: the conversation is as long as that.
+        p.says("stream_event",event={"type":"message_start","message":{"usage":{"input_tokens":300000,"cache_read_input_tokens":0,"output_tokens":1}}});p.says("stream_event",event={"type":"message_delta","delta":{},"usage":{"output_tokens":9}})
+        p.says("result","success",is_error=False);await x.up.next(on="done",text="报告：一二三。",size=300009);assert x.up.lines.empty()
 
 
 @case

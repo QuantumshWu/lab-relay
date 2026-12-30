@@ -87,6 +87,7 @@ class Talk:
         self.quoted=set()  # What it was shown because somebody answered it. In a topic every message answers the first one.
         self.typed=[]  # Commands under way.
         self.size=0  # Tokens of the conversation after the last turn.
+        self.tidied=None  # For whoever waits until compact() is over.
         self.desk=self.turn=self.last=self.leaving=None
         self.opening=asyncio.Lock()
         self.links=0  # The connection by which the desk was opened.
@@ -333,6 +334,7 @@ class Talk:
             self.failures+=1
             self.trouble,fault=why.rstrip("。")+"。稍后会自动再试",False
         self.cut_off(own)
+        self.tidy_up()
         self.desk=self.turn=self.leaving=None
         self.talks.desks.discard(self)
         if self.talks.down:return
@@ -394,6 +396,16 @@ class Talk:
         self.used,self.size,self.last=time.monotonic(),0,None
         self.desk.say(do="compact")
 
+    async def tidy(self):
+        """compact(), until that is over, the model does not answer, or the desk is gone."""
+        if not self.idle:return  # Somebody has just spoken. It goes on as it is.
+        self.tidied=asyncio.get_running_loop().create_future()
+        self.compact()
+        await self.tidied
+
+    def tidy_up(self):
+        if self.tidied and not self.tidied.done():self.tidied.set_result(None)
+
     async def leave(self):
         self.leaving=asyncio.current_task()
         for p in self.pledges.values():p.answer={**p.answer,"text":CROWDED,"goes_on":False}
@@ -453,11 +465,16 @@ class Talk:
                 tool=str(line.get("tool") or "")
                 turn.steps[line.get("id")]=tool,str(line.get("about") or "")
                 self.outside|=tool.startswith("mcp__") and not tool.startswith("mcp__labtwin__")
-        elif on=="compacting":turn.stage="" if line.get("over") else "正在整理较长的对话"
-        elif on=="away":turn.away,turn.light=self.talks.gone(line["why"],line.get("text") or "") if line.get("why") else "",light(line.get("why"))
+        elif on=="compacting":
+            turn.stage="" if line.get("over") else "正在整理较长的对话"
+            if line.get("over"):self.tidy_up()
+        elif on=="away":
+            turn.away,turn.light=self.talks.gone(line["why"],line.get("text") or "") if line.get("why") else "",light(line.get("why"))
+            if line.get("why"):self.tidy_up()
         elif on=="call":spawn(self.call(turn,self.desk,line))
         elif on=="done":
             self.turn=None
+            self.tidy_up()
             self.done(turn,line)
 
     def failed(self,line):
@@ -766,6 +783,18 @@ class Talks:
                 await asyncio.sleep(.3)
             self.desks.add(talk)
         finally:self.waiting.remove(talk)
+
+    async def settle(self,n,within):
+        """Another model is going to answer. It may take less than the one so far, and what it cannot take it cannot tidy up either.
+        So the one so far does that now for the long conversations that are at rest, as it would after a while anyway. Then the PC
+        is told, and goes over to the other one."""
+        long=[t for t in self.all.values() if t.idle and t.size>LONG]
+        if long:log.info("Before another model answers, %d long conversations are tidied up",len(long))
+        try:
+            async with asyncio.timeout(within):await asyncio.gather(*(t.tidy() for t in long),return_exceptions=True)
+        except TimeoutError:pass
+        try:await self.robot.program.ask("settled",n=n)
+        except (Broken,Refusal):pass
 
     async def rest(self):
         """Desks without anything to do are ended after a while. What was said there stays in the folder."""

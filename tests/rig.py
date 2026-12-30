@@ -93,6 +93,7 @@ class Rig:
         self.feishu=Feishu(**f);self.folder=Path(tempfile.mkdtemp());(self.folder/"knowledge").mkdir()
         self.desks,self.closed,self.held,self.asked,self.shares,self.jobs={},[],[],[],{},set()
         self.robot=self.reader=self.writer=None;self.source="codex";self.refuse={}  # The conversations whose desks cannot be opened, and why.
+        self.settled=[]  # The numbers under which the robot has said that it has settled for another model.
         self.mind=lambda system,text,media,quick:'{"answer":[],"join":[],"remember":[]}'  # The model for questions that belong to no conversation.
         (self.folder/".env").write_text(f"FEISHU_APP_ID={self.feishu.app}\nFEISHU_APP_SECRET={self.feishu.secret}\nFEISHU_DOMAIN={self.feishu.url}\n")
         (self.folder/"SOUL.md").write_text("你是冷原子组的数字分身。\n\n资料目录\n- v3-12 [讲义] 双程 AOM 的对准\n","utf8")
@@ -151,6 +152,7 @@ class Rig:
                 elif do=="close" and (d:=self.desks.pop(l["desk"],None)):d.over=True;self.closed.append(l["desk"])
                 elif do=="compile":self.send({"id":l["id"],"ok":{"pdf":base64.b64encode(self.compile(l["source"])).decode()}})
                 elif do=="think":self.later(self.think(l))
+                elif do=="settled":self.settled.append(l["n"]);self.send({"id":l["id"],"ok":{}})
                 elif "line" in l and (d:=self.desks.get(l["desk"])):d.all.append(l["line"]);d.lines.put_nowait(l["line"])
         if reader is self.reader:self.writer=None
     def compile(self,source):

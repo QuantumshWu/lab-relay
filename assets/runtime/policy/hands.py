@@ -22,8 +22,8 @@ pc put <file> <path on the PC>    copy a file from here to the PC
 pc programs                   the prepared programs of the lab
 pc program <name> [input]     run one of them; the input can also come from a pipe
 The output comes as it is printed, the exit code is that of the script. It may run as long as it needs."""
-REPLY={"name":"reply","description":"把内容立刻发到飞书聊天里，答复某一条消息。一轮结束时最后写的文字会自动发出，作为对开始这一轮的那条消息的答复，用不着这个工具。"
-    "只给 files 不给 text 时，这些文件和这一轮最后的答复一起发出。","inputSchema":{"type":"object","properties":{
+REPLY={"name":"reply","description":"把内容立刻发到飞书聊天里，答复某一条消息。这一轮里写的文字在一轮结束时会自动发出，作为对开始这一轮的那条消息的答复，用不着这个工具。"
+    "只给 files 不给 text 时，这些文件和这一轮的答复一起发出。","inputSchema":{"type":"object","properties":{
         "to":{"type":"integer","description":"答复哪条消息：它的编号 n。不写就是开始这一轮的那条"},
         "text":{"type":"string","description":"Markdown 文字"},
         "files":{"type":"array","items":{"type":"string"},"description":"要发的文件和图片的路径，最多 8 个，每个不超过 30 MB"}}}}
