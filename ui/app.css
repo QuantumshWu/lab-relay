@@ -36,6 +36,9 @@ body{display:flex;flex-direction:column}
 .dialog-content>.action-row{flex-shrink:0}
 .action-row .status-line{flex:none}
 .action-row .row-txt>span{overflow-wrap:anywhere}
+/* Without a list its field is one to type in. */
+.edit-combo.no-list>.edit-combo-open{display:none}
+.settings-dialog .note-long:empty{display:none}
 .info,.note-long,.hint,.copy,.formula{white-space:pre-wrap;line-height:1.52;overflow-wrap:anywhere;-webkit-user-select:text;user-select:text;cursor:text}
 .note-long,.hint{color:var(--muted-ink)}
 .hint{padding:var(--row-gap) 0}

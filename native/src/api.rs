@@ -28,6 +28,8 @@ const SILENCE:&str="600";
 /// More than this is no line of an answer, and no no of a service.
 const LINE:u64=64<<20;
 const NO:usize=1<<20;
+/// More than this is no list of models.
+const LIST:usize=16<<20;
 /// These belong to the way from Claude Code to this PC, or to the one from here to the service.
 const OWN:[&str;14]=["authorization","x-api-key","host","content-length","content-type","connection","accept-encoding","transfer-encoding",
     "expect","te","upgrade","keep-alive","proxy-authorization","proxy-connection"];
@@ -69,6 +71,17 @@ impl Fault{
 }
 /// A page in the place of an answer: a proxy, a page to sign in, or another kind of service.
 fn page(kind:&str,body:&[u8])->bool{kind.contains("html")||String::from_utf8_lossy(body).trim_start().starts_with('<')}
+/// A service may repeat the key in what it says. From there on it stands nowhere: not in the chat, not in the window, not in the
+/// desk. It is taken out before anything of that is cut short. A few letters cannot be told from ordinary words, and are no
+/// secret either.
+fn hide(text:&str,key:&str)->String{if key.len()<8{text.to_owned()}else{text.replace(key,"***")}}
+/// What the service says about its no: the message in its JSON, or what it has written plainly.
+fn spoken(text:&str)->String{
+    match serde_json::from_str::<Value>(text){
+        Ok(v)=>{let e=&v["error"];e["message"].as_str().or(e.as_str()).or(v["message"].as_str()).or(v["msg"].as_str()).map(str::to_owned)}
+        Err(_)=>Some(text.to_owned())
+    }.map(|w|w.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(300).collect::<String>()).unwrap_or_default()
+}
 /// What the service has said no with. Claude Code gets it as it is: it knows the words of many services for a conversation that has
 /// become too long, makes room and asks again, and it asks again without what the service does not take. The people in the chat
 /// get a sentence. Nothing is read in the words here: only the status counts.
@@ -79,11 +92,7 @@ fn refusal(status:u16,kind:&str,body:&[u8])->Fault{
         return Fault{status:if passing{529}else{400},sentence:cli::sentence(if passing{"busy"}else{"page"}).into(),words:format!("HTTP {status}"),said:None}
     }
     let text=String::from_utf8_lossy(body).trim().to_owned();
-    // What the service says about it: the message in its JSON, or what it has written plainly.
-    let words=match serde_json::from_str::<Value>(&text){
-        Ok(v)=>{let e=&v["error"];e["message"].as_str().or(e.as_str()).or(v["message"].as_str()).or(v["msg"].as_str()).map(str::to_owned)}
-        Err(_)=>Some(text.clone())
-    }.map(|w|w.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(300).collect::<String>()).unwrap_or_default();
+    let words=spoken(&text);
     let said=Some((status,text.clone()));
     match status{
         401|403=>Fault{status:401,sentence:KEY.into(),words,said},
@@ -116,10 +125,10 @@ fn quoted(text:&str)->String{
 struct Body(PathBuf);
 impl Drop for Body{fn drop(&mut self){let _=fs::remove_file(&self.0);}}
 /// One request to the service. curl ends with it, and then the file goes.
-struct Call{held:Held,lines:mpsc::Receiver<Vec<u8>>,errors:Arc<Mutex<Vec<u8>>>,_body:Body}
+struct Call{held:Held,lines:mpsc::Receiver<Vec<u8>>,errors:Arc<Mutex<Vec<u8>>>,_body:Option<Body>}
 impl Call{
-    /// `headers`: those of Claude Code, where it is its request.
-    fn new(address:&str,path:&str,key:&str,headers:&Value,body:&Value)->Res<Self>{
+    /// `headers`: those of Claude Code, where it is its request. `body`: what is asked. Without one the service is only read.
+    fn new(address:&str,path:&str,key:&str,headers:&Value,body:Option<&Value>)->Res<Self>{
         static NUMBER:AtomicU64=AtomicU64::new(0);
         static SWEPT:Once=Once::new();
         let dir=crate::data()?.join("asking");
@@ -131,8 +140,14 @@ impl Call{
             }
         });
         let name=format!("{}-{}.json",std::process::id(),NUMBER.fetch_add(1,Ordering::Relaxed));
-        let file=Body(dir.join(&name));
-        fs::write(&file.0,body.to_string()).map_err(|_|WRITE)?;
+        let file=match body{
+            Some(body)=>{
+                let file=Body(dir.join(&name));
+                fs::write(&file.0,body.to_string()).map_err(|_|WRITE)?;
+                Some(file)
+            }
+            None=>None
+        };
         let mut cmd=os::curl().ok_or(CURL)?;
         // It finds the file by a name of plain letters, wherever the folder is. Only what is the same for every request is an argument.
         cmd.current_dir(&dir).args(["-q","--silent","--show-error","--no-buffer","--proto","=https,http","--connect-timeout","20",
@@ -140,8 +155,10 @@ impl Call{
         if let Some(proxy)=cli::proxy(){cmd.env("HTTPS_PROXY",proxy);}
         cmd.env("NO_PROXY",["localhost,127.0.0.1,::1".to_owned(),env::var("NO_PROXY").unwrap_or_default()].join(",").trim_end_matches(','));
         let mut held=Held::start(&mut cmd).map_err(|_|CURL)?;
-        let mut options=format!("url = {}\nrequest = \"POST\"\ndata-binary = {}\nheader = \"content-type: application/json\"\nheader = \"expect:\"\n",
-            quoted(&format!("{address}{path}")),quoted(&format!("@{name}")));
+        let mut options=format!("url = {}\n",quoted(&format!("{address}{path}")));
+        if file.is_some(){
+            options+=&format!("request = \"POST\"\ndata-binary = {}\nheader = \"content-type: application/json\"\nheader = \"expect:\"\n",quoted(&format!("@{name}")));
+        }
         // The request is the one of Claude Code, and it says so itself.
         let mut version=false;
         for (name,value) in headers.as_object().into_iter().flatten(){
@@ -195,6 +212,8 @@ impl Call{
         let said=String::from_utf8_lossy(&self.errors.lock().unwrap_or_else(|e|e.into_inner())).trim().to_owned();
         Fault{status:503,sentence:cli::sentence("network").into(),words:said,said:None}
     }
+    /// Whether curl has read the answer to its end.
+    fn whole(&mut self)->bool{self.held.wait(Duration::from_secs(3))&&self.held.child.try_wait().is_ok_and(|s|s.is_some_and(|s|s.success()))}
     /// The status of the answer and what kind of content it is. A block with a status below 200 is only a note before it.
     fn head(&mut self,closed:&dyn Fn()->bool)->Result<(u16,String),Fault>{
         loop{
@@ -215,22 +234,20 @@ impl Call{
 
 /// One request. `heard` gets every event of the answer, as the Messages API sends them.
 fn ask(address:&str,path:&str,key:&str,headers:&Value,request:&Value,closed:&dyn Fn()->bool,heard:&mut dyn FnMut(Value))->Result<(),Fault>{
-    // A service may repeat the key in what it says. From here on it stands nowhere: not in the chat, not in the window, not in the desk.
+    // What curl says goes the same way as what the service says.
     asked(address,path,key,headers,request,closed,heard).map_err(|mut fault|{
-        // A few letters cannot be told from ordinary words, and are no secret either.
-        if key.len()<8{return fault}
-        let hide=|text:&str|text.replace(key,"***");
-        (fault.sentence,fault.words)=(hide(&fault.sentence),hide(&fault.words));
-        fault.said=fault.said.map(|(status,body)|(status,hide(&body)));
+        (fault.sentence,fault.words)=(hide(&fault.sentence,key),hide(&fault.words,key));
+        fault.said=fault.said.map(|(status,body)|(status,hide(&body,key)));
         fault
     })
 }
 fn asked(address:&str,path:&str,key:&str,headers:&Value,request:&Value,closed:&dyn Fn()->bool,heard:&mut dyn FnMut(Value))->Result<(),Fault>{
-    let mut call=Call::new(address,path,key,headers,request).map_err(|e|Fault::own(500,&e))?;
+    let mut call=Call::new(address,path,key,headers,Some(request)).map_err(|e|Fault::own(500,&e))?;
     let (status,kind)=call.head(closed)?;
     if status!=200||!kind.starts_with("text/event-stream"){
         let mut body=vec![];
         while body.len()<NO&&let Some(line)=call.line(closed)?{body.extend(line);body.push(b'\n')}
+        let body=hide(&String::from_utf8_lossy(&body),key).into_bytes();
         return Err(match status{
             400.. =>refusal(status,&kind,&body),
             _ if page(&kind,&body)=>Fault{status:400,sentence:cli::sentence("page").into(),words:format!("HTTP {status}"),said:None},
@@ -254,7 +271,7 @@ fn asked(address:&str,path:&str,key:&str,headers:&Value,request:&Value,closed:&d
                     Some("authentication_error")=>401,Some("billing_error")=>402,Some("permission_error")=>403,Some("not_found_error")=>404,
                     Some("request_too_large")=>413,Some("rate_limit_error")=>429,Some("invalid_request_error")=>400,Some("overloaded_error")=>529,_=>500
                 };
-                return Err(refusal(status,"",&data))
+                return Err(refusal(status,"",hide(&String::from_utf8_lossy(&data),key).as_bytes()))
             }
             done|=event["type"]=="message_stop";
             heard(event);
@@ -337,6 +354,56 @@ pub fn check(id:&str,custom:&str,given:&str,settings:&Value)->Res<Value>{
         Err(fault) if fault.status==0=>Err(format!("{PATIENCE} 秒内没有收到模型的回答。请检查网络和代理设置，然后再测一次。")),
         Err(fault)=>Err(fault.window())
     }
+}
+/// The models that a service names for a key, as Anthropic's Models API lists them and other services after it, so that the owner
+/// chooses one instead of typing its name. `given`: a key that was typed just now. Without one it is the key that this robot has
+/// for this address. It goes where every question goes, and nothing is saved.
+pub fn models(id:&str,custom:&str,given:&str)->Res<Value>{named(id,custom,given,30)}
+/// `patience`: how many seconds the service has for its answer.
+fn named(id:&str,custom:&str,given:&str,patience:u64)->Res<Value>{
+    const NONE:&str="没有拿到这家服务的模型列表";
+    let address=address(custom)?;
+    let key=if given.trim().is_empty(){workspace::model_key(id,&address)?}else{plain(given)?.to_owned()};
+    let start=Instant::now();
+    let late=||start.elapsed().as_secs()>=patience;
+    let read=||->Result<(u16,String,Vec<u8>,Vec<Value>),Fault>{
+        let mut call=Call::new(&address,"/v1/models?limit=1000",&key,&Value::Null,None).map_err(|e|Fault::own(500,&e))?;
+        let (status,kind)=call.head(&late)?;
+        let mut body=vec![];
+        while body.len()<LIST&&let Some(line)=call.line(&late)?{body.extend(line);body.push(b'\n')}
+        let models=if status==200{listed(&body)}else{vec![]};
+        // A list that has come whole counts, however the connection has ended. One that has broken off on the way is none: why, curl says.
+        if status==200&&models.is_empty()&&body.len()<LIST&&!call.whole(){return Err(call.broken())}
+        Ok((status,kind,body,models))
+    };
+    match read(){
+        Ok((200,_,_,models))=>if models.is_empty(){Err(format!("{NONE}：它的回答里没有模型。"))}else{Ok(json!({"models":models}))},
+        // Why, the service says. Whether the key is good, only a question to the model tells: a service may keep its list to itself.
+        Ok((status,kind,body,_))=>{
+            let said=if page(&kind,&body){String::new()}else{spoken(&hide(String::from_utf8_lossy(&body).trim(),&key))};
+            Err(if said.is_empty(){format!("{NONE}（HTTP {status}）。")}else{format!("{NONE}（HTTP {status}）。服务的原话：{said}")})
+        }
+        Err(fault) if fault.status==0=>Err(format!("{NONE}：{patience} 秒内没有回应。")),
+        Err(fault)=>Err(hide(&format!("{NONE}：{}",fault.window()),&key))
+    }
+}
+/// How much the model of a robot takes at once, as its service says it now. None: the service does not say it, gives no list, or
+/// has not answered within ten seconds: a robot that begins a conversation does not wait longer for that.
+pub fn takes(id:&str,settings:&Value)->Option<u64>{
+    let said=named(id,settings["custom"].as_str()?,"",10).ok()?;
+    said["models"].as_array()?.iter().find(|m|m["id"]==settings["model"])?["context"].as_u64()
+}
+/// What a list names: every id that can be the name of a model here, once, and how much the model takes at once where the
+/// service says so. Nothing else of a list is read.
+fn listed(body:&[u8])->Vec<Value>{
+    let all:Value=serde_json::from_slice(body).unwrap_or(Value::Null);
+    let mut seen=std::collections::HashSet::new();
+    all["data"].as_array().into_iter().flatten().filter_map(|m|{
+        let id=m["id"].as_str().filter(|id|crate::preferences::service_model(id)&&seen.insert(id.to_string()))?;
+        let mut one=json!({"id":id});
+        if let Some(size)=m["max_input_tokens"].as_u64().filter(|n|(1000..=9_999_000).contains(n)){one["context"]=json!(size)}
+        Some(one)
+    }).take(2000).collect()
 }
 
 #[cfg(test)]
@@ -534,6 +601,14 @@ pub(crate) mod tests{
             for text in [fault.sentence.clone(),fault.words.clone(),passed.clone(),fault.window()]{assert!(!text.contains("sk-secret")&&!text.contains("1234"),"{text}");}
             assert!(passed.contains("***")&&serde_json::from_str::<Value>(&passed).is_ok(),"{passed}");
         }
+        // A key that stands where the words are cut short does not show in part: not in a plain no, and not in a stream.
+        let long=format!("{} sk-secret-1234","x".repeat(292));
+        for reply in [no("400 Bad Request",&json!({"error":{"message":long}}).to_string()),stream(&[json!({"type":"error","error":{"type":"invalid_request_error","message":long}})])]{
+            let (address,served)=service(reply,0);
+            let fault=said(&address,"sk-secret-1234",&json!({}),&never).err().unwrap();
+            served.join().unwrap();
+            assert!(fault.sentence.ends_with("x ***")&&!fault.sentence.contains("sk-s"),"{}",fault.sentence);
+        }
         // In the stream as well.
         let (address,served)=service(stream(&[json!({"type":"error","error":{"type":"invalid_request_error","message":"no model for sk-secret-1234"}})]),0);
         let fault=said(&address,"sk-secret-1234",&json!({}),&never).err().unwrap();
@@ -613,5 +688,69 @@ pub(crate) mod tests{
         let (address,served)=service(parts,0);
         assert_eq!(said(&address,"k",&json!({}),&never).map_err(|f|f.sentence).as_deref(),Ok("你好，world"));
         served.join().unwrap();
+    }
+    #[test]fn a_list_names_the_models_and_how_much_they_take(){
+        // As Anthropic's Models API gives it.
+        let theirs=json!({"data":[{"type":"model","id":"claude-opus-5-6","display_name":"Claude Opus 5.6","max_input_tokens":1000000,"max_tokens":128000},
+            {"type":"model","id":"small","max_input_tokens":null},{"id":"small","max_input_tokens":8000},{"id":"vendor/model:free","max_input_tokens":409600},
+            {"id":"two words"},{"id":"模型"},{"id":""},{"id":7},{"name":"none"},{"id":"tiny","max_input_tokens":999},{"id":"huge","max_input_tokens":99999999u64},
+            {"id":"odd","max_input_tokens":"many"}],"has_more":false,"first_id":"a","last_id":"b"});
+        assert_eq!(json!(listed(theirs.to_string().as_bytes())),json!([{"id":"claude-opus-5-6","context":1000000},{"id":"small"},{"id":"vendor/model:free","context":409600},
+            {"id":"tiny"},{"id":"huge"},{"id":"odd"}]));
+        // As the services after OpenAI give it: the names, and nothing about how much.
+        assert_eq!(json!(listed(br#"{"object":"list","data":[{"id":"gpt-x","object":"model","owned_by":"them"},{"id":"local-35b","object":"model"}]}"#)),
+            json!([{"id":"gpt-x"},{"id":"local-35b"}]));
+        for none in ["","<html><body>Sign in</body></html>","{}","[]",r#"{"data":"none"}"#,r#"{"data":[]}"#,r#"{"models":[{"name":"x"}]}"#,r#"{"data":[{"id":"cut""#]{
+            assert!(listed(none.as_bytes()).is_empty(),"{none}");
+        }
+    }
+    #[test]fn the_models_are_read_with_the_key_where_the_questions_go(){
+        let list=r#"{"data":[{"type":"model","id":"one","display_name":"One","max_input_tokens":200000},{"type":"model","id":"two"}],"has_more":false}"#;
+        let (address,served)=service(vec![format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{list}",list.len()).into_bytes()],0);
+        // The address as the owner may have typed it, with what Claude Code adds by itself.
+        assert_eq!(models("none",&format!(" {address}/v1/ "),"  sk-list-1234  "),Ok(json!({"models":[{"id":"one","context":200000},{"id":"two"}]})));
+        let (head,body)=served.join().unwrap();
+        let head=head.to_ascii_lowercase()+"\r\n";
+        assert!(head.starts_with("get /v1/models?limit=1000 http/1.1\r\n"),"{head}");
+        for line in ["x-api-key: sk-list-1234","authorization: bearer sk-list-1234","anthropic-version: 2023-06-01"]{assert!(head.contains(&format!("\r\n{line}\r\n")),"{line}: {head}");}
+        // Nothing is sent, and nothing was a file.
+        assert!(!head.contains("content-type")&&!head.contains("content-length")&&body.is_null(),"{head}");
+    }
+    #[test]fn a_service_without_a_list_says_so_and_its_words_do_not_show_the_key(){
+        let no=|status:&str,kind:&str,body:&str|vec![format!("HTTP/1.1 {status}\r\ncontent-type: {kind}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",body.len()).into_bytes()];
+        for (status,kind,body,told) in [
+            ("404 Not Found","application/json",r#"{"error":{"message":"Invalid URL (GET /v1/models)","type":"invalid_request_error"}}"#,"没有拿到这家服务的模型列表（HTTP 404）。服务的原话：Invalid URL (GET /v1/models)"),
+            ("404 Not Found","text/html","<html><body>404</body></html>","没有拿到这家服务的模型列表（HTTP 404）。"),
+            ("401 Unauthorized","application/json",r#"{"error":{"message":"Incorrect API key provided: sk-list-1234"}}"#,"没有拿到这家服务的模型列表（HTTP 401）。服务的原话：Incorrect API key provided: ***"),
+            ("200 OK","text/html","<html><body>Welcome</body></html>","没有拿到这家服务的模型列表：它的回答里没有模型。"),
+            ("200 OK","application/json",r#"{"data":[]}"#,"没有拿到这家服务的模型列表：它的回答里没有模型。")]{
+            let (address,served)=service(no(status,kind,body),0);
+            assert_eq!(models("none",&address,"sk-list-1234"),Err(told.into()),"{status} {kind}");
+            served.join().unwrap();
+        }
+        // A key that stands where the words of the service are cut short does not show in part.
+        let long=format!(r#"{{"error":{{"message":"{} sk-list-1234"}}}}"#,"x".repeat(292));
+        let (address,served)=service(no("401 Unauthorized","application/json",&long),0);
+        let told=models("none",&address,"sk-list-1234").unwrap_err();
+        assert!(told.ends_with("x ***")&&!told.contains("sk-l"),"{told}");
+        served.join().unwrap();
+        // A list that has come whole counts, however the connection has ended.
+        let whole=br#"{"data":[{"id":"a"}]}"#;
+        let (address,served)=service(vec![format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n",whole.len()+9).into_bytes(),whole.to_vec()],0);
+        assert_eq!(models("none",&address,"sk-list-1234"),Ok(json!({"models":[{"id":"a"}]})));
+        served.join().unwrap();
+        // An answer that breaks off is no list without models: why, curl says.
+        let cut=b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 500\r\n\r\n{\"data\":[{\"id\":\"a".to_vec();
+        let (address,served)=service(vec![cut],0);
+        let told=models("none",&address,"sk-list-1234").unwrap_err();
+        assert!(told.starts_with("没有拿到这家服务的模型列表：")&&told.contains("curl")&&!told.contains("没有模型"),"{told}");
+        served.join().unwrap();
+        // Nobody is there: why, curl says.
+        let port=TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let gone=models("none",&format!("http://127.0.0.1:{port}"),"sk-list-1234").unwrap_err();
+        assert!(gone.starts_with("没有拿到这家服务的模型列表：")&&gone.contains("curl")&&!gone.contains("sk-list"),"{gone}");
+        // Nothing is asked where the address or the key cannot be one.
+        assert_eq!(models("none","http://192.168.1.20:3000","sk-list-1234"),Err(ADDRESS.into()));
+        assert_eq!(models("none","https://api.example.com","two words"),Err(LETTERS.into()));
     }
 }
