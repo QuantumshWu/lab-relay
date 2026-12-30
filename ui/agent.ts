@@ -57,7 +57,8 @@ class Client{
   custom=""  // The path of a program that the owner has named, or the address of a model service.
   key=""  // The key for that service, typed just now. The PC keeps it, this window does not.
   kept=""  // The address whose key the PC keeps for this robot.
-  unborn?:{kind:string;custom:string;key:string}  // What was chosen for a robot that is not there yet. It stands nowhere but here until the robot is made.
+  // What was chosen for a robot that is not there yet. It stands nowhere but here until the robot is made.
+  unborn?:{kind:string;custom:string;key:string;model:string;context?:number}
   found?:Agent  // The program in use, once the PC has been asked.
   prefs:Preferences
   constructor(readonly role:Role){this.prefs=new Preferences(role)}
@@ -441,8 +442,10 @@ export class AgentPanel{
   private async settings(role:Role){
     if(this.active||this.busy)return
     const c=this[role].fork()
-    // How much the model of a service takes belongs to that model at that address: what a saved robot has there when the dialog opens.
-    const was=c.kind==="api"&&c.kept===c.custom?{custom:c.custom,model:c.prefs.get("api").model,context:c.prefs.get("api").context}:undefined
+    // How much the model of a service takes belongs to that model at that address: what was saved for this robot, made or not, when
+    // the dialog opens.
+    const own=c.kept===c.custom?c.prefs.get("api"):c.unborn?.kind==="api"&&c.unborn.custom===c.custom?c.unborn:undefined
+    const was=c.kind==="api"&&own?{custom:c.custom,model:own.model,context:own.context}:undefined
     const find=(fresh=false)=>c.prefs.find(c.kind==="claude"?c.custom:"",fresh)
     void find()
     const isGui=role==="operator"
@@ -620,7 +623,10 @@ export class AgentPanel{
       await api("saveAssistant",{id:this.selected,...c.value()})
       // The PC keeps the key now, and only for a service: with a program it has dropped the key.
       c.kept=c.kind==="api"?c.custom:"";c.key=""
-    }else if(!isGui)c.unborn={kind:c.kind,custom:c.custom,key:c.key}  // A robot that is not there yet gets it when it is made.
+    }else if(!isGui){
+      // A robot that is not there yet gets it when it is made.
+      const p=c.prefs.get(c.kind);c.unborn={kind:c.kind,custom:c.custom,key:c.key,model:p.model,context:p.context}
+    }
     c.remember();this[role]=c;this.top()
   }
   private async selectMemory(offer?:Review){
