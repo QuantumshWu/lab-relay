@@ -88,7 +88,9 @@ class Delivery:
         async with m.lock:
             if m.quiet or m.answer and not (m.above or m.stands) or m.key not in self.inbox.open or m.gone and not m.card or m.shown==(words,doing) or m.refused>2 or time.monotonic()<m.pause:return
             if m.above:
-                if m.above.key in self.inbox.open:return
+                if m.above.key in self.inbox.open:
+                    m.wants=doing
+                    return
                 await self.joins(m)
             known=True
             for said,at in dict.fromkeys(((words,doing),("",plain or doing))):
@@ -104,15 +106,23 @@ class Delivery:
             m.pause=time.monotonic()+min(30,2**m.failures)
             m.refused+=known
 
+    def takes(self,m):
+        """It goes on in the card of what was said before it. What is to be written down of that."""
+        above,m.above=m.above,None
+        if not above.last:return {}  # That went out without a card.
+        card,m.last=above.end or (above.card,above.last)
+        if card==above.card:m.late,above.late=above.late,False
+        m.stands=[e for e in m.last["body"]["elements"] if e.get("element_id") not in (cards.OPENED,cards.NOTES,cards.ENDED)]  # More comes below it.
+        return {"card":card,"answer":{**m.answer,"stands":m.stands}}
+
     async def joins(self,m):
         """It goes on in the card of what was said before it. What stands there is written down with it first. So whatever becomes of it,
         also in the next run, no card is left saying that something is under way."""
-        above,m.above=m.above,None
-        if not above.last:return  # That went out without a card.
-        card,m.last=above.end or (above.card,above.last)
-        if card==above.card:m.late,above.late=above.late,False
-        m.stands=[e for e in m.last["body"]["elements"] if e.get("element_id")!=cards.ENDED]  # More comes below it.
-        await self.inbox.keep(m,card=card,answer={**m.answer,"stands":m.stands})
+        if values:=self.takes(m):await self.inbox.keep(m,**values)
+
+    def below(self,m):
+        """What waits to go on in the card of this one."""
+        return next((x for x in self.inbox.open.values() if x.above is m),None)
 
     async def forget(self,m,notes=(),ended=None):
         """Nothing more is said in that card. What stands there stays, and below it how it has ended."""
@@ -186,18 +196,33 @@ class Delivery:
         pause=5
         for n in itertools.count():
             linked=self.inbox.linked_up
-            try:
-                async with m.lock:await self.out(m,strict=n<4)
-                break
-            except OSError as e:log.warning("An answer waits for the connection to Feishu: %s",type(e).__name__)
-            except Exception:
-                log.exception("An answer could not be shown")
-                break
-            if time.time()-m.created/1000>KEPT:break
+            async with m.lock:
+                try:
+                    await self.out(m,strict=n<4)
+                    over=True
+                except OSError as e:
+                    log.warning("An answer waits for the connection to Feishu: %s",type(e).__name__)
+                    over=time.time()-m.created/1000>KEPT
+                except Exception:
+                    log.exception("An answer could not be shown")
+                    over=True
+                # With its card still in hand: nothing else writes into it between its answer and its end.
+                if over:
+                    await self.ends(m,failed)
+                    break
             await either(pause,linked)
             pause=5 if linked.is_set() else min(60,pause*2)
-        self.close(m,failed)
         if m.late and m.last:spawn(self.last_word(m))
+
+    async def ends(self,m,failed=False):
+        """Nothing more is to be said to it. What goes on in its card takes the card over in the same moment, in the file too. So a
+        card that says that something is under way belongs to exactly one thing that the next run finds."""
+        more=self.below(m)
+        if not (more and m.last):return self.close(m,failed)  # Nothing goes on, or the answer went out without a card: then that makes its own.
+        async with more.lock:await self.inbox.passes(m,more,self.takes(more) if more.above is m else {})
+        for x in (m,*m.also):spawn(self.unmark(x,failed and x is m))
+        # The last of several cards was made as a finished one. What still goes on there says so at once, now that the card is its own.
+        if more.answer.get("goes_on") and more.answer.get("text") and more.last and cards.finished(more.last):spawn(self.status(more,"",more.wants))
 
     async def last_word(self,m):
         """Feishu takes the changes of a card in the order in which they arrive, and one that was given up can still arrive after
@@ -277,7 +302,11 @@ class Delivery:
         if notes and len(sheets[-1])>=100:sheets.append([])
         sheets[-1]+=notes
         failed=[]
-        try:await self.lay(m,text,sheets,images,failed,end)
+        # Something goes on in this card. Then it is never a finished one on the way: the answer stands there with what that is at.
+        # That is so for the card of the message, which this answer writes again if a break comes. A card that follows it is made
+        # once, and is never made as one that is being written on.
+        going="" if end else getattr(self.below(m),"wants","")
+        try:await self.lay(m,text,sheets,images,failed,end,going)
         except Refused as e:
             # Not as a card. That of the progress must not go on saying that the robot is at it.
             log.warning("Feishu does not take this answer as a card: %s",e.code)
@@ -285,7 +314,7 @@ class Delivery:
             try:await self.send(m,"text",{"text":text[:30000]},"text")
             except Refused:failed.append("回答")
             if m.card:
-                try:await self.show(m,cards.card([*m.stands,*cards.bare("回答没有发出，请重发一次。" if failed else "回答见下方。")],ended=end))
+                try:await self.show(m,cards.card([*m.stands,*cards.bare("回答没有发出，请重发一次。" if failed else "回答见下方。")],doing=going,ended=end))
                 except Refused:pass
         if paper and (made:=await paper):files.append(made)
         for n,(name,kind,key) in enumerate(files):
@@ -295,13 +324,15 @@ class Delivery:
             try:await self.send(m,"text",{"text":"这些没有发出："+"、".join(failed)},"text")
             except Refused:log.warning("Feishu takes nothing for this message")
 
-    async def lay(self,m,text,sheets,images,failed,end=""):
-        """The first sheet is the card of the message, the others follow it. Below the last one stands how it has ended."""
-        try:await self.show(m,cards.card(sheets[0],cards.brief(text),ended=end*(len(sheets)==1)),True)
+    async def lay(self,m,text,sheets,images,failed,end="",going=""):
+        """The first sheet is the card of the message, the others follow it. Below the last one stands how it has ended. `going`:
+        what the work is at that goes on in it, if it is one card."""
+        m.end=None  # An earlier attempt may have needed more cards than this one.
+        try:await self.show(m,cards.card(sheets[0],cards.brief(text),going*(len(sheets)==1),end*(len(sheets)==1)),True)
         except Refused as e:
             log.warning("Feishu does not take this answer as it is formatted: %s",e.code)
             sheets=[[*m.stands,*cards.bare(text),*(cards.picture(key,name) for name,_,key in images)]]
-            await self.show(m,cards.card(sheets[0],cards.brief(text),ended=end),True)
+            await self.show(m,cards.card(sheets[0],cards.brief(text),going,end),True)
         for n,sheet in enumerate(sheets[1:],2):
             payload=cards.card(sheet,ended=end*(n==len(sheets)))
             try:m.end=await self.send(m,"interactive",payload,f"card{n}"),payload

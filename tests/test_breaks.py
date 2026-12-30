@@ -36,12 +36,16 @@ async def goes_on():
         d=None
         async def begins(text,answer,task,*others):
             nonlocal d
-            m=p.say(text);d=d or await p.desk();d.begun(await d.next(text=text));d.done(answer,open=[*others,task]);await r.shows(m,f"{answer}\n{GOING}");return m
+            m=p.say(text);d=d or await p.desk();d.begun(await d.next(text=text));d.done(answer,open=[*others,task]);await r.shows(m,f"{answer}\n{GOING}")
+            assert r.open_all_along(m),"the card of an answer after which something goes on has stood there as a finished one on the way"
+            await until(lambda:r.handed(m),5,"the card to belong to what goes on after the answer")  # A break from here on goes on in this card.
+            return m
         async def stands(m,*lines):
             try:await until(lambda:[r.words(x) for x in r.answers(m)]==["\n".join(lines)] and r.finished(m),10)
             except AssertionError:raise AssertionError(f"one card should say {lines}, there is {[r.words(x) for x in r.answers(m)]}") from None
         m=await begins("扫描","还在扫。","a");x=p.say("到哪了");d.begun(await d.next(text="到哪了"));d.done("一半了。",open=["a"]);await stands(x,"一半了。");await r.shows(m,GOING)
         d.begun(task="a");d.step("Bash","画图");await r.shows(m,"还在扫。\n正在运行命令（画图）");d.text("扫完");await r.shows(m,"还在扫。\n扫完");d.done("扫完了，在拟合。",open=["b"]);await r.shows(m,"还在扫。\n扫完了，在拟合。\n"+GOING)
+        assert r.open_all_along(m),"the card has stood there as a finished one between two things that went on in it"
         d.begun(task="b");d.done("拟合好了。");await stands(m,"还在扫。","扫完了，在拟合。","拟合好了。");await stands(x,"一半了。")
         m=await begins("再来","在做。","c");x=p.say("不做了");d.begun(await d.next(text="不做了"));d.done("停了。");await stands(x,"停了。");await stands(m,"在做。")
         w=await begins("看着温度","在看。","w");m=await begins("也扫描","也在扫。","s","w");d.begun(task="s");d.done("也扫完了。",open=["w"]);await stands(m,"也在扫。","也扫完了。");d.begun();d.done("31 度了。",open=["w"]);await r.shows(w,"在看。\n31 度了。\n"+GOING)
@@ -59,6 +63,51 @@ async def goes_on():
         for _ in range(3):d.gone("out of memory");d=await p.desk();await d.next(text="刚才中断过");d.begun(task="again");d.done("",open=["k"])
         d.gone("out of memory");await stands(m,"开始了。",CUT);same(r.light(m),("red","🔴 没有完成"));d=None
         m=await begins("没说完","也在算。","h");d.begun(task="h");d.done("算好了。");await stands(m,"也在算。","算好了。");await r.kill();d=None;await r.start();await r.connect();await asyncio.sleep(1.5);await stands(m,"也在算。","算好了。")
+        # The power is cut while the files of such an answer still go out. Its card says by then that the work goes on, and it is not left like that.
+        p.write("data.csv",b"1,2\n");m=p.say("带文件");d=await p.desk();d.begun(await d.next(text="带文件"));await r.shows(m,"正在思考");same(await d.reply(files=["data.csv"]),"会和这一轮的回答一起发出。")
+        r.feishu.fail(r"im/v1/messages/[^/]+/reply$",code=0,drop="before",delay=3);d.done("在导出。",open=["x"]);await r.shows(m,"在导出。\n"+GOING);await r.kill();r.feishu.faults.clear()
+        await r.start();await r.connect();await again(m,"导出完了。")
+        try:await until(lambda:[r.words(x) for x in r.answers(m,"interactive")]==["在导出。","导出完了。"] and r.finished(m) and r.finished(m,1) and len(r.answers(m,"file"))==1,15)
+        except AssertionError:raise AssertionError(f"the card of the answer should be finished, with what came after the break below it; there is {[r.words(x) for x in r.answers(m)]}, finished: {r.finished(m)}") from None
+        # The same with an answer of several cards. Those that follow the first are made once and never written again by the answer,
+        # so none of them is made as one that is being written on: it would be left like that.
+        LONG="$$x^2$$\n\n"+"\n\n".join(f"第 {i} 句。"*200 for i in range(14))
+        def said(m):return [r.words(x) for x in r.answers(m,"interactive")]
+        def over(m):return all(r.finished(m,n) for n in range(len(said(m))))
+        m=p.say("长的");d.begun(await d.next(text="长的"));await r.shows(m,"正在思考");r.feishu.fail(r"im/v1/files$",times=9,code=0,drop="before",delay=3)
+        d.done(LONG,open=["y"]);await until(lambda:len(said(m))==2,15,"the second card of a long answer");await asyncio.sleep(.5);await r.kill();r.feishu.faults.clear()
+        await r.start();await r.connect();await again(m,"长的也完了。")
+        try:await until(lambda:len(c:=said(m))==3 and "第 13 句" in c[1] and c[2]=="长的也完了。" and over(m),15)
+        except AssertionError:raise AssertionError(f"every card of the long answer should be a finished one, with what came after the break in one of its own; finished: {[r.finished(m,n) for n in range(len(said(m)))]}, the last says {said(m)[-1][-30:]!r}") from None
+        # The robot is stopped while a later answer in a card still goes out, with more to come after it. The answer stays as it
+        # went out, with its pictures, and what comes after it stands below it in the next run.
+        from PIL import Image
+        def pictures(m):return [e["alt"]["content"] for e in json.loads(r.answers(m,"interactive")[0]["body"]["content"])["body"]["elements"] if e["tag"]=="img"]
+        def whole(m):return len(c:=said(m))==3 and len(pictures(m))==2 and "第 0 句" not in c[0] and "第 0 句" in c[1] and "第 13 句" in c[2]
+        Image.new("RGB",(50,50),"red").save(b:=io.BytesIO(),"PNG");p.write("a.png",b.getvalue())
+        m=await begins("两轮","第一轮。","u");d.begun(task="u");await asyncio.sleep(1);r.feishu.fail(r"im/v1/files$",code=0,drop="before",delay=2)
+        d.done("![图](a.png)\n\n"+LONG,open=["v"]);await until(lambda:len(said(m))==3,15,"the cards of the second answer");await asyncio.sleep(.3);await r.stop()
+        assert whole(m),f"an answer that had gone out was written again without its pictures when the robot was stopped: pictures {pictures(m)}, cards begin with {[c[:12] for c in said(m)]}"
+        await r.start();await r.connect();await again(m,"第三轮完了。")
+        try:await until(lambda:whole(m) and said(m)[2].endswith("第三轮完了。") and over(m),15)
+        except AssertionError:raise AssertionError(f"what came after the stop should stand below the answer, in its last card; pictures {pictures(m)}, finished: {[r.finished(m,n) for n in range(len(said(m)))]}, the last says {said(m)[-1][-30:]!r}") from None
+
+
+@case
+async def one_write():
+    """What becomes of two lines of the robot's file in one step is there whole, or not at all. A card passes like that from an answer to what goes on after it."""
+    import inbox
+    folder=Path(tempfile.mkdtemp());s=inbox.Store(folder/"inbox.sqlite3")
+    try:
+        for name in "ab":s.do("insert into marks values(?,1)",name).result()
+        s.all([("update marks set at=2 where name=?",("a",)),("update marks set at=2 where name=?",("b",))]).result()
+        same(s.do("select name,at from marks order by name").result(),[("a",2),("b",2)])
+        logging.disable(logging.CRITICAL)
+        try:s.all([("update marks set at=3 where name=?",("a",)),("update nothing set at=3",())]).result()
+        finally:logging.disable(logging.NOTSET)
+        same(s.do("select name,at from marks order by name").result(),[("a",2),("b",2)])
+    finally:
+        s.pool.submit(s.db.close).result();s.pool.shutdown();shutil.rmtree(folder,ignore_errors=True)
 
 
 @case
@@ -95,6 +144,31 @@ async def together():
 
 
 @case
+async def not_as_cards():
+    """Feishu does not take an answer as the cards that it should be, and something goes on after it. That shows in the card that the answer has in the end, or in one of its own if it has none, and no card is left saying so when all is over."""
+    async with robot() as r:
+        LONG="\n\n".join(f"第 {i} 句。"*200 for i in range(14));GOING="后台还在做"
+        def said(m):return [r.words(x) for x in r.answers(m,"interactive")]
+        def over(m):return all(r.finished(m,n) for n in range(len(said(m))))
+        # Two cards are out and a file after them is not. At the second attempt Feishu takes the first card only as plain words:
+        # that is one card then, and what goes on belongs into it, not into the second card of the first attempt.
+        p=r.person("a");p.write("d.csv",b"1,2\n");m,d,l=await p.begin("长");d.begun(l);await r.shows(m,"正在思考");await d.reply(files=["d.csv"])
+        lost=r.feishu.fail(r"/reply$",times=6,code=0,drop="before",body=r'"msg_type":\s*"file"');r.feishu.fail(r"im/v1/messages/[^/]+$",method="PATCH",code=230099,after=lost)
+        d.done(LONG,open=["x"]);await until(lambda:r.answers(m,"file"),60,"the answer to go out at the second attempt");same(len(said(m)),2)
+        try:await until(lambda:GOING in said(m)[0] and not r.finished(m) and r.finished(m,1),10)
+        except AssertionError:raise AssertionError(f"what goes on should stand in the first card, which is the whole answer now; finished: {[r.finished(m,n) for n in range(2)]}, they end with {[c[-12:] for c in said(m)]}") from None
+        d.begun(task="x");d.done("都完了。")
+        try:await until(lambda:said(m)[0].endswith("都完了。") and over(m),10)
+        except AssertionError:raise AssertionError(f"every card should be a finished one in the end; finished: {[r.finished(m,n) for n in range(2)]}, they end with {[c[-12:] for c in said(m)]}") from None
+        # Feishu takes an answer only as text, and its message has no card yet. What goes on shows in a card of its own.
+        p=r.person("b");m=p.say("快");r.feishu.fail(r"/reply$",times=2,code=230099);d=await p.desk();d.begun(await d.next())
+        await until(lambda:not any(f["times"]>0 for f in r.feishu.faults),20,"no card for the progress");r.feishu.fail(r"/reply$",times=2,code=230099);d.done("好。",open=["x"])
+        try:await until(lambda:[x["msg_type"] for x in r.answers(m)]==["text","interactive"] and GOING in said(m)[0] and not r.finished(m),10)
+        except AssertionError:raise AssertionError(f"what goes on after an answer without a card should show in a card of its own; there is {[(x['msg_type'],r.words(x)[:20]) for x in r.answers(m)]}") from None
+        d.begun(task="x");d.done("完了。");await until(lambda:said(m)==["完了。"] and over(m),10,"its result in that card")
+
+
+@case
 async def goal():
     """Claude Code goes on by itself until its goal is reached. Every round is reported in the card of the message that began it. The card says what the goal is, what the brain has set out to do and what it has kept, and at a glance how things stand and how they have ended."""
     async with robot("talk=3") as r:
@@ -110,6 +184,7 @@ async def goal():
         await r.shows(m,"先看相机。\n目标：阵列恢复\n✓ 复查相机　▶ 验证闪烁　○ 阵列复测\n正在运行命令（拍一组）");same(r.light(m)[0],"green")
         d.up(on="kept",where="共享经验",title="MOT 判据");await r.shows(m,"已记住（共享经验）：MOT 判据\n正在运行命令")
         d.done("第一轮：还没有。",open=["goal"]);d.begun(task="goal");await r.shows(m,"先看相机。\n第一轮：还没有。\n已记住（共享经验）：MOT 判据\n目标：阵列恢复\n✓ 复查相机　▶ 验证闪烁　○ 阵列复测\n")
+        assert r.open_all_along(m),"the card has stood there as a finished one between two rounds for the goal"
         d.up(on="list",tasks=[{"what":"复查相机","state":"completed"},{"what":"验证闪烁","state":"completed"},{"what":"阵列复测","state":"completed"}])
         d.goal("",why="met",reason="the array is back");d.done("第二轮：阵列恢复了。");await stands(m,("grey","⚪ 目标已达到"),"先看相机。","第一轮：还没有。","已记住（共享经验）：MOT 判据","第二轮：阵列恢复了。","目标：阵列恢复")
         assert re.search(r"^⚪ 目标已达到 · \d\d:\d\d$",raw(m,cards.ENDED)),raw(m,cards.ENDED)

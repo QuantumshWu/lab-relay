@@ -1,4 +1,4 @@
-# LabTwin 2.2.0
+# LabTwin 2.2.1
 
 **[下载 LabTwin.exe · Windows x64](https://github.com/QuantumshWu/lab-relay/releases/latest/download/LabTwin.exe)**　**[下载 LabTwin-macos.zip · macOS 14 以上](https://github.com/QuantumshWu/lab-relay/releases/latest/download/LabTwin-macos.zip)**
 

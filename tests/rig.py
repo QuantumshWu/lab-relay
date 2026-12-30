@@ -3,7 +3,7 @@
 Made up are Feishu (made_up_feishu.py), the desktop program (Rig), the brain (Desk), which says exactly what a test has it say, and worker.py with
 its folders (Rig.folders). Unix sockets are TCP here, and the signal with which Docker ends a container is a line on stdin. So it runs on Windows too.
 """
-import base64,hashlib,importlib,io,json,re,signal,socket,threading
+import base64,hashlib,importlib,io,json,re,signal,socket,sqlite3,threading
 from pathlib import PurePosixPath
 from common import *
 import cards
@@ -198,6 +198,18 @@ class Rig:
         return (e["text"].get("text_color"),re.sub(r" · (更新于 )?\d\d:\d\d$","",e["text"]["content"])) if e else (None,"")
     def card(self,mid,n=0):return self.words(found[n]) if len(found:=self.answers(mid,"interactive"))>n else ""
     def finished(self,mid,n=0):return len(found:=self.answers(mid,"interactive"))>n and cards.finished(json.loads(found[n]["body"]["content"]))
+    def open_all_along(self,mid,n=0):
+        """Whether the card of a message has been one that is written on ever since it is there, and never a finished one on the way."""
+        if len(found:=self.answers(mid,"interactive"))<=n:return False
+        return not any(cards.finished(json.loads(c)) for c in (found[n].get("first") or found[n]["body"]["content"],*found[n].get("changes",())))
+    def handed(self,mid):
+        """Whether the card of a message has passed, in the robot's file, from its answer to what goes on after it. A break that
+        comes before that finds the answer, and one that comes after it finds what goes on."""
+        try:
+            with contextlib.closing(sqlite3.connect((self.folder/"labtwin-inbox.sqlite3").as_uri()+"?mode=ro",uri=True,timeout=5)) as db:
+                rows=dict(db.execute("select mid,card from messages where open=1 and (mid=? or mid like ?)",(mid,mid+"#%")))
+        except sqlite3.Error:return False  # It is being written.
+        return mid not in rows and any(rows.values())
     def marks(self,mid):return [k for m,k in [*self.feishu.reactions.values()] if m==mid]
     async def shows(self,mid,text,seconds=10):
         """The card of a message, while there is no answer yet."""

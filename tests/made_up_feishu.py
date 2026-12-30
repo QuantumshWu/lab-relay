@@ -194,9 +194,11 @@ class Feishu:
     def edit(self,mid,text):self.messages[mid].update(body={"content":dump({"text":text})},updated=True,update_time=str(int(time.time()*1000)))
     def take_back(self,mid):self.messages[mid]["deleted"]=True
 
-    def fail(self,path,times=1,*,method="",status=400,code=99991400,text="made-up trouble",headers=None,drop="",delay=0):
-        """The next calls whose path matches go wrong: with a no, or (drop "before"/"after" it is done) without an answer."""
-        self.faults.append({"path":path,"times":times,"method":method,"status":status,"code":code,"text":text,"headers":headers or {},"drop":drop,"delay":delay})
+    def fail(self,path,times=1,*,method="",body="",after=None,status=400,code=99991400,text="made-up trouble",headers=None,drop="",delay=0):
+        """The next calls whose path matches go wrong: with a no, or (drop "before"/"after" it is done) without an answer. `body`:
+        only those that say this. `after`: only when that trouble, which this gave back, is over."""
+        self.faults.append(f:={"path":path,"times":times,"method":method,"body":body,"after":after,"status":status,"code":code,"text":text,"headers":headers or {},"drop":drop,"delay":delay})
+        return f
 
     # Calls
 
@@ -207,6 +209,7 @@ class Feishu:
         with self.lock:
             self.log.append((time.monotonic(),h.command,path))
             for f in self.faults:
+                if f.get("after") and f["after"]["times"]>0 or f.get("body") and not re.search(f["body"],data.decode("utf8","replace")):continue
                 if f["times"]>0 and re.search(f["path"],path) and f["method"] in("",h.command):f["times"]-=1;fault=f;break
         if fault:
             time.sleep(fault["delay"])
@@ -274,7 +277,7 @@ class Feishu:
         if body.get("uuid"):self.once[body["uuid"]]=row["message_id"]
         return row
 
-    def change(self,_,body,mid):row=self.find(mid);row.update(body={"content":body["content"]},updated=True);row.setdefault("changes",[]).append(body["content"]);return {}
+    def change(self,_,body,mid):row=self.find(mid);row.setdefault("first",row["body"]["content"]);row.update(body={"content":body["content"]},updated=True);row.setdefault("changes",[]).append(body["content"]);return {}
     def erase(self,_,body,mid):self.find(mid)["deleted"]=True;return {}
     def one(self,_,body,mid):row=self.find(mid);return {"items":[row,*row.get("inside",[])]}
     def react(self,_,body,mid):self.find(mid);key=new("r");self.reactions[key]=mid,body["reaction_type"]["emoji_type"];return {"reaction_id":key}
