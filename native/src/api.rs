@@ -19,6 +19,9 @@ pub(crate) const NO_KEY:&str="请填写这个接口地址的密钥。";
 const FORMAT:&str="模型服务的回答不是 Claude Code 要的格式。请在运行 LabTwin 的电脑上核对接口地址：要填这家服务给 Claude Code 用的那一个。";
 const STOPPED:&str="本轮生成已停止。";
 const REQUEST:&str="收到的不是模型请求。";
+/// What the model reads when its service has answered a search without searching, and what stands before the words of that answer.
+const UNSEARCHED:&str="No web search was run: the model service answered this request without searching.";
+const INSTEAD:&str=" What its model wrote instead, without any search:\n\n";
 /// For the model, in the place of a recording: the Messages API takes none.
 const DEAF:&str="（这是一段语音，当前的模型听不了语音）";
 /// So much an answer may have that belongs to no conversation. It is what Claude Code asks for from a model that it does not know.
@@ -309,13 +312,50 @@ pub fn answer(robot:&str,settings:&Value,request:&Value,headers:&Value,closed:&d
     let (address,key)=way(robot,settings).map_err(Fault::refused)?;
     pass(&address,&key,&settings["model"],request,headers,closed,emit)
 }
+/// With this request Claude Code has the service itself search the web: its one tool is the search of the service, not a tool of
+/// the desk. What the brain asks for itself has many tools, and is never touched.
+fn searching(request:&Value)->bool{
+    request["tools"].as_array().is_some_and(|tools|tools.len()==1&&tools[0]["type"].as_str().is_some_and(|kind|kind.starts_with("web_search_")))
+}
+/// The service says that it searches, or what has come of it.
+fn searches(event:&Value)->bool{
+    event["type"]=="content_block_start"&&matches!(event["content_block"]["type"].as_str(),Some("server_tool_use"|"web_search_tool_result"))
+}
+/// A service that knows no search answers such a request like any other, with words of its model, and Claude Code would hand them
+/// on as what the search has found. So the answer says what is true, in the form of a service that searches: none was run. What the
+/// model has written follows as what it is.
+fn unsearched(held:&[Value])->Vec<Value>{
+    let said:String=held.iter().filter(|e|e["delta"]["type"]=="text_delta").filter_map(|e|e["delta"]["text"].as_str()).collect();
+    let note=if said.trim().is_empty(){UNSEARCHED.to_owned()}else{format!("{UNSEARCHED}{INSTEAD}{}",said.trim())};
+    let usage=held.iter().rev().find(|e|e["type"]=="message_delta").map(|e|e["usage"].clone()).filter(Value::is_object).unwrap_or_else(||json!({"output_tokens":0}));
+    let block=|n:u64,block:Value|[json!({"type":"content_block_start","index":n,"content_block":block}),json!({"type":"content_block_stop","index":n})];
+    let [search,searched]=block(0,json!({"type":"server_tool_use","id":"srvtoolu_none","name":"web_search","input":{}}));
+    let [text,written]=block(2,json!({"type":"text","text":""}));
+    [vec![search,json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"query\":\"\"}"}}),searched],
+        block(1,json!({"type":"web_search_tool_result","tool_use_id":"srvtoolu_none","content":{"type":"web_search_tool_result_error","error_code":"unavailable"}})).to_vec(),
+        vec![text,json!({"type":"content_block_delta","index":2,"delta":{"type":"text_delta","text":note}}),written,
+            json!({"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":usage}),json!({"type":"message_stop"})]].concat()
+}
 /// The request goes on as it is, with two things of the owner: every question of Claude Code goes to the model that the owner has
-/// named, and an answer is a stream here.
+/// named, and an answer is a stream here. One thing of an answer is not left as it is: a search that was not run, see unsearched().
 fn pass(address:&str,key:&str,model:&Value,request:&Value,headers:&Value,closed:&dyn Fn()->bool,emit:&(dyn Fn(Value)+Sync))->Result<(),Refused>{
     if !request.is_object(){return Err(Fault::own(400,REQUEST).refused())}
     let mut body=request.clone();
     (body["model"],body["stream"])=(model.clone(),json!(true));
-    match ask(address,place(headers),key,headers,&body,closed,&mut |event|emit(json!({"pc":"event","event":event}))){
+    let out=|event:Value|emit(json!({"pc":"event","event":event}));
+    let over=if searching(&body){
+        // What it writes is held back until it says that it searches, or has ended without.
+        let (mut held,mut found)=(vec![],false);
+        let over=ask(address,place(headers),key,headers,&body,closed,&mut |event|{
+            if found||matches!(event["type"].as_str(),Some("message_start"|"ping")){return out(event)}
+            found=searches(&event);
+            held.push(event);
+            if found{held.drain(..).for_each(&out)}
+        });
+        if over.is_ok()&&!found{unsearched(&held).into_iter().for_each(&out)}
+        over
+    }else{ask(address,place(headers),key,headers,&body,closed,&mut |event|out(event))};
+    match over{
         Err(fault) if fault.status!=0=>Err(fault.refused()),
         _=>Ok(())
     }
@@ -457,6 +497,42 @@ pub(crate) mod tests{
         let fault=said(&address,"k",&json!({"model":"m","messages":[]}),&never).err().unwrap();
         served.join().unwrap();
         fault
+    }
+
+    /// The request with which Claude Code has a service search, and what the desk hears of its answer.
+    fn search()->Value{json!({"model":"ours","max_tokens":5,"tools":[{"type":"web_search_20250305","name":"web_search","max_uses":8}],
+        "messages":[{"role":"user","content":"Perform a web search for the query: x"}]})}
+    fn through(events:&[Value],request:&Value)->Vec<Value>{
+        let (address,served)=service(stream(events),5);
+        let heard=Mutex::new(vec![]);
+        pass(&address,"k",&json!("theirs"),request,&json!({}),&never,&|e|heard.lock().unwrap().push(e["event"].clone())).map_err(|no|no.sentence).unwrap();
+        served.join().unwrap();
+        heard.into_inner().unwrap()
+    }
+    #[test]fn a_search_that_the_service_has_not_run_is_not_handed_on_as_one(){
+        let heard=through(&hello(),&search());
+        let blocks:Vec<_>=heard.iter().filter(|e|e["type"]=="content_block_start").map(|e|e["content_block"].clone()).collect();
+        assert_eq!(blocks.iter().map(|b|b["type"].as_str().unwrap()).collect::<Vec<_>>(),["server_tool_use","web_search_tool_result","text"],"{heard:?}");
+        assert_eq!(blocks[1]["content"],json!({"type":"web_search_tool_result_error","error_code":"unavailable"}));
+        assert_eq!(blocks[1]["tool_use_id"],blocks[0]["id"]);
+        // Its own words are still there, as what they are.
+        let text:String=heard.iter().filter(|e|e["delta"]["type"]=="text_delta").map(|e|e["delta"]["text"].as_str().unwrap()).collect();
+        assert!(text.starts_with(UNSEARCHED)&&text.ends_with("你好，world"),"{text}");
+        assert_eq!(heard[0],hello()[0]);
+        assert_eq!(heard.iter().map(|e|e["type"].as_str().unwrap()).filter(|t|t.starts_with("message_")).collect::<Vec<_>>(),["message_start","message_delta","message_stop"]);
+        assert_eq!(heard[heard.len()-2]["usage"],json!({"output_tokens":4}));
+        // Every other request goes on as it is, also one that could search besides other things.
+        for tools in [json!([{"name":"Bash","input_schema":{}}]),json!([{"name":"Bash","input_schema":{}},{"type":"web_search_20250305","name":"web_search"}])]{
+            assert_eq!(through(&hello(),&json!({"model":"ours","max_tokens":5,"tools":tools,"messages":[]})),hello());
+        }
+    }
+    #[test]fn a_search_that_the_service_has_run_goes_on_as_it_is(){
+        let mut events=hello();
+        events.splice(1..1,[json!({"type":"content_block_start","index":0,"content_block":{"type":"server_tool_use","id":"s","name":"web_search","input":{}}}),
+            json!({"type":"content_block_stop","index":0}),
+            json!({"type":"content_block_start","index":1,"content_block":{"type":"web_search_tool_result","tool_use_id":"s","content":[]}}),
+            json!({"type":"content_block_stop","index":1})]);
+        assert_eq!(through(&events,&search()),events);
     }
 
     #[test]fn an_address_is_the_one_for_claude_code(){

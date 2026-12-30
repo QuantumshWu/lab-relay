@@ -40,6 +40,7 @@ class Robot:
         self.delivery=Delivery(self.feishu,self.inbox,Paper(self.program))
         self.rooms=Rooms(self)
         self.talks=Talks(self)
+        self.program.settle=lambda n,within:spawn(self.talks.settle(n,within))
         self.began=False
 
     # --- Who may do what ---

@@ -59,6 +59,7 @@ class Program:
         self.links=0  # Connections so far. What one of them has cut off is nobody's fault.
         self.lost=time.monotonic()
         self.source=""  # What answers: the subscription of "codex" or of "claude", or a model service with a key, "api".
+        self.settle=None  # What the robot does before another model answers. It gets the number to say "settled" with, and its seconds.
 
     async def listen(self):
         os.makedirs(os.path.dirname(SOCKET),exist_ok=True)
@@ -103,6 +104,7 @@ class Program:
         desk=self.desks.get(line.get("desk"))
         if "id" in line:self.asked.settle(line)
         elif "source" in line:self.source=line["source"]
+        elif "settle" in line:self.settle and self.settle(line["settle"],line.get("within") or 0)
         elif desk and "gone" in line:desk.over(str(line["gone"] or ""))
         elif desk:desk.heard(line["line"])
 

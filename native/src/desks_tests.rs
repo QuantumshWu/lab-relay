@@ -169,6 +169,36 @@ impl Service{
     });
 }
 
+#[test] fn another_model_answers_when_the_robot_has_settled_for_it(){
+    let robot=Robot::new();
+    let choice=|model:&str,effort:&str|fs::write(robot.dir.join("assistant.json"),json!({"kind":"claude","custom":"","settings":{"model":model,"effort":effort}}).to_string()).unwrap();
+    let held=|desks:&Arc<Desks>|lock(&desks.choice).text.as_deref().map(|text|model(text)[2].clone());
+    choice("one","high");
+    let desks=Desks::at("no-such-robot",robot.dir.clone());
+    assert_eq!(held(&desks),Some(json!("one")));
+    // There is no robot that could be asked.
+    choice("two","high");
+    wait("it goes on with the other model",||held(&desks)==Some(json!("two")));
+    let service=Service::link(&desks,&[]);
+    // The same model with other settings.
+    choice("two","low");
+    wait("it has the other settings",||lock(&desks.choice).text==workspace::written(&robot.dir));
+    // Another model: the robot is asked first, and the one so far answers until it is done.
+    choice("three","low");
+    assert_eq!(service.hear(),json!({"settle":1,"within":SETTLE.as_secs()}));
+    thread::sleep(Duration::from_millis(1500));
+    assert_eq!(held(&desks),Some(json!("two")));
+    service.say(json!({"id":7,"do":"settled","n":1}));
+    assert_eq!(service.hear(),json!({"id":7,"ok":{}}));
+    assert_eq!(held(&desks),Some(json!("three")));
+    // A robot that does not say so is not waited for any longer than that.
+    choice("four","low");
+    assert_eq!(service.hear(),json!({"settle":2,"within":SETTLE.as_secs()}));
+    let start=Instant::now();
+    wait("it goes on without the robot",||held(&desks)==Some(json!("four")));
+    assert!(start.elapsed()>=SETTLE-Duration::from_secs(2),"{:?}",start.elapsed());
+}
+
 /// A robot in the real Docker, with volumes of its own that go with it.
 struct Trial{desks:Arc<Desks>,robot:Robot}
 impl Trial{

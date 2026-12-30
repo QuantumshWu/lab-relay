@@ -501,3 +501,21 @@ fn a_model_service_has_its_key_sealed_with_the_robot_and_for_its_address_only(){
     assert!(!read(&dir.join("assistant.json")).unwrap().contains("key"));
     assert_eq!(key(there),None);
 }
+#[test]
+fn the_process_that_holds_a_choice_goes_on_with_it_and_with_its_key(){
+    let t=TestHome::new();
+    t.create("lab");
+    let dir=t.0.join("lab");
+    let (one,two)=("https://one.example.com","https://two.example.com");
+    let key=|address:&str|sealed(&dir,address).map(|k|crate::api::unseal(&k).unwrap());
+    let asked=||{let c=chosen(&dir).unwrap().unwrap();(c["custom"].as_str().unwrap().to_owned(),c["settings"]["model"].as_str().unwrap().to_owned())};
+    choose(&dir,"api",one,&json!({"model":"first"}),"sk-first-key").unwrap();
+    hold(&dir,written(&dir).unwrap());
+    choose(&dir,"api",two,&json!({"model":"second"}),"sk-second-key").unwrap();
+    // The file names another service. This process still asks the first one, and with the key of that one.
+    assert_eq!(asked(),(one.to_owned(),"first".to_owned()));
+    assert_eq!((key(one).as_deref(),key(two)),(Some("sk-first-key"),None));
+    hold(&dir,written(&dir).unwrap());
+    assert_eq!(asked(),(two.to_owned(),"second".to_owned()));
+    assert_eq!((key(one),key(two).as_deref()),(None,Some("sk-second-key")));
+}

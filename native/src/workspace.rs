@@ -766,10 +766,23 @@ fn summary(dir:&Path,mut p:Value) -> Value {
 /// Store only which CLI to launch, or which model service to ask and its key, sealed. This file is never mounted into Docker,
 /// never published, and is excluded from knowledge exports.
 pub fn assistant(id:&str)->Res<Option<Value>>{chosen(&path_for(id)?)}
+/// The process that serves a robot goes on with the choice it has until the robot has settled for a new one (desks.rs). For that
+/// process the choice is this text, and not yet what the file says.
+static HELD:std::sync::Mutex<BTreeMap<PathBuf,String>>=std::sync::Mutex::new(BTreeMap::new());
+pub fn hold(dir:&Path,choice:String){HELD.lock().unwrap_or_else(|e|e.into_inner()).insert(dir.to_owned(),choice);}
+fn held(dir:&Path)->Option<String>{HELD.lock().unwrap_or_else(|e|e.into_inner()).get(dir).cloned()}
+/// The choice as the file has it. None: there is none that can be read.
+pub fn written(dir:&Path)->Option<String>{read(&child(dir,"assistant.json").ok()?).ok()}
 fn chosen(dir:&Path)->Res<Option<Value>>{
-    let path=child(dir,"assistant.json")?;
-    if !path.try_exists().map_err(io_error)?{return Ok(None)}
-    let data:Value=serde_json::from_str(&read(&path)?).map_err(|_|"请在本机重新选择助手。")?;
+    let text=match held(dir){
+        Some(text)=>text,
+        None=>{
+            let path=child(dir,"assistant.json")?;
+            if !path.try_exists().map_err(io_error)?{return Ok(None)}
+            read(&path)?
+        }
+    };
+    let data:Value=serde_json::from_str(&text).map_err(|_|"请在本机重新选择助手。")?;
     if !matches!(data["kind"].as_str(),Some("codex"|"claude"|"api"))||!data["custom"].is_string(){
         return Err("助手选择记录不完整。".into())
     }
@@ -785,7 +798,7 @@ pub fn model_key(id:&str,address:&str)->Res<String>{
 }
 /// As it is kept. A key belongs to its address: it is sent there with every request, and nowhere else.
 fn sealed(dir:&Path,address:&str)->Option<String>{
-    let kept:Value=serde_json::from_str(&read(&child(dir,"assistant.json").ok()?).ok()?).ok()?;
+    let kept:Value=serde_json::from_str(&held(dir).or_else(||written(dir))?).ok()?;
     if kept["kind"]!="api"||kept["custom"]!=address{return None}
     kept["key"].as_str().filter(|k|!k.is_empty()).map(str::to_owned)
 }

@@ -341,6 +341,21 @@ async def places():
 
 
 @case
+async def settles():
+    """Before another model answers, the one so far tidies up the long conversations that are at rest, and the PC is told when that is over, however it has ended. Without a long one it is told at once, and it is not kept waiting longer than it has said."""
+    async with robot() as r:
+        p,q=r.person("long"),r.person("short");(m,d,l),(n,e,k)=await p.begin(),await q.begin();d.begun(l);e.begun(k);d.done("好。",size=200_001);e.done("好。",size=200_000);await r.says(m,"好。");await r.says(n,"好。")
+        r.send({"settle":1,"within":30});same(await d.next("compact"),{"do":"compact"});await e.quiet(.5);same(r.settled,[])
+        d.up(on="compacting",over=False);d.begun({"n":[]});d.up(on="compacting",over=True);await until(lambda:r.settled==[1],5,"the robot says that it has settled");d.done("",size=0)
+        r.send({"settle":2,"within":30});await until(lambda:r.settled==[1,2],5,"it has settled at once");await d.quiet(.5)
+        x=p.say("再来");l=await d.next(text="再来");d.begun(l);d.done("行。",size=300_000);await r.says(x,"行。")
+        r.send({"settle":3,"within":1});await d.next("compact");began=time.monotonic();await until(lambda:r.settled==[1,2,3],5,"it does not wait any longer");assert time.monotonic()-began>.8
+        # The model so far does not answer: there is nothing to wait for.
+        x=p.say("三");l=await d.next(text="三");d.begun(l);d.done("好的。",size=300_000);await r.says(x,"好的。")
+        r.send({"settle":4,"within":30});await d.next("compact");d.up(on="compacting",over=False);d.up(on="away",why="other",text="连不上");await until(lambda:r.settled==[1,2,3,4],5,"it goes on without the model")
+
+
+@case
 async def compact():
     """A desk at rest with a long conversation has it summarized first, and nobody hears of that, even if it fails. It ends after another rest, that of a short one at once."""
     async with robot("talk.REST=3","talk=20") as r:

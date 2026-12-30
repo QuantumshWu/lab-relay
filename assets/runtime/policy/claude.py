@@ -44,7 +44,7 @@ def facts(begin,shared):
         "- /references：教给你的资料，只读",
         "- /brain：你自己的记录。太长的命令输出和整理之前的对话存成这里的文件，用到时会告诉你路径。用 Read 或 Grep 打开那个文件，命令读不到",
         '对方在飞书里说话。每条消息的样子是 <message n="编号" from="姓名" at="时间">内容</message>。',
-        "对方看得到你正在写的文字和正在做的步骤。一轮结束后留下的是你在最后一次使用工具之后写的文字，它是对开始这一轮的那条消息的答复。后台的事做完以后写的，接在那条答复下面，对方就在那张卡片里等结果。",
+        "对方看得到你正在写的文字和正在做的步骤。一轮结束后，你在这一轮里写的文字都留在那张卡片里，按写的先后排着，它是对开始这一轮的那条消息的答复。后台的事做完以后写的，接在那条答复下面，对方就在那张卡片里等结果。",
         "你正在运行命令时有人说话，这条命令会转到后台接着运行，你就能马上读到那句话。这时工具结果写的是 manually backgrounded by user：是系统转的，不是对方的意思。",
         "工具 reply 随时可以答复某一条消息，也可以发文件和图片。它发的是新消息，对方的手机会响，改动卡片时不会。",
         "把文件给同事：share 文件 得到取件码，24 小时有效。share get 取件码 文件名 把同事分享的取到 /workspace。",
@@ -83,11 +83,13 @@ class Brain:
         self.session=""
         self.reading=set()
         self.size=0  # Tokens of the conversation, as far as known.
+        self.read={}  # How much the model has read for the answer it is writing, if its service says that at the beginning.
         self.shown=self.later=None
         self.clear()
 
     def clear(self):
         self.text=self.piece=""  # What it has written since its last step, and the piece that it is writing.
+        self.past=[]  # What it has written before that in this turn.
         self.stepped=False
 
     # --- The program ---
@@ -313,6 +315,7 @@ class Brain:
         elif kind=="assistant" and not m.get("error"):
             for c in said["content"]:
                 if c["type"]=="text":
+                    if self.text and self.stepped:self.past.append(self.text)
                     self.text,self.piece,self.stepped=self.all(c["text"]),"",False
                     self.show()
                 elif c["type"]=="tool_use":self.step(c)
@@ -360,10 +363,21 @@ class Brain:
 
     def all(self,piece):return self.text+"\n\n"+piece if self.text and not self.stepped else piece
 
+    @property
+    def whole(self):
+        """Everything that it has written in this turn. That is what stays of the turn: a model may write its report before its last
+        step and only a word after it."""
+        return "\n\n".join(text for text in [*self.past,self.text] if text)
+
     def write(self,event):
         delta=event.get("delta") or {}
-        if event["type"]=="message_start":self.piece=""  # If the one before has broken off, it is written once more.
-        elif event["type"]=="message_delta":self.size=sum(event["usage"].get(k) or 0 for k in ("input_tokens","cache_read_input_tokens","cache_creation_input_tokens","output_tokens"))
+        if event["type"]=="message_start":
+            self.piece=""  # If the one before has broken off, it is written once more.
+            self.read=(event.get("message") or {}).get("usage") or {}
+        elif event["type"]=="message_delta":
+            # A service counts what it has read at the beginning of its answer, at the end, or both times.
+            usage=event.get("usage") or {}
+            self.size=sum(usage.get(k) or self.read.get(k) or 0 for k in ("input_tokens","cache_read_input_tokens","cache_creation_input_tokens","output_tokens"))
         elif delta.get("type")=="text_delta":
             self.piece+=delta["text"]
             if not self.later:self.later=asyncio.get_running_loop().call_later(max(0,(self.shown or 0)+.25-time.monotonic()),self.show)
@@ -397,7 +411,7 @@ class Brain:
         self.over()
         self.falls=0
         if self.stopped:return  # stop() has the last word.
-        why,text,more,lost=None,self.text,(),None
+        why,text,more,lost=None,self.whole,(),None
         if m.get("is_error"):
             why,said=self.desk.fault or ("other","")
             text=said or str(m.get("result") or "") or "；".join(m.get("errors") or [])
@@ -441,7 +455,7 @@ class Brain:
         next one begins."""
         if self.rest.is_set():return  # From a turn that nobody wants, see reads().
         self.verdict=None
-        self.done(self.text,more=("goal",))
+        self.done(self.whole,more=("goal",))
         self.desk.send({"on":"begun","n":[],"task":"goal"})
 
     def judged(self):
