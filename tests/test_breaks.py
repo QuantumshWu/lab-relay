@@ -36,12 +36,15 @@ async def goes_on():
         d=None
         async def begins(text,answer,task,*others):
             nonlocal d
-            m=p.say(text);d=d or await p.desk();d.begun(await d.next(text=text));d.done(answer,open=[*others,task]);await r.shows(m,f"{answer}\n{GOING}");return m
+            m=p.say(text);d=d or await p.desk();d.begun(await d.next(text=text));d.done(answer,open=[*others,task]);await r.shows(m,f"{answer}\n{GOING}")
+            assert r.open_all_along(m),"the card of an answer after which something goes on has stood there as a finished one on the way"
+            return m
         async def stands(m,*lines):
             try:await until(lambda:[r.words(x) for x in r.answers(m)]==["\n".join(lines)] and r.finished(m),10)
             except AssertionError:raise AssertionError(f"one card should say {lines}, there is {[r.words(x) for x in r.answers(m)]}") from None
         m=await begins("扫描","还在扫。","a");x=p.say("到哪了");d.begun(await d.next(text="到哪了"));d.done("一半了。",open=["a"]);await stands(x,"一半了。");await r.shows(m,GOING)
         d.begun(task="a");d.step("Bash","画图");await r.shows(m,"还在扫。\n正在运行命令（画图）");d.text("扫完");await r.shows(m,"还在扫。\n扫完");d.done("扫完了，在拟合。",open=["b"]);await r.shows(m,"还在扫。\n扫完了，在拟合。\n"+GOING)
+        assert r.open_all_along(m),"the card has stood there as a finished one between two things that went on in it"
         d.begun(task="b");d.done("拟合好了。");await stands(m,"还在扫。","扫完了，在拟合。","拟合好了。");await stands(x,"一半了。")
         m=await begins("再来","在做。","c");x=p.say("不做了");d.begun(await d.next(text="不做了"));d.done("停了。");await stands(x,"停了。");await stands(m,"在做。")
         w=await begins("看着温度","在看。","w");m=await begins("也扫描","也在扫。","s","w");d.begun(task="s");d.done("也扫完了。",open=["w"]);await stands(m,"也在扫。","也扫完了。");d.begun();d.done("31 度了。",open=["w"]);await r.shows(w,"在看。\n31 度了。\n"+GOING)
@@ -59,6 +62,12 @@ async def goes_on():
         for _ in range(3):d.gone("out of memory");d=await p.desk();await d.next(text="刚才中断过");d.begun(task="again");d.done("",open=["k"])
         d.gone("out of memory");await stands(m,"开始了。",CUT);same(r.light(m),("red","🔴 没有完成"));d=None
         m=await begins("没说完","也在算。","h");d.begun(task="h");d.done("算好了。");await stands(m,"也在算。","算好了。");await r.kill();d=None;await r.start();await r.connect();await asyncio.sleep(1.5);await stands(m,"也在算。","算好了。")
+        # The power is cut while the files of such an answer still go out. Its card says by then that the work goes on, and it is not left like that.
+        p.write("data.csv",b"1,2\n");m=p.say("带文件");d=await p.desk();d.begun(await d.next(text="带文件"));await r.shows(m,"正在思考");same(await d.reply(files=["data.csv"]),"会和这一轮的回答一起发出。")
+        r.feishu.fail(r"im/v1/messages/[^/]+/reply$",code=0,drop="before",delay=3);d.done("在导出。",open=["x"]);await r.shows(m,"在导出。\n"+GOING);await r.kill();r.feishu.faults.clear()
+        await r.start();await r.connect();await again(m,"导出完了。")
+        try:await until(lambda:[r.words(x) for x in r.answers(m,"interactive")]==["在导出。","导出完了。"] and r.finished(m) and r.finished(m,1) and len(r.answers(m,"file"))==1,15)
+        except AssertionError:raise AssertionError(f"the card of the answer should be finished, with what came after the break below it; there is {[r.words(x) for x in r.answers(m)]}, finished: {r.finished(m)}") from None
 
 
 @case
@@ -110,6 +119,7 @@ async def goal():
         await r.shows(m,"先看相机。\n目标：阵列恢复\n✓ 复查相机　▶ 验证闪烁　○ 阵列复测\n正在运行命令（拍一组）");same(r.light(m)[0],"green")
         d.up(on="kept",where="共享经验",title="MOT 判据");await r.shows(m,"已记住（共享经验）：MOT 判据\n正在运行命令")
         d.done("第一轮：还没有。",open=["goal"]);d.begun(task="goal");await r.shows(m,"先看相机。\n第一轮：还没有。\n已记住（共享经验）：MOT 判据\n目标：阵列恢复\n✓ 复查相机　▶ 验证闪烁　○ 阵列复测\n")
+        assert r.open_all_along(m),"the card has stood there as a finished one between two rounds for the goal"
         d.up(on="list",tasks=[{"what":"复查相机","state":"completed"},{"what":"验证闪烁","state":"completed"},{"what":"阵列复测","state":"completed"}])
         d.goal("",why="met",reason="the array is back");d.done("第二轮：阵列恢复了。");await stands(m,("grey","⚪ 目标已达到"),"先看相机。","第一轮：还没有。","已记住（共享经验）：MOT 判据","第二轮：阵列恢复了。","目标：阵列恢复")
         assert re.search(r"^⚪ 目标已达到 · \d\d:\d\d$",raw(m,cards.ENDED)),raw(m,cards.ENDED)

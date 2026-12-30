@@ -97,7 +97,7 @@ async def long(r):
     name,data,_=r.feishu.files[json.loads(r.answers(m,"file")[0]["body"]["content"])["file_key"]];assert name=="完整回答.pdf" and data[:4]==b"%PDF" and len(r.answers(m,"interactive"))==2
     m=p.say("全部");await d.says("\n\n".join(f"## 第 {i} 段\n\n"+"很长的文字，"*300 for i in range(60)));await r.says(m,"第 0 段",20);await until(lambda:r.answers(m,"file"),20,"the file");assert "回答太长" in r.words(r.answers(m,"interactive")[-1])
     # A card that is full stays as it is, and what comes later stands in the next one.
-    m=p.say("还有");much="\n\n".join(f"第 {i} 句。"*200 for i in range(6));d.begun(await d.next(text="还有"));d.done(much,open=["t"]);await r.says(m,"第 5 句");d.begun(task="t");d.done("最后一句。"*800);await until(lambda:len(r.answers(m,"interactive"))==2,10,"another card");await r.says(m,"最后一句",n=1);assert "第 0 句" in r.card(m) and "第 5 句" in r.card(m) and r.finished(m)
+    m=p.say("还有");much="\n\n".join(f"第 {i} 句。"*200 for i in range(6));d.begun(await d.next(text="还有"));d.done(much,open=["t"]);await r.shows(m,"第 5 句");assert r.open_all_along(m),"a long answer after which something goes on has stood there as a finished card";d.begun(task="t");d.done("最后一句。"*800);await until(lambda:len(r.answers(m,"interactive"))==2,10,"another card");await r.says(m,"最后一句",n=1);assert "第 0 句" in r.card(m) and "第 5 句" in r.card(m) and r.finished(m)
 
 
 @case

@@ -274,7 +274,7 @@ class Feishu:
         if body.get("uuid"):self.once[body["uuid"]]=row["message_id"]
         return row
 
-    def change(self,_,body,mid):row=self.find(mid);row.update(body={"content":body["content"]},updated=True);row.setdefault("changes",[]).append(body["content"]);return {}
+    def change(self,_,body,mid):row=self.find(mid);row.setdefault("first",row["body"]["content"]);row.update(body={"content":body["content"]},updated=True);row.setdefault("changes",[]).append(body["content"]);return {}
     def erase(self,_,body,mid):self.find(mid)["deleted"]=True;return {}
     def one(self,_,body,mid):row=self.find(mid);return {"items":[row,*row.get("inside",[])]}
     def react(self,_,body,mid):self.find(mid);key=new("r");self.reactions[key]=mid,body["reaction_type"]["emoji_type"];return {"reaction_id":key}

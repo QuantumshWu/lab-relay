@@ -198,6 +198,10 @@ class Rig:
         return (e["text"].get("text_color"),re.sub(r" · (更新于 )?\d\d:\d\d$","",e["text"]["content"])) if e else (None,"")
     def card(self,mid,n=0):return self.words(found[n]) if len(found:=self.answers(mid,"interactive"))>n else ""
     def finished(self,mid,n=0):return len(found:=self.answers(mid,"interactive"))>n and cards.finished(json.loads(found[n]["body"]["content"]))
+    def open_all_along(self,mid,n=0):
+        """Whether the card of a message has been one that is written on ever since it is there, and never a finished one on the way."""
+        if len(found:=self.answers(mid,"interactive"))<=n:return False
+        return not any(cards.finished(json.loads(c)) for c in (found[n].get("first") or found[n]["body"]["content"],*found[n].get("changes",())))
     def marks(self,mid):return [k for m,k in [*self.feishu.reactions.values()] if m==mid]
     async def shows(self,mid,text,seconds=10):
         """The card of a message, while there is no answer yet."""

@@ -369,6 +369,7 @@ class Talk:
             if m in self.pledges:continue
             p=self.pledges[m]=self.robot.inbox.besides(m,{"text":CUT_OFF,"files":[],"goes_on":True,"ended":FAILED})
             p.above,p.started=said if said and said.n==m.n else m,m.started
+            p.wants=self.view(p)[1]
         self.wake()
 
     def back(self,m,fault=False):
