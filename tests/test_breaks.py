@@ -169,6 +169,44 @@ async def not_as_cards():
 
 
 @case
+async def later_work():
+    """A card in which more has come to stand since the answer, and then something goes on there once more, begun by a turn that
+    nobody asked for. All of it stays in the card, whatever becomes of that work."""
+    async with robot() as r:
+        LONG="\n\n".join(f"第 {i} 句。"*200 for i in range(14));GOING="后台还在做"
+        def said(m):return [r.words(x) for x in r.answers(m,"interactive")]
+        def over(m):return all(r.finished(m,n) for n in range(len(said(m))))
+        async def want(m,ok,what):
+            try:await until(ok,20)
+            except AssertionError:raise AssertionError(f"{what}; finished: {[r.finished(m,n) for n in range(len(said(m)))]}, the cards say {[c[:14]+' … '+c[-22:] for c in said(m)]}") from None
+        async def first(name):
+            p=r.person(name);m,d,l=await p.begin("甲");d.begun(l);d.done("第一。",open=["x"]);await r.shows(m,"第一。\n"+GOING)
+            return m,d
+        async def two(name):
+            m,d=await first(name);d.begun(task="x");d.done("第二。")
+            await want(m,lambda:said(m)==["第一。\n第二。"] and over(m),"the second round should stand below the answer")
+            return m,d
+        # It shows below everything that stands in the card, and what comes of it stands below that.
+        m,d=await two("a");d.begun();d.done("",open=["y"])
+        await want(m,lambda:said(m)[0].startswith("第一。\n第二。\n"+GOING) and not r.finished(m),"what goes on should show below both rounds")
+        d.begun(task="y");d.done("第三。");await want(m,lambda:said(m)==["第一。\n第二。\n第三。"] and over(m),"the third round should stand below both")
+        # It ends without a word.
+        m,d=await two("b");d.begun();d.done("",open=["y"]);await want(m,lambda:GOING in said(m)[0],"what goes on should show");d.begun(task="y");d.done("")
+        await want(m,lambda:said(m)==["第一。\n第二。"] and over(m),"both rounds should stand in a finished card")
+        # The second round is not out yet when the work begins: Feishu does not answer when its card is written. Then that
+        # work waits for it, and the card passes on from the one to the other.
+        m,d=await first("c");r.feishu.fail(r"im/v1/messages/[^/]+$",method="PATCH",code=0,drop="before",delay=2,body="second")
+        d.begun(task="x");d.done("second.");d.begun();d.done("",open=["y"])
+        await want(m,lambda:said(m)[0].startswith("第一。\nsecond.\n"+GOING) and not r.finished(m),"what goes on should show below the round that came out late")
+        d.begun(task="y");d.done("第三。");await want(m,lambda:said(m)==["第一。\nsecond.\n第三。"] and over(m),"the late round should stay in the card")
+        # The second round needed several cards. It goes on in the last of them, and the first keeps what it says.
+        m,d=await first("d");d.begun(task="x");d.done(LONG);await want(m,lambda:len(said(m))>1 and "第 13 句" in said(m)[-1] and over(m),"a long second round should be out")
+        cards_before=said(m);d.begun();d.done("",open=["y"])
+        await want(m,lambda:said(m)[-1].startswith(cards_before[-1]+"\n"+GOING) and not r.finished(m,len(said(m))-1) and said(m)[:-1]==cards_before[:-1] and all(r.finished(m,n) for n in range(len(said(m))-1)),"what goes on should show in the last card only")
+        d.begun(task="y");d.done("第三。");await want(m,lambda:said(m)==[*cards_before[:-1],cards_before[-1]+"\n第三。"] and over(m),"the third round should stand at the end of the last card")
+
+
+@case
 async def goal():
     """Claude Code goes on by itself until its goal is reached. Every round is reported in the card of the message that began it. The card says what the goal is, what the brain has set out to do and what it has kept, and at a glance how things stand and how they have ended."""
     async with robot("talk=3") as r:

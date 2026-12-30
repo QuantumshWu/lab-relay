@@ -155,6 +155,7 @@ class Message:
     end:tuple|None=None  # The last card, if the answer needs several: its id and what it shows.
     late:bool=False  # A change was given up, and nobody knows whether it still arrives.
     above:object=None  # It goes on in the card of this one, as soon as that is out.
+    heir:object=None  # What was made last to go on in its card. That has the card, or gets it, with all that has come to stand in it.
     wants:str=""  # What it has to say there about how things stand. That one's answer goes out with it, so the card is never without it.
     stands:list=field(default_factory=list)  # What stands in that card, and stays.
     refused:int=0
