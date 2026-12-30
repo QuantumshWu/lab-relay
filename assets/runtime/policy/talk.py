@@ -192,7 +192,7 @@ class Talk:
 
     async def listen(self,file):
         await self.robot.program.up.wait()
-        if self.robot.program.source=="claude":file.note+="，"+attachments.DEAF
+        if self.robot.program.source!="codex":file.note+="，"+attachments.DEAF  # Only the model of Codex takes a recording.
         else:
             try:await attachments.hear(self.talks,self.scope,file)
             except Refusal:file.note+="，没有写下来"
@@ -776,9 +776,9 @@ class Talks:
 
     def gone(self,why,text):
         """What a card says while the model does not answer. For what has no words here, those of the program on the PC."""
-        name=SOURCES.get(self.robot.program.source,"模型程序")
-        if why=="login":return f"电脑上的 {name} 还没有登录。在那台电脑上登录后，会自动接着做"
-        return AWAY.get(why) or (text.rstrip("。") or f"{name} 现在用不了")+"。恢复后会自动接着做"
+        name=SOURCES.get(self.robot.program.source)  # None: a model service with a key. What is wrong with that, the PC says.
+        if why=="login" and name:return f"电脑上的 {name} 还没有登录。在那台电脑上登录后，会自动接着做"
+        return AWAY.get(why) or (text.rstrip("。") or f"{name or '模型服务'}现在用不了")+"。恢复后会自动接着做"
 
     def lost(self,why,text):
         """Whether it is the model that does not answer. Then everybody waits together until it does, and one cheap question now and

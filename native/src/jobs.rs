@@ -414,7 +414,7 @@ impl Job{
         let current=target(&id)?.ok_or("实例已不存在。请重新核对。")?;
         if name=="setup"{
             let bot=workspace::assistant(&id)?.ok_or("尚未配置机器人模型。")?;
-            crate::clients::ready(&field(&bot,"kind"),&field(&bot,"custom"))?;
+            crate::clients::answers(&id,&field(&bot,"kind"),&field(&bot,"custom"))?;
             return Ok(json!({"approved":true,"performed":true,"detail":"已核对机器人独立的模型配置。"}))
         }
         if matches!(name.as_str(),"publish"|"skill"|"rollback")&&self.lock().knowledge_version.is_some_and(|v|current["version"]!=v){
@@ -467,10 +467,14 @@ pub(crate) fn robot_choice(raw:&Value)->Res<Value>{
     if !v.is_object(){v=json!({})}
     v["access"]=json!("");
     let settings=crate::preferences::selection(&kind,&field(raw,"custom"),&v)?;
-    Ok(json!({"kind":kind,"custom":field(raw,"custom"),"settings":settings}))
+    if kind!="api"{return Ok(json!({"kind":kind,"custom":field(raw,"custom"),"settings":settings}))}
+    let mut bot=json!({"kind":kind,"custom":crate::api::address(&field(raw,"custom"))?,"settings":settings});
+    // A key that was typed just now. It is kept with the robot, sealed, and nowhere on the way to there.
+    if let Some(key)=raw["key"].as_str().filter(|k|!k.trim().is_empty()){bot["key"]=json!(key)}
+    Ok(bot)
 }
 fn store_robot(id:&str,bot:&Value)->Res<()>{
-    workspace::remember_assistant(id,&field(bot,"kind"),&field(bot,"custom"),&bot["settings"])
+    workspace::remember_assistant(id,&field(bot,"kind"),&field(bot,"custom"),&bot["settings"],bot["key"].as_str().unwrap_or(""))
 }
 fn task_config(a:&Value)->Res<Value>{
     let kind=field(a,"kind");let task=field(a,"task");
@@ -498,7 +502,9 @@ fn task_config(a:&Value)->Res<Value>{
     cfg["chat"]=json!(a["chat"]==true);
     cfg["replaceRuntime"]=json!(cfg["quick"]==true&&!new&&a["replaceRuntime"]==true);
     cfg["robot"]=if !new && let Some(bot)=workspace::assistant(&id)?{bot}else{
-        robot_choice(&a["robot"])?
+        let bot=robot_choice(&a["robot"])?;
+        if bot["kind"]=="api"&&bot["key"].is_null(){return Err(crate::api::NO_KEY.into())}
+        bot
     };
     if cfg["quick"]==true&&a["materials"].is_array(){
         if !new&&existing.as_ref().is_some_and(|p|p["version"]!=a["selectionVersion"]){
@@ -700,6 +706,7 @@ pub fn handle(op:&str,a:&Value)->Res<Value>{
         "agentTest"=>{
             let kind=field(a,"kind");
             let settings=crate::preferences::selection(&kind,&field(a,"custom"),&a["settings"])?;
+            if kind=="api"{return crate::api::check(&field(a,"id"),&field(a,"custom"),&field(a,"key"),&settings)}
             crate::source::check(&kind,&field(a,"custom"),&settings)
         },
         "agentLast"=>checkpoint(),

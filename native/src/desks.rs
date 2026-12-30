@@ -241,7 +241,8 @@ impl Desks{
         let chosen=|k:&str|own[k].as_str().filter(|s|!s.is_empty());
         Ok((role,reach,(json!({"pc":"begin","source":own["source"],"model":chosen("model"),"effort":chosen("effort"),"admin":role==Role::Admin,"os":std::env::consts::OS,
             "servers":servers.iter().map(|s|&s["name"]).collect::<Vec<_>>(),"scripts":all,"programs":reach>=Reach::Programs&&pc::prepared(&person.root),
-            "brains":brains::lock_hash()}),servers)))
+            // What the owner says the model takes. start() puts the number that is in force in its place.
+            "brains":brains::lock_hash(),"context":own["context"]}),servers)))
     }
     fn image(&self,exe:&Path)->Res<&(String,String)>{
         if self.image.get().is_none(){

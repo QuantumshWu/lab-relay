@@ -15,6 +15,20 @@ fn model_name(s:&str)->bool{
 
 pub fn validate(kind:&str,v:&Value)->Result<Value,String>{
     let get=|k:&str|v[k].as_str().unwrap_or("");
+    if kind=="api"{
+        // The name as the service has it. Claude Code leaves its own mark for a long window away before it asks, and so it is here.
+        let model=get("model").trim();
+        let model=model.strip_suffix("[1m]").or_else(||model.strip_suffix("[1M]")).unwrap_or(model).trim_end();
+        if model.is_empty()||model.len()>200||!model.starts_with(|c:char|c.is_ascii_alphanumeric()||c=='~')
+            ||!model.bytes().all(|c|c.is_ascii_alphanumeric()||b"._-:/@~+=".contains(&c)){
+            return Err("请填写这家服务的模型名。".into())
+        }
+        // How much the model takes at once, in tokens, if the owner has said so. Claude Code sums up in time for that (source.rs).
+        let context=match &v["context"]{Value::Null=>0,n=>n.as_u64().filter(|n|*n<=9_999_000).ok_or("上下文长度要填 1 到 9999 的整数，单位是 k（千 token），例如 128。")?};
+        let mut p=json!({"model":model,"effort":"","access":"","speed":""});
+        if context>0{p["context"]=json!(context)}
+        return Ok(p)
+    }
     let (model,effort,access,speed)=(get("model"),get("effort"),get("access"),get("speed"));
     let valid=match kind{
         "codex"=>matches!(access,""|"full"|"workspace"|"readonly"|"inherit"),
@@ -79,7 +93,8 @@ fn codex_list(data:&Value,own:Option<&str>)->Vec<Value>{
 
 pub fn selection(kind:&str,custom:&str,v:&Value)->Result<Value,String>{
     let p=validate(kind,v)?;
-    if ["model","effort","speed"].iter().all(|k|p[*k]==""){return Ok(p)}
+    // Which models a service has, only the service knows.
+    if kind=="api"||["model","effort","speed"].iter().all(|k|p[*k]==""){return Ok(p)}
     fits(kind,p,&if kind=="codex"{codex_models()}else{claude_models(custom,false)})
 }
 /// Only what the client itself lists for the model.
@@ -151,6 +166,25 @@ pub fn command(cmd:&mut Command,kind:&str,p:&Value,operator:bool){
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test] fn a_model_of_a_service_has_the_name_that_the_service_gives_it(){
+        let named=|name:&str|validate("api",&json!({"model":name,"effort":"high","access":"full","speed":"fast"}));
+        assert_eq!(named(" some-model-v2[1m] ").unwrap(),json!({"model":"some-model-v2","effort":"","access":"","speed":""}));
+        for name in ["~vendor/model-latest","vendor/model-3.5:beta","model@20260101","Org/Model-72B","model[1M]"]{
+            assert_eq!(named(name).unwrap()["model"],name.trim_end_matches("[1M]"),"{name}");
+        }
+        for odd in [""," ","[1m]","--model","-m","two words","模型","a\"b","a;b","a[2m]"]{assert!(named(odd).is_err(),"{odd}");}
+        // How much it takes at once, if the owner has said so: a whole number of tokens. A program of this PC knows that itself.
+        let sized=|n:Value|validate("api",&json!({"model":"m","context":n}));
+        assert_eq!(sized(json!(128000)).unwrap(),json!({"model":"m","effort":"","access":"","speed":"","context":128000}));
+        assert!(sized(json!(0)).unwrap().get("context").is_none()&&sized(Value::Null).unwrap().get("context").is_none());
+        assert_eq!(sized(json!(9_999_000)).unwrap()["context"],9_999_000);
+        // The window takes thousands, at most four digits of them: a number that was copied in tokens does not pass for a thousand times as much.
+        for odd in [json!(-1),json!(1.5),json!("128000"),json!(9_999_001),json!(128_000_000),json!(true),json!([128000])]{assert!(sized(odd.clone()).is_err(),"{odd}");}
+        assert!(validate("claude",&json!({"model":"opus","context":128000})).unwrap().get("context").is_none());
+        // Which models there are, only the service knows.
+        assert_eq!(selection("api","https://api.example.com",&json!({"model":"any-name"})).unwrap()["model"],"any-name");
+        assert!(selection("api","",&json!({})).is_err());
+    }
     #[test] fn scope(){
         let p=validate("codex",&json!({"model":"gpt-test","effort":"high","access":"full","speed":"priority"})).unwrap();
         let mut params=json!({});codex(&mut params,&p);

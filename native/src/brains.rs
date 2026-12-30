@@ -7,7 +7,7 @@ use std::{env,fs,io::{BufRead,BufReader},path::PathBuf,process::Stdio,sync::{Mut
 type Res<T>=Result<T,String>;
 const PLACE:&str="/opt/brains";
 const POLICY:&str="/opt/labtwin/policy";
-pub(crate) const UNSET:&str="这台机器人没有可用的模型设置。请在 LabTwin 的「机器人模型」中选择 Codex 或 Claude Code。";
+pub(crate) const UNSET:&str="这台机器人没有可用的模型设置。请在 LabTwin 的「机器人模型」中选择 Codex、Claude Code 或 API。";
 const BROKEN:&str="Docker 没有装好 Claude Code。请检查 Docker Desktop 和网络，然后再试。已下载的部分不会重复下载。";
 /// What is being fetched right now, for a window that wants to show it.
 static FETCHING:Mutex<String>=Mutex::new(String::new());
@@ -118,7 +118,7 @@ pub fn status()->Res<Value>{
 pub fn settings(id:&str)->Res<Value>{
     let a=workspace::assistant(id)?.ok_or(UNSET)?;
     let chosen=|k:&str|a["settings"][k].as_str().unwrap_or("");
-    Ok(json!({"source":a["kind"],"custom":a["custom"],"model":chosen("model"),"effort":chosen("effort"),"speed":chosen("speed")}))
+    Ok(json!({"source":a["kind"],"custom":a["custom"],"model":chosen("model"),"effort":chosen("effort"),"speed":chosen("speed"),"context":a["settings"]["context"]}))
 }
 
 #[cfg(test)]

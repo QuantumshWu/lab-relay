@@ -179,10 +179,16 @@ class Desk:
                 if "error" in m:
                     status,self.fault=m.get("status") or 500,(m.get("why") or "client",m["error"])
                     if status>=500:self.is_away(*self.fault)  # Claude Code tries it again.
-                    if not begun:self.refuse(writer,503 if status==529 else status,m["error"])  # After three 529 it would give up.
+                    # The no of a model service itself goes on as it is: Claude Code knows what to do about some, and asks again without
+                    # what the service does not take.
+                    said=m.get("said") if status<500 else None
+                    if begun:pass
+                    elif said:self.no(writer,said["status"],said["body"].encode())
+                    else:self.refuse(writer,503 if status==529 else status,m["error"])  # After three 529 it would give up.
                 writer.close()  # In the middle of an answer this is a broken connection, and Claude Code asks once more.
             self.jobs[i]=heard
-            known={k:v for k,v in headers.items() if k.startswith(("anthropic-","x-claude-code-"))}
+            # What Claude Code says about its request, and where it asks. What belongs to the way to this desk stays here.
+            known={**{k:v for k,v in headers.items() if k not in ("authorization","host","content-length","connection")},":path":first.split(" ")[1]}
             # It is JSON already, up to many megabytes. A line break in it can only stand between two values.
             self.out.write(b'{"pc":"model","id":%d,"headers":%s,"request":'%(i,json.dumps(known).encode())+body.replace(b"\n",b" ").replace(b"\r",b" ")+b"}\n")
             await reader.read(1)  # Claude Code has closed it: it has everything, or it wants no more.
@@ -191,7 +197,9 @@ class Desk:
         finally:writer.close()
 
     def refuse(self,writer,status,text):
-        error=json.dumps({"type":"error","error":{"type":KINDS.get(status,"api_error"),"message":text}}).encode()
+        self.no(writer,status,json.dumps({"type":"error","error":{"type":KINDS.get(status,"api_error"),"message":text}}).encode())
+
+    def no(self,writer,status,error):
         writer.write((f"HTTP/1.1 {status} No\r\ncontent-type: application/json\r\ncontent-length: {len(error)}\r\nconnection: close\r\n"+
             ("x-should-retry: false\r\n" if status<500 else "")+"\r\n").encode()+error)
 

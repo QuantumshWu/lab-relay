@@ -196,6 +196,10 @@ async def model_gone():
         e=await q.desk();await e.says("好。",*[await e.next() for _ in range(3+len(others))]);await r.says(a,"好。")
         for x in (b,*others,c):await r.says(x,"上面")
         r.send({"source":"claude"});m=p.say(kind="audio",content={"file_key":r.feishu.put("",b"OggS"),"duration":3000});await d.says("请写给我。",await d.next(text="听不了语音"));await r.says(m,"请写给我。")
+        # A model service with a key has nobody who signs in. What is wrong with the key, the PC says, and the model of a service hears no recording either.
+        r.send({"source":"api"});why[0]="login";m=p.say("换成接口");d.begun(l:=await d.next(text="换成接口"));d.done("key refused",why="login");await r.shows(m,"key refused。恢复后会自动接着做")
+        assert "还没有登录" not in r.card(m);why[0]="";l=await d.next();assert "中断" in l["text"];await d.says("好了。",l);await r.says(m,"好了。")
+        m=p.say(kind="audio",content={"file_key":r.feishu.put("",b"OggS"),"duration":3000});await d.says("也请写给我。",await d.next(text="听不了语音"));await r.says(m,"也请写给我。")
 
 
 @case

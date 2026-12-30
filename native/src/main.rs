@@ -30,6 +30,7 @@ mod broker;
 mod pc;
 mod servers;
 mod source;
+mod api;
 mod guidance;
 
 fn data()->Result<PathBuf,String>{
@@ -78,8 +79,8 @@ fn run(op:&str,a:&Value)->Result<Value,String>{
           let kind=a["kind"].as_str().unwrap_or("");
           let path=a["custom"].as_str().unwrap_or("");
           let bot=jobs::robot_choice(a)?;
-          if !path.is_empty(){cli::verify_entry(&json!({"kind":kind,"path":path}))?;}
-          workspace::remember_assistant(id,kind,path,&bot["settings"])?;
+          if kind!="api"&&!path.is_empty(){cli::verify_entry(&json!({"kind":kind,"path":path}))?;}
+          workspace::remember_assistant(id,kind,path,&bot["settings"],a["key"].as_str().unwrap_or(""))?;
           Ok(json!({}))
       },
       "environment"=>Ok(prereqs::inspect()),

@@ -778,19 +778,27 @@ fn refused(sentence:String)->(u16,String){
 pub fn why(status:u16)->&'static str{
     match status{401|403=>"login",429=>"quota",503=>"network",529=>"busy",500..=599=>"client",_=>"other"}
 }
+/// No answer for the Claude Code in a desk. `status`: what kind of no it is for the desk. `said`: the no of a model service itself
+/// with its status, where Claude Code is to read it as it is.
+pub struct Refused{pub status:u16,pub sentence:String,pub said:Option<(u16,String)>}
 /// Answers a request of the Claude Code in a desk. `emit` gets {"pc":"event","event":{…}} and {"pc":"away","why":"network"|"busy"|null}.
-pub fn answer(robot:&str,desk:&str,request:&Value,headers:&Value,closed:&AtomicBool,emit:&(dyn Fn(Value)+Sync))->Result<(),(u16,String)>{
-    brains::settings(robot).and_then(|settings|converse(&settings,desk,request,headers,closed,emit)).map_err(refused)
+pub fn answer(robot:&str,desk:&str,request:&Value,headers:&Value,closed:&AtomicBool,emit:&(dyn Fn(Value)+Sync))->Result<(),Refused>{
+    let own=|sentence|{let (status,sentence)=refused(sentence);Refused{status,sentence,said:None}};
+    let settings=brains::settings(robot).map_err(own)?;
+    if settings["source"]=="api"{return crate::api::answer(robot,&settings,request,headers,&||closed.load(Ordering::Acquire),emit)}
+    converse(&settings,desk,request,headers,closed,emit).map_err(own)
 }
 /// One answer without tools and without a desk, of which nothing is kept. `ask` holds system, text, media and quick.
 pub fn think(robot:&str,ask:&Value,closed:&AtomicBool)->Result<String,(u16,String)>{
+    let settings=brains::settings(robot).map_err(refused)?;
+    if settings["source"]=="api"{return crate::api::think(robot,&settings,ask,&||closed.load(Ordering::Acquire))}
     let mut content=vec![json!({"type":"text","text":ask["text"]})];
     for m in ask["media"].as_array().into_iter().flatten(){
         let kind=if m["mime"].as_str().is_some_and(|s|s.starts_with("audio/")){"audio"}else{"image"};
         content.push(json!({"type":kind,"source":{"type":"base64","media_type":m["mime"],"data":m["data"]}}))
     }
     let request=json!({"system":ask["system"],"messages":[{"role":"user","content":content}]});
-    brains::settings(robot).and_then(|settings|once(&settings,&request,ask["quick"]==true,&||closed.load(Ordering::Acquire))).map_err(refused)
+    once(&settings,&request,ask["quick"]==true,&||closed.load(Ordering::Acquire)).map_err(refused)
 }
 /// The desk has ended, and with it its programs. One that is answering ends as soon as it is not wanted back.
 pub fn gone(desk:&str){drop(remove(|t|t.desk==desk))}
@@ -815,6 +823,9 @@ pub fn window(robot:&str)->u64{
     size
 }
 fn size(settings:&Value)->Res<u64>{
+    // What the owner says the model of a service takes. Without that, Claude Code takes it for one with a million: then it sums up
+    // only after the service has refused a request for its length (api.rs).
+    if settings["source"]=="api"{return Ok(settings["context"].as_u64().filter(|n|*n>0).unwrap_or(1_000_000))}
     if settings["source"]=="codex"{
         // Codex keeps a part of the whole for itself, and would sum up by itself there.
         let model=codex_model(settings).ok_or(INVALID)?;
@@ -927,6 +938,10 @@ mod tests{
         assert_eq!(told(LAUNCH),"client");
     }
 
+    #[test]fn a_model_service_takes_as_much_as_its_owner_says(){
+        let of=|context:Value|size(&json!({"source":"api","custom":"https://api.example.com","model":"m","context":context})).unwrap();
+        assert_eq!((of(json!(128000)),of(Value::Null),of(json!(0))),(128_000,1_000_000,1_000_000));
+    }
     #[test]fn the_same_conversation_is_recognized(){
         let marks_of=|v:Value|marks(&conversation(&json!({"messages":v})));
         let one=marks_of(json!([turn("user",json!("a")),turn("assistant",json!([words("b"),tool("1","x")])),turn("user",json!([result("1","r")]))]));
