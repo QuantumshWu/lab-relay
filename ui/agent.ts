@@ -7,7 +7,7 @@ import {manageLocal,robotState} from "./manage.js"
 import {standing} from "./removal.js"
 import {deploymentAudience,type Access} from "./audience.js"
 import {action,area,ask,clearNotice,diff,el,fail,info,input,link,note,row,say,show,space,status,studyLog,summaryLabel,words,wrap} from "./view.js"
-import {ComboBox,Dialog,Segmented,command,form,row as setting,titleRow} from "./zlc/fluent/index.js"
+import {ComboBox,Dialog,EditableCombo,Segmented,command,form,row as setting,titleRow} from "./zlc/fluent/index.js"
 import {privateTest,recordPrivateReceipt} from "./operations.js"
 import qr from "qrcode-generator"
 import {joinPanel,applicationPanel,permissionPanel,type Invitation} from "./feishu.js"
@@ -31,11 +31,6 @@ const serviceBase=(typed:string)=>{
   let a=typed.trim().replace(/\/+$/,"")
   for(const tail of ["/v1/messages","/v1"])if(a.endsWith(tail))a=a.slice(0,-tail.length).replace(/\/+$/,"")
   return a
-}
-/** How much a model takes at once, typed in thousands of tokens as services give it ("128" or "128k"). 0: nothing was said. */
-const contextSize=(typed:string)=>{
-  const t=typed.trim().replace(/k$/i,"").trim()
-  return !t?0:/^[1-9][0-9]{0,3}$/.test(t)?Number(t)*1000:NaN
 }
 const textButton=(s:string,fn:()=>unknown)=>action(s,fn)
 const types:Record<string,string>={
@@ -62,7 +57,8 @@ class Client{
   custom=""  // The path of a program that the owner has named, or the address of a model service.
   key=""  // The key for that service, typed just now. The PC keeps it, this window does not.
   kept=""  // The address whose key the PC keeps for this robot.
-  unborn?:{kind:string;custom:string;key:string}  // What was chosen for a robot that is not there yet. It stands nowhere but here until the robot is made.
+  // What was chosen for a robot that is not there yet. It stands nowhere but here until the robot is made.
+  unborn?:{kind:string;custom:string;key:string;model:string;context?:number}
   found?:Agent  // The program in use, once the PC has been asked.
   prefs:Preferences
   constructor(readonly role:Role){this.prefs=new Preferences(role)}
@@ -446,6 +442,10 @@ export class AgentPanel{
   private async settings(role:Role){
     if(this.active||this.busy)return
     const c=this[role].fork()
+    // How much the model of a service takes belongs to that model at that address: what was saved for this robot, made or not, when
+    // the dialog opens.
+    const own=c.kept===c.custom?c.prefs.get("api"):c.unborn?.kind==="api"&&c.unborn.custom===c.custom?c.unborn:undefined
+    const was=c.kind==="api"&&own?{custom:c.custom,model:own.model,context:own.context}:undefined
     const find=(fresh=false)=>c.prefs.find(c.kind==="claude"?c.custom:"",fresh)
     void find()
     const isGui=role==="operator"
@@ -465,14 +465,51 @@ export class AgentPanel{
       const own=++round,name=agentName(c.kind),here=()=>own===round&&dlg.root.open
       clients.setCurrent(c.kind)
       if(c.kind==="api"){
-        // No program of this PC: an address, its key and a model, as the service names them.
-        const address=input(c.custom,"https://…",2000),key=input(c.key,"",512),model=input(c.prefs.get("api").model,"这家服务文档里的模型名",200)
-        const size=c.prefs.get("api").context,context=input(size?String(Math.max(1,Math.round(size/1000))):"","选填，单位 k，例如 128",12)
-        key.type="password";key.autocomplete="new-password";context.inputMode="numeric"
-        address.setAttribute("aria-label","接口地址");key.setAttribute("aria-label","密钥");model.setAttribute("aria-label","模型名");context.setAttribute("aria-label","上下文长度")
+        // No program of this PC: an address and its key. The model is one of those that the service names: chosen from its list
+        // where it gives one, typed where it gives none.
+        const address=input(c.custom,"https://…",2000),key=input(c.key,"",512),p=c.prefs.get("api")
+        let offered:{id:string;context?:number}[]=[]  // What the service at this address offers for this key.
+        let asked=""  // The address and key that the list is being asked for, or has come for.
+        let failed=false  // The service was asked and has given no list.
+        let turn=0  // Only the last list counts.
+        let chosen=p.model  // The model that was chosen last. What is being typed into the field is not chosen yet.
+        const ready=()=>serviceAddress(c.custom)&&(!!c.key||c.kept===c.custom)  // The service can be asked: an address, and a key for it.
+        // The names on offer. While a name is being typed, those that hold what is typed.
+        const names=(part="")=>{
+          const all=offered.map(m=>m.id),near=part?all.filter(n=>n.toLowerCase().includes(part.toLowerCase())):all
+          return near.length?near:all
+        }
+        const model=new EditableCombo(name=>{
+          p.model=chosen=name;model.fill(names(),name,false)
+          result.replaceChildren();typed()
+        })
+        // `keep`: what is being typed into the field stays as it is.
+        const offer=(keep:boolean)=>{
+          model.fill(names(),chosen,keep)
+          model.root.classList.toggle("no-list",!offered.length)
+        }
+        key.type="password";key.autocomplete="new-password";model.input.maxLength=200
+        address.setAttribute("aria-label","接口地址");key.setAttribute("aria-label","密钥");model.input.setAttribute("aria-label","模型")
         const fields=form("narrow"),result=wrap("vbox"),wrong=note("接口地址要以 https:// 开头，不含空格和中文符号，也不带 ? 和 # 后面的部分。")
-        const odd=note("上下文长度填 1 到 9999 的整数，单位是 k（千 token）：128000 token 就填 128。")
-        fields.append(setting("接口地址",address),setting("密钥",key),setting("模型名",model),setting("上下文长度",context))
+        const listing=words("","note-long"),size=words("","context-size")
+        fields.append(setting("接口地址",address),setting("密钥",key),setting("模型",model.root),setting("上下文长度",size))
+        // What the service at this address offers for this key. A list that has come is not asked for again. One that has not come
+        // is asked for again when the owner comes to the model again.
+        const look=async()=>{
+          const pair=c.custom+"\n"+c.key
+          if(!ready()||pair===asked)return
+          asked=pair;failed=false
+          const mine=++turn
+          listing.textContent="正在读取这家服务的模型列表…"
+          const got=await api<{models:{id:string;context?:number}[]}>("agentModels",{id:this.selected,custom:c.custom,key:c.key}).then(r=>r.models,(e:Error)=>e.message)
+          if(mine!==turn||!here())return
+          if(typeof got==="string"){asked="";failed=true;listing.textContent=got+"\n模型名请照这家服务的文档填。";typed();return}
+          offered=got;listing.textContent=""
+          // One model only: there is nothing to choose.
+          const [first,...more]=got
+          if(first&&!more.length&&!p.model&&!model.input.value.trim()){p.model=chosen=first.id;offer(false)}else offer(true)
+          typed()
+        }
         const test=action("测试连接",async()=>{
           test.disabled=true
           result.replaceChildren(note("正在向模型问一个很短的问题，一般十几秒。"))
@@ -482,21 +519,41 @@ export class AgentPanel{
           result.replaceChildren(...said);typed()
         })
         const typed=()=>{
-          service=c.custom=serviceBase(address.value);c.key=key.value.trim();c.prefs.get("api").model=model.value.trim()
-          const takes=contextSize(context.value)
-          if(takes>0)c.prefs.get("api").context=takes;else delete c.prefs.get("api").context
+          service=c.custom=serviceBase(address.value);c.key=key.value.trim()
           key.placeholder=c.kept&&c.kept===c.custom?"已保存。要换密钥才填":"这家服务的 API 密钥"
-          wrong.hidden=!c.custom||serviceAddress(c.custom);odd.hidden=!Number.isNaN(takes)
-          test.disabled=save.disabled=!this.available(c)||Number.isNaN(takes)
+          wrong.hidden=!c.custom||serviceAddress(c.custom)
+          // How much the model takes at once is for its service to say, not for the owner: the robot asks the service whenever it
+          // begins a conversation. What is saved with the robot stands in where the service says nothing then: what the service says
+          // here, or what stood there for this model at this address.
+          const said=offered.find(m=>m.id===p.model)?.context??(was&&was.custom===c.custom&&was.model===p.model?was.context:undefined)
+          if(said)p.context=said;else delete p.context
+          size.textContent=p.model!==chosen?"":said?said.toLocaleString("en-US")+" token":p.model&&offered.length?"这家服务没有给出":""
+          model.input.placeholder=offered.length?"点右侧箭头选择，也可以直接填":failed?"这家服务文档里的模型名":ready()?"点这里读取这家服务的模型":"先填接口地址和密钥"
+          test.disabled=save.disabled=!this.available(c)
         }
         // What a test has said was about what stood there then.
-        for(const f of [address,key,model,context])f.addEventListener("input",()=>{result.replaceChildren();typed()})
+        model.input.addEventListener("input",()=>{
+          p.model=model.input.value.trim();model.fill(names(p.model),chosen,true)
+          result.replaceChildren();typed()
+        })
+        // What was typed and taken back has chosen nothing, and all the names are on offer again.
+        model.input.addEventListener("blur",()=>model.fill(names(),chosen,false))
+        // A list is the one of that address and that key.
+        for(const f of [address,key])f.addEventListener("input",()=>{
+          turn++;asked="";failed=false;offered=[];listing.textContent="";offer(true)
+          result.replaceChildren();typed()
+        })
+        // The key goes out for the list when the owner comes to choose the model: then the address and the key stand there as they
+        // are meant. Writing into one of the two sends nothing, and neither does leaving it: an address that is half written, or the
+        // one of another service while the old key still stands there, does not get the key.
+        model.input.addEventListener("focus",()=>void look())
         controls.hidden=true;login.replaceChildren()
-        program.replaceChildren(note("接口地址填这家服务给 Claude Code 用的那一个，它的文档里叫 ANTHROPIC_BASE_URL。"),fields,wrong,odd,
-          note("上下文长度选填：这个模型一次能容纳多少，单位 k（千 token），这家服务的文档里有。填了以后，机器人在对话快满时自己整理；不填按 1000 算。"),
+        program.replaceChildren(note("接口地址填这家服务给 Claude Code 用的那一个，它的文档里叫 ANTHROPIC_BASE_URL。"),fields,wrong,listing,
+          note("上下文长度（模型一次能容纳多少）由这家服务给出，机器人在对话快满时自己整理。服务没给出时，对话装不下会被拒绝一次，整理后接着做。"),
           note("按用量计费，费用由这家服务收取。密钥只存在这台电脑上，机器人的容器拿不到。"),row(space(),test))
         probe.replaceChildren(result)
-        typed()
+        // A robot that has its key at this address is shown the list at once: that key has been there before.
+        offer(false);typed();if(!c.key)void look()
         return
       }
       controls.replaceChildren(c.prefs.controls(c.kind));controls.hidden=false;login.replaceChildren();probe.replaceChildren()
@@ -561,12 +618,15 @@ export class AgentPanel{
     void paint()
     if(!isGui)dlg.content.append(row(action("复制飞书权限清单",()=>this.copyScopes())))
     if(await dlg.open()!=="save")return
-    if(!this.available(c))throw Error(c.kind==="api"?"请填写接口地址、密钥和模型名。":"未找到该客户端。")
+    if(!this.available(c))throw Error(c.kind==="api"?"请填写接口地址、密钥和模型。":"未找到该客户端。")
     if(!isGui&&this.selected){
       await api("saveAssistant",{id:this.selected,...c.value()})
       // The PC keeps the key now, and only for a service: with a program it has dropped the key.
       c.kept=c.kind==="api"?c.custom:"";c.key=""
-    }else if(!isGui)c.unborn={kind:c.kind,custom:c.custom,key:c.key}  // A robot that is not there yet gets it when it is made.
+    }else if(!isGui){
+      // A robot that is not there yet gets it when it is made.
+      const p=c.prefs.get(c.kind);c.unborn={kind:c.kind,custom:c.custom,key:c.key,model:p.model,context:p.context}
+    }
     c.remember();this[role]=c;this.top()
   }
   private async selectMemory(offer?:Review){

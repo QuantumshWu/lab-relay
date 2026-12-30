@@ -13,18 +13,20 @@ fn model_name(s:&str)->bool{
         && s.bytes().all(|c|c.is_ascii_alphanumeric()||b"._-[]:/@".contains(&c))
 }
 
+/// The name of a model as a service has it: of what such names are made, and nothing else.
+pub fn service_model(s:&str)->bool{
+    !s.is_empty()&&s.len()<=200&&s.starts_with(|c:char|c.is_ascii_alphanumeric()||c=='~')
+        &&s.bytes().all(|c|c.is_ascii_alphanumeric()||b"._-:/@~+=".contains(&c))
+}
 pub fn validate(kind:&str,v:&Value)->Result<Value,String>{
     let get=|k:&str|v[k].as_str().unwrap_or("");
     if kind=="api"{
         // The name as the service has it. Claude Code leaves its own mark for a long window away before it asks, and so it is here.
         let model=get("model").trim();
         let model=model.strip_suffix("[1m]").or_else(||model.strip_suffix("[1M]")).unwrap_or(model).trim_end();
-        if model.is_empty()||model.len()>200||!model.starts_with(|c:char|c.is_ascii_alphanumeric()||c=='~')
-            ||!model.bytes().all(|c|c.is_ascii_alphanumeric()||b"._-:/@~+=".contains(&c)){
-            return Err("请填写这家服务的模型名。".into())
-        }
-        // How much the model takes at once, in tokens, if the owner has said so. Claude Code sums up in time for that (source.rs).
-        let context=match &v["context"]{Value::Null=>0,n=>n.as_u64().filter(|n|*n<=9_999_000).ok_or("上下文长度要填 1 到 9999 的整数，单位是 k（千 token），例如 128。")?};
+        if !service_model(model){return Err("请填写这家服务的模型名。".into())}
+        // How much the model takes at once, in tokens, where its service has said so. Claude Code sums up in time for that (source.rs).
+        let context=match &v["context"]{Value::Null=>0,n=>n.as_u64().filter(|n|*n<=9_999_000).ok_or("上下文长度不对：它应当是这家服务给出的 token 数。")?};
         let mut p=json!({"model":model,"effort":"","access":"","speed":""});
         if context>0{p["context"]=json!(context)}
         return Ok(p)

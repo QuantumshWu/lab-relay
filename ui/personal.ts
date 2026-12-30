@@ -3,7 +3,7 @@ import {chooseChats,emptyChats} from "./conversations.js"
 import {action,area,ask,el,field,input,note,row,space,studyLog,summaryLabel,words,wrap} from "./view.js"
 import {ComboBox,Dialog,Segmented,checkBox,setChecked,form,row as setting,ruledList} from "./zlc/fluent/index.js"
 
-// context: how much the model of a service takes at once, in tokens, if its owner has said so.
+// context: how much the model of a service takes at once, in tokens, where its service has said so.
 type Settings = {model:string;effort:string;access:string;speed:string;context?:number}
 type Model = {model:string;id?:string;label?:string;efforts:string[];speeds:string[]}
 export type Saved = {kind:string;custom:string;settings:Settings;key?:string}

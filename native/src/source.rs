@@ -818,13 +818,16 @@ pub fn window(robot:&str)->u64{
     static SEEN:Mutex<Option<(Value,Instant,u64)>>=Mutex::new(None);
     let Ok(settings)=brains::settings(robot)else{return 200_000};
     if let Some((of,at,size))=SEEN.lock().unwrap().as_ref()&&*of==settings&&at.elapsed()<Duration::from_secs(600){return *size}
-    let Ok(size)=size(&settings)else{return 200_000};
+    // A service is asked like a program: what it says now counts. Where it says nothing, what was saved with the robot stands in.
+    // One that cannot be asked is taken like one that says nothing, for the same ten minutes: no conversation waits for it again.
+    let said=if settings["source"]=="api"{crate::api::takes(robot,&settings)}else{None};
+    let Ok(size)=said.map_or_else(||size(&settings),Ok)else{return 200_000};
     *SEEN.lock().unwrap()=Some((settings,Instant::now(),size));
     size
 }
 fn size(settings:&Value)->Res<u64>{
-    // What the owner says the model of a service takes. Without that, Claude Code takes it for one with a million: then it sums up
-    // only after the service has refused a request for its length (api.rs).
+    // What was saved with the robot for the model of a service, where the service does not say it now (window). Without that,
+    // Claude Code takes it for one with a million: then it sums up only after the service has refused a request for its length (api.rs).
     if settings["source"]=="api"{return Ok(settings["context"].as_u64().filter(|n|*n>0).unwrap_or(1_000_000))}
     if settings["source"]=="codex"{
         // Codex keeps a part of the whole for itself, and would sum up by itself there.
@@ -938,7 +941,7 @@ mod tests{
         assert_eq!(told(LAUNCH),"client");
     }
 
-    #[test]fn a_model_service_takes_as_much_as_its_owner_says(){
+    #[test]fn the_model_of_a_service_that_names_no_size_takes_what_was_saved(){
         let of=|context:Value|size(&json!({"source":"api","custom":"https://api.example.com","model":"m","context":context})).unwrap();
         assert_eq!((of(json!(128000)),of(Value::Null),of(json!(0))),(128_000,1_000_000,1_000_000));
     }

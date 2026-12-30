@@ -221,7 +221,7 @@ fn boot()->Result<(),String>{
         if smoke && !matches!(req["op"].as_str(),Some("manual"|"create"|"list"|"skills"|"publish"|"rollback"|"skill"|"backup"|"restore"|"access")){continue}
         if matches!(req["op"].as_str(),Some("chatCatalog"|"chatSync"|"standing"|"status"|"probe"|"start"|"stop"|"setup"|"checkUpdate"|"installUpdate"|"updateRobot"|"permissions"|"models"|"claudeStatus"
           |"brains.status"|"brains.install"|"servers.list"|"servers.set"|"servers.remove"|"servers.check"
-          |"agentDiscover"|"agentLocate"|"agentVerifyEntry"|"agentTest")){
+          |"agentDiscover"|"agentLocate"|"agentVerifyEntry"|"agentTest"|"agentModels")){
           // ZIP indexing, Docker, GitHub, the clients and an MCP server that starts can take time. Keep window messages responsive.
           let dest=proxy.clone();
           std::thread::spawn(move||{tell(&dest,Signal::Reply(answer(&req)));});

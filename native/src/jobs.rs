@@ -709,6 +709,8 @@ pub fn handle(op:&str,a:&Value)->Res<Value>{
             if kind=="api"{return crate::api::check(&field(a,"id"),&field(a,"custom"),&field(a,"key"),&settings)}
             crate::source::check(&kind,&field(a,"custom"),&settings)
         },
+        // What the service at this address offers for this key. It changes nothing, and nothing is saved.
+        "agentModels"=>crate::api::models(&field(a,"id"),&field(a,"custom"),&field(a,"key")),
         "agentLast"=>checkpoint(),
         "agentStart"=>start(task_config(a)?),
         "agentPreview"=>Ok(json!({"text":prompt(&task_config(a)?)?})),
