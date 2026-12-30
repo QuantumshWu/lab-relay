@@ -741,7 +741,7 @@ fn summary(dir:&Path,mut p:Value) -> Value {
     if ready{p["feishuName"]=json!(bot_name(dir));p["refused"]=json!(refused(dir));}
     p["selectedClient"] = child(dir,"assistant.json").and_then(|f|read(&f)).ok()
         .and_then(|raw|serde_json::from_str::<Value>(&raw).ok())
-        .filter(|v|matches!(v["kind"].as_str(),Some("codex"|"claude"))).map(|v|v["kind"].clone()).unwrap_or(Value::Null);
+        .filter(|v|matches!(v["kind"].as_str(),Some("codex"|"claude"|"api"))).map(|v|v["kind"].clone()).unwrap_or(Value::Null);
     p["configReadable"] = json!(settings.is_ok());
     p["runtimeCurrent"] = json!(verify_files(dir,p["id"].as_str().unwrap_or_default()).is_ok() &&
         child(dir,".upgrade").is_ok_and(|f| !f.exists()));
@@ -763,25 +763,47 @@ fn summary(dir:&Path,mut p:Value) -> Value {
     p
 }
 
-/// Store only which CLI to launch. This file is never mounted into Docker,
+/// Store only which CLI to launch, or which model service to ask and its key, sealed. This file is never mounted into Docker,
 /// never published, and is excluded from knowledge exports.
-pub fn assistant(id:&str)->Res<Option<Value>>{
-    let dir=path_for(id)?;
-    let path=child(&dir,"assistant.json")?;
+pub fn assistant(id:&str)->Res<Option<Value>>{chosen(&path_for(id)?)}
+fn chosen(dir:&Path)->Res<Option<Value>>{
+    let path=child(dir,"assistant.json")?;
     if !path.try_exists().map_err(io_error)?{return Ok(None)}
     let data:Value=serde_json::from_str(&read(&path)?).map_err(|_|"请在本机重新选择助手。")?;
-    if !matches!(data["kind"].as_str(),Some("codex"|"claude"))||!data["custom"].is_string(){
+    if !matches!(data["kind"].as_str(),Some("codex"|"claude"|"api"))||!data["custom"].is_string(){
         return Err("助手选择记录不完整。".into())
     }
     let mut data=data;
     data["settings"]=crate::preferences::validate(data["kind"].as_str().unwrap(),&data["settings"])?;
+    // The key stays where it is kept. Only a request to the service gets it (model_key).
+    if let Some(all)=data.as_object_mut(){all.remove("key");}
     Ok(Some(data))
 }
-pub fn remember_assistant(id:&str,kind:&str,custom:&str,settings:&Value)->Res<()>{
-    if !matches!(kind,"codex"|"claude")||custom.len()>32767{return Err("助手参数无效。".into())}
+/// The key with which this robot asks the model service at this address.
+pub fn model_key(id:&str,address:&str)->Res<String>{
+    crate::api::unseal(&path_for(id).ok().and_then(|dir|sealed(&dir,address)).ok_or(crate::api::NO_KEY)?)
+}
+/// As it is kept. A key belongs to its address: it is sent there with every request, and nowhere else.
+fn sealed(dir:&Path,address:&str)->Option<String>{
+    let kept:Value=serde_json::from_str(&read(&child(dir,"assistant.json").ok()?).ok()?).ok()?;
+    if kept["kind"]!="api"||kept["custom"]!=address{return None}
+    kept["key"].as_str().filter(|k|!k.is_empty()).map(str::to_owned)
+}
+/// `key`: for a model service. Empty: the one that is kept for this address stays.
+pub fn remember_assistant(id:&str,kind:&str,custom:&str,settings:&Value,key:&str)->Res<()>{
     let dir=path_for(id)?;
     current(&dir,id)?;
-    replace(&dir,&child(&dir,"assistant.json")?,json!({"kind":kind,"custom":custom,"settings":crate::preferences::validate(kind,settings)?}).to_string().as_bytes())
+    choose(&dir,kind,custom,settings,key)
+}
+fn choose(dir:&Path,kind:&str,custom:&str,settings:&Value,key:&str)->Res<()>{
+    if !matches!(kind,"codex"|"claude"|"api")||custom.len()>32767{return Err("助手参数无效。".into())}
+    let mut data=json!({"kind":kind,"custom":custom,"settings":crate::preferences::validate(kind,settings)?});
+    if kind=="api"{
+        let address=crate::api::address(custom)?;
+        data["key"]=json!(if key.trim().is_empty(){sealed(dir,&address).ok_or(crate::api::NO_KEY)?}else{crate::api::seal(key)?});
+        data["custom"]=json!(address);
+    }
+    replace(dir,&child(dir,"assistant.json")?,data.to_string().as_bytes())
 }
 pub fn broker_path(id:&str,name:&str)->Res<PathBuf>{child(&path_for(id)?,name)}
 

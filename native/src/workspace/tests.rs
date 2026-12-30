@@ -466,3 +466,38 @@ fn checked_topics_join_selected_chapters_and_forget_revoked_text(){
     assert_eq!(left,["v2-1.md"]);
     assert!(read(&dir.join(SOUL)).unwrap().contains("v2-1"));
 }
+
+#[test]
+fn a_model_service_has_its_key_sealed_with_the_robot_and_for_its_address_only(){
+    let t=TestHome::new();
+    t.create("lab");
+    let dir=t.0.join("lab");
+    let (there,model)=("https://api.example.com/anthropic",json!({"model":"some-model[1m]"}));
+    let key=|address:&str|sealed(&dir,address).map(|k|crate::api::unseal(&k).unwrap());
+    // Without a key there is nothing to ask with.
+    assert_eq!(choose(&dir,"api",there,&model,""),Err(crate::api::NO_KEY.into()));
+    assert_eq!(choose(&dir,"api","http://api.example.com",&model,"sk-first-key").is_err(),true);
+    assert!(chosen(&dir).unwrap().is_none());
+    choose(&dir,"api","https://api.example.com/anthropic/v1/",&model," sk-first-key ").unwrap();
+    assert!(!read(&dir.join("assistant.json")).unwrap().contains("sk-first-key"));
+    // Nobody who asks for the choice gets the key with it.
+    assert_eq!(chosen(&dir).unwrap().unwrap(),json!({"kind":"api","custom":there,"settings":{"model":"some-model","effort":"","access":"","speed":""}}));
+    assert_eq!(key(there).as_deref(),Some("sk-first-key"));
+    // Another model at the same address keeps the key, and a new key takes its place.
+    choose(&dir,"api",there,&json!({"model":"other"}),"").unwrap();
+    assert_eq!((key(there).as_deref(),chosen(&dir).unwrap().unwrap()["settings"]["model"].as_str()),(Some("sk-first-key"),Some("other")));
+    // How much the model takes is kept with its name, and is gone when the owner names none.
+    choose(&dir,"api",there,&json!({"model":"other","context":128000}),"").unwrap();
+    assert_eq!(chosen(&dir).unwrap().unwrap()["settings"],json!({"model":"other","effort":"","access":"","speed":"","context":128000}));
+    choose(&dir,"api",there,&json!({"model":"other"}),"").unwrap();
+    assert!(chosen(&dir).unwrap().unwrap()["settings"].get("context").is_none());
+    choose(&dir,"api",there,&json!({"model":"other"}),"sk-second").unwrap();
+    assert_eq!(key(there).as_deref(),Some("sk-second"));
+    // It is never sent to another address.
+    assert_eq!(choose(&dir,"api","https://other.example.com",&model,""),Err(crate::api::NO_KEY.into()));
+    assert_eq!((key("https://other.example.com"),key(there).as_deref()),(None,Some("sk-second")));
+    // With a program of this PC in its place it is gone.
+    choose(&dir,"claude","",&json!({}),"").unwrap();
+    assert!(!read(&dir.join("assistant.json")).unwrap().contains("key"));
+    assert_eq!(key(there),None);
+}

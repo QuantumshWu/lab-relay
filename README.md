@@ -1,10 +1,10 @@
-# LabTwin 2.1.0
+# LabTwin 2.2.0
 
 **[下载 LabTwin.exe · Windows x64](https://github.com/QuantumshWu/lab-relay/releases/latest/download/LabTwin.exe)**　**[下载 LabTwin-macos.zip · macOS 14 以上](https://github.com/QuantumshWu/lab-relay/releases/latest/download/LabTwin-macos.zip)**
 
 [快速入门](docs/start.md) · [在 Mac 上使用](docs/mac.md) · [版本与校验值](VERIFICATION.md)
 
-LabTwin 在自己的电脑上运行飞书机器人，给实验室的人用。机器人就是 Claude Code，在 Docker 容器里工作。模型的回答来自这台电脑上已经登录的 Codex 或 Claude Code 订阅，容器里不用登录，也不需要 API 密钥。
+LabTwin 在自己的电脑上运行飞书机器人，给实验室的人用。机器人就是 Claude Code，在 Docker 容器里工作。模型的回答来自这台电脑上已经登录的 Codex 或 Claude Code 订阅，也可以来自你填写的一个按量计费的 API。容器里不用登录，也拿不到密钥。
 
 - **做事**　回答问题、写代码、计算、画图、写带公式的 PDF、处理文件、读写飞书文档和日程。每条消息有自己的卡片，边做边更新，最下面一行用颜色标明是在做、暂时卡住、停了还是已结束。做的过程中可以接着说话，它几秒内就看到。可以让它一直做到某个目标达到为止。`/stop` 立即停下。
 - **在群里**　它听得到群里的话，自己判断要不要开口，不必 @。
@@ -16,7 +16,7 @@ LabTwin 在自己的电脑上运行飞书机器人，给实验室的人用。机
 
 - Windows 10 或 11 x64，或者 Apple 芯片的 Mac，macOS 14 以上。
 - Docker Desktop。Windows 上没有时，LabTwin 可以代为安装。
-- 已经登录的 Codex 或 Claude Code，命令行版和桌面版都可以。两个都有时，每台机器人可以分别选择。
+- 已经登录的 Codex 或 Claude Code，命令行版和桌面版都可以。两个都有时，每台机器人可以分别选择。都没有时，可以给机器人填一个 [API](docs/agent.md#用-api)。
 - 手机上的飞书，用来扫码创建机器人。
 
 打开 LabTwin，点「部署」，用飞书扫码，就可以在飞书里和机器人说话了。运行环境在第一次部署时自动下载，同一台电脑上的机器人共用一份。

@@ -196,7 +196,7 @@ impl Trial{
         assert!(workspace::root().unwrap().starts_with(os::temp()));
         let name=format!("{name}-{}",std::process::id());
         workspace::handle("create",&json!({"id":name,"name":"测试","domain":"实验","scope":"测试","notes":"室温"})).unwrap();
-        workspace::remember_assistant(&name,"claude","",&json!({})).unwrap();
+        workspace::remember_assistant(&name,"claude","",&json!({}),"").unwrap();
         let trial=Self{desks:Desks::new(&name).unwrap(),robot:Robot::of(workspace::path_for(&name).unwrap())};
         let image=trial.docker(&["image","inspect","--format","{{.Id}}",&std::env::var("LABTWIN_TRIAL").unwrap()]);
         trial.desks.image.set((image.clone(),arch().unwrap())).unwrap();

@@ -3,9 +3,10 @@ import {chooseChats,emptyChats} from "./conversations.js"
 import {action,area,ask,el,field,input,note,row,space,studyLog,summaryLabel,words,wrap} from "./view.js"
 import {ComboBox,Dialog,Segmented,checkBox,setChecked,form,row as setting,ruledList} from "./zlc/fluent/index.js"
 
-type Settings = {model:string;effort:string;access:string;speed:string}
+// context: how much the model of a service takes at once, in tokens, if its owner has said so.
+type Settings = {model:string;effort:string;access:string;speed:string;context?:number}
 type Model = {model:string;id?:string;label?:string;efforts:string[];speeds:string[]}
-export type Saved = {kind:string;custom:string;settings:Settings}
+export type Saved = {kind:string;custom:string;settings:Settings;key?:string}
 const defaults=():Settings=>({model:"",effort:"",access:"",speed:""})
 const names:Record<string,string>={fast:"Fast",priority:"Fast",ultrafast:"Ultra Fast",standard:"标准",full:"Full Access",workspace:"工作区写入",readonly:"只读",inherit:"跟随客户端",auto:"Auto",manual:"手动批准",acceptEdits:"自动编辑"}
 const choice=(label:string,items:string[],selected:string,change:(v:string)=>void,placeholder="跟随客户端",titles:Record<string,string>={})=>{
@@ -37,7 +38,7 @@ export class Preferences {
   async load(id:string){
     const record=id?await api<Saved|null>("assistant",{id}).catch(()=>null):null
     this.settings={}
-    for(const kind of ["codex","claude"]){
+    for(const kind of ["codex","claude","api"]){
       let v=defaults()
       try{v={...v,...JSON.parse(localStorage.getItem(this.key(kind))??"{}")}}catch{}
       this.settings[kind]=v
@@ -65,7 +66,7 @@ export class Preferences {
       const speeds=["standard",...(model?.speeds??(list.length?[]:[p.speed].filter(Boolean)))]
       const titles=Object.fromEntries(list.map(m=>[m.model,m.label??m.model]))
       const controls=form("narrow")
-      const add=(k:keyof Settings,title:string,items:string[],hint?:string)=>{
+      const add=(k:Exclude<keyof Settings,"context">,title:string,items:string[],hint?:string)=>{
         if(!items.includes(p[k]))p[k]=""
         const control=choice(title,items,p[k],v=>{
           if(v&&!items.includes(v))return

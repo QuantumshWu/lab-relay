@@ -27,12 +27,17 @@ async def relay():
         reader,writer=await asyncio.open_connection(*server.sockets[0].getsockname());body=json.dumps({"messages":["中\n文"]},indent=1,ensure_ascii=False).encode()
         writer.write(f"POST {path} HTTP/1.1\r\nAuthorization: Bearer {secret}\r\nAnthropic-Version: 1\r\nX-Other: 2\r\nContent-Length: {len(body)}\r\n\r\n".encode()+body);return reader,writer
     for more,status in ((dict(secret="x"),401),(dict(path="/v1/files"),404)):reader,_=await ask(**more);assert f" {status} " in (await reader.read()).decode();assert d.out.lines.empty()
-    reader,_=await ask();q=await d.out.next(pc="model",headers={"anthropic-version":"1"},request={"messages":["中\n文"]});pc(pc="event",id=q["id"],event={"type":"message_start","n":1});assert b'"n": 1' in await asyncio.wait_for(reader.readuntil(b"}\n\n"),3)
+    reader,_=await ask();q=await d.out.next(pc="model",headers={"anthropic-version":"1","x-other":"2",":path":"/v1/messages?beta=true"},request={"messages":["中\n文"]});pc(pc="event",id=q["id"],event={"type":"message_start","n":1});assert b'"n": 1' in await asyncio.wait_for(reader.readuntil(b"}\n\n"),3)
     pc(pc="event",id=q["id"],event={"type":"message_stop"});pc(pc="end",id=q["id"]);assert (await reader.read()).startswith(b"event: message_stop\ndata: ");same(d.fault,None)
     for status,seen,why in ((429,429,"quota"),(503,503,"network"),(529,503,"busy"),(500,500,"client")):  # After three 529 Claude Code would give up.
         reader,_=await ask();q=await d.out.next(pc="model");pc(pc="end",id=q["id"],status=status,why=why,error="没有额度");head,_,said=(await reader.read()).decode().partition("\r\n\r\n")
         assert f" {seen} " in head and ("x-should-retry: false" in head)==(status<500),head;same((json.loads(said)["error"]["message"],d.fault),("没有额度",(why,"没有额度")))
         if status>=500:await d.out.next(on="away",why=why,text="没有额度")
+    theirs='{"error":{"message":"thinking.type: 不支持"}}'  # The no of a model service itself goes to Claude Code as it is, and to the chat as a sentence.
+    for status,seen,said in ((400,422,theirs),(429,402,theirs),(529,503,json.dumps({"type":"error","error":{"type":"api_error","message":"繁忙"}},ensure_ascii=True))):
+        reader,_=await ask();q=await d.out.next(pc="model");pc(pc="end",id=q["id"],status=status,why="other",error="繁忙",said={"status":seen,"body":theirs});head,_,body=(await reader.read()).decode().partition("\r\n\r\n")
+        assert f" {seen} " in head and ("x-should-retry: false" in head)==(status<500),head;same((body,d.fault),(said,("other","繁忙")))
+        if status>=500:await d.out.next(on="away",why="other",text="繁忙")
     reader,writer=await ask();q=await d.out.next(pc="model");writer.close();await d.out.next(pc="stop",id=q["id"])
 
 

@@ -63,6 +63,11 @@ pub fn claude_catalog(custom:&str)->Option<Value>{
     out.split(|b|*b==b'\n').filter_map(|l|serde_json::from_slice::<Value>(l).ok())
         .find(|v|v["type"]=="control_response").map(|mut v|v["response"]["response"]["models"].take())
 }
+/// What answers for this robot is there: the program is signed in, or the model service has its key.
+pub fn answers(id:&str,kind:&str,custom:&str)->Res<()>{
+    if kind=="api"{return crate::workspace::model_key(id,&crate::api::address(custom)?).map(|_|())}
+    ready(kind,custom)
+}
 pub fn ready(kind:&str,custom:&str)->Res<()>{
     let mut cmd=cli::selected(kind,custom)?;
     if kind=="codex"{

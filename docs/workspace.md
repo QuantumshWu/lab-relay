@@ -10,7 +10,7 @@ Windows 上是 `%LOCALAPPDATA%\LabTwin\robots\<编号>`，Mac 上是 `~/Library/
 | `published/SOUL.md`、`resources/` | 交给机器人的资料和原件 |
 | `history/` | 这些资料的每个版本 |
 | `access/` | 成员的档位和沙盒开关 |
-| `assistant.json` | 选用的模型，没有登录信息 |
+| `assistant.json` | 选用的模型。用 API 时还有它的密钥，不要发给别人 |
 | `instruments/`、`machine-work/` | 实验程序，在电脑上做过什么 |
 | `backups/` | 自己导出的知识备份 |
 | `compose.yaml`、`policy/` | LabTwin 写入的程序文件，不要手工改 |

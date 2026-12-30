@@ -929,10 +929,10 @@ pub(crate) fn never_started(root:&Path)->bool{removal::never_started(root)}
 pub fn removal_info(id:&str)->Res<Value>{removal::inspect(id,None)}
 pub fn remove_instance(id:&str,expected:&Value)->Res<()>{removal::inspect(id,Some(expected)).map(|_|())}
 
-/// The Codex or Claude Code that answers for this robot is there and signed in.
+/// The Codex or Claude Code that answers for this robot is there and signed in, or the model service has its key.
 fn answers(id:&str)->Res<()>{
     let a=brains::settings(id)?;
-    clients::ready(a["source"].as_str().unwrap_or(""),a["custom"].as_str().unwrap_or(""))
+    clients::answers(id,a["source"].as_str().unwrap_or(""),a["custom"].as_str().unwrap_or(""))
 }
 pub fn handle(op:&str, args:&Value) -> Res<Value> {
     if op=="probe" { return Ok(probe()); }

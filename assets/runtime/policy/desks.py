@@ -58,7 +58,7 @@ class Program:
         self.up=asyncio.Event()
         self.links=0  # Connections so far. What one of them has cut off is nobody's fault.
         self.lost=time.monotonic()
-        self.source=""  # Whose subscription answers, "codex" or "claude".
+        self.source=""  # What answers: the subscription of "codex" or of "claude", or a model service with a key, "api".
 
     async def listen(self):
         os.makedirs(os.path.dirname(SOCKET),exist_ok=True)

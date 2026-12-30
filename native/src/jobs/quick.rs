@@ -231,13 +231,13 @@ pub(super) fn run(job:&Session)->Res<()>{
     let robot=workspace::assistant(&id)?.ok_or("请先选择机器人模型。")?;
     let kind=field(&robot,"kind");
     let custom=field(&robot,"custom");
-    let name=if kind=="claude"{"Claude Code"}else{"Codex"};
+    let name=match kind.as_str(){"claude"=>"Claude Code","api"=>"API",_=>"Codex"};
     let title=format!("连接机器人模型 · {name}");
     job.dispatch("set_plan",plan(&title,false))?;
     progress(job,1,"running","正在本机检查 Docker、运行镜像和实例。")?;
     let check=thread::spawn({
-        let k=kind.clone();let path=custom.clone();
-        move||clients::ready(&k,&path)
+        let k=kind.clone();let path=custom.clone();let robot=id.clone();
+        move||clients::answers(&robot,&k,&path)
     });
     host(job)?;
     let info=workspace::indicators(&id)?;
@@ -251,7 +251,7 @@ pub(super) fn run(job:&Session)->Res<()>{
         brains::prepare(|stage|tick(job,stage.to_owned()))?;
     }
     progress(job,1,"done",if cached{"已复用本机的运行环境。"}else{"运行环境已就绪。"})?;
-    progress(job,2,"running",&format!("正在核对 {name} 的登录状态。"))?;
+    progress(job,2,"running",&if kind=="api"{"正在核对 API 的地址和密钥。".to_owned()}else{format!("正在核对 {name} 的登录状态。")})?;
     check.join().map_err(|_|"无法检查本机助手。")??;
     job.lock().ready()?;
     if replace{

@@ -23,7 +23,20 @@ type Snapshot={readingChats?:boolean;retryStudy?:boolean;chatIssues?:string[];st
 
 type Draft={id:string;name:string;notes:string}
 type Role="operator"|"robot"
-const agentName=(kind:string)=>kind==="claude"?"Claude Code":"Codex"
+const agentName=(kind:string)=>kind==="claude"?"Claude Code":kind==="api"?"API":"Codex"
+// Where a model service can be asked: with a lock, or on this PC itself. The PC goes by the same rule.
+const serviceAddress=(a:string)=>a.length<=2000&&/^(https:\/\/|http:\/\/(127\.0\.0\.1|localhost):)[A-Za-z0-9][!-~]*$/.test(a)&&!/[@?#"'\\<>{}|^`]/.test(a)
+// The address as the PC keeps it: without what Claude Code adds to it by itself.
+const serviceBase=(typed:string)=>{
+  let a=typed.trim().replace(/\/+$/,"")
+  for(const tail of ["/v1/messages","/v1"])if(a.endsWith(tail))a=a.slice(0,-tail.length).replace(/\/+$/,"")
+  return a
+}
+/** How much a model takes at once, typed in thousands of tokens as services give it ("128" or "128k"). 0: nothing was said. */
+const contextSize=(typed:string)=>{
+  const t=typed.trim().replace(/k$/i,"").trim()
+  return !t?0:/^[1-9][0-9]{0,3}$/.test(t)?Number(t)*1000:NaN
+}
 const textButton=(s:string,fn:()=>unknown)=>action(s,fn)
 const types:Record<string,string>={
   ...installInfo,
@@ -46,7 +59,10 @@ function labelled(title:string,control:HTMLInputElement|HTMLTextAreaElement){
 
 class Client{
   kind="codex"
-  custom=""
+  custom=""  // The path of a program that the owner has named, or the address of a model service.
+  key=""  // The key for that service, typed just now. The PC keeps it, this window does not.
+  kept=""  // The address whose key the PC keeps for this robot.
+  unborn?:{kind:string;custom:string;key:string}  // What was chosen for a robot that is not there yet. It stands nowhere but here until the robot is made.
   found?:Agent  // The program in use, once the PC has been asked.
   prefs:Preferences
   constructor(readonly role:Role){this.prefs=new Preferences(role)}
@@ -54,15 +70,21 @@ class Client{
     const saved=await this.prefs.load(this.role==="robot"?id:"")
     let stored=""
     try{stored=localStorage.getItem("labrelay."+this.role+".kind")??""}catch{}
-    this.kind=saved?.kind??(agents.find(a=>a.available&&a.kind===stored)??agents.find(a=>a.available))?.kind??"codex"
-    this.custom=saved?.custom??""
+    const chosen=this.role==="robot"&&!id?this.unborn:undefined
+    this.kind=saved?.kind??chosen?.kind??(agents.find(a=>a.available&&a.kind===stored)??agents.find(a=>a.available))?.kind??"codex"
+    this.custom=saved?.custom??chosen?.custom??""
+    this.key=saved?"":chosen?.key??"";this.kept=saved?.kind==="api"?saved.custom:""
     this.found=undefined
   }
-  fork(){const copy=new Client(this.role);copy.kind=this.kind;copy.custom=this.custom;copy.found=this.found;copy.prefs=this.prefs.copy();return copy}
+  fork(){
+    const copy=new Client(this.role)
+    copy.kind=this.kind;copy.custom=this.custom;copy.key=this.key;copy.kept=this.kept;copy.unborn=this.unborn;copy.found=this.found;copy.prefs=this.prefs.copy()
+    return copy
+  }
   value():Saved{
     const settings={...this.prefs.get(this.kind)}
     if(this.role==="robot")settings.access=""
-    return {kind:this.kind,custom:this.custom,settings}
+    return {kind:this.kind,custom:this.custom,settings,...(this.kind==="api"&&this.key?{key:this.key}:{})}
   }
   remember(){
     this.prefs.remember(this.kind)
@@ -211,7 +233,10 @@ export class AgentPanel{
     }finally{this.host.inert=false}
   }
   private current(){return this.bots.find(p=>p.id===this.selected)}
-  private available(c:Client){return c.found?c.found.available:!!c.custom||this.agents.some(a=>a.kind===c.kind&&a.available)}
+  private available(c:Client){
+    if(c.kind==="api")return serviceAddress(c.custom)&&!!c.prefs.get("api").model&&(!!c.key||c.kept===c.custom)
+    return c.found?c.found.available:!!c.custom||this.agents.some(a=>a.kind===c.kind&&a.available)
+  }
   private get active(){return !!this.snap?.active}
   private get resume(){return !!this.selected&&this.last?.id===this.selected&&this.last.status!=="completed"&&this.last.task==="deploy"}
   private storeDraft(draft?:Draft){
@@ -427,17 +452,53 @@ export class AgentPanel{
     const dlg=new Dialog(isGui?"配置助手":"机器人模型")
     dlg.content.classList.add("settings-dialog")
     const controls=wrap("vbox"),program=wrap("vbox"),login=wrap("vbox"),probe=wrap("vbox")
-    const clients=new Segmented(v=>{if(c.kind!==v){c.kind=String(v);c.custom="";c.found=undefined;void paint()}}, "客户端")
-    clients.setChoices([["codex","Codex"],["claude","Claude Code"]])
+    let service=c.kind==="api"?c.custom:c.kept  // The address of the model service, while a program is looked at.
+    const clients=new Segmented(v=>{if(c.kind!==v){c.kind=String(v);c.custom=v==="api"?service:"";c.found=undefined;void paint()}}, "客户端")
+    clients.setChoices(isGui?[["codex","Codex"],["claude","Claude Code"]]:[["codex","Codex"],["claude","Claude Code"],["api","API"]])
     const line=form("narrow")
     line.append(setting("客户端",clients.root))
-    dlg.content.append(note(isGui?"负责这个窗口里的对话和本机操作。":"负责飞书里的回答，用这台电脑上 Codex 或 Claude Code 的订阅。"),line,program,login,probe,controls)
+    dlg.content.append(note(isGui?"负责这个窗口里的对话和本机操作。":"负责飞书里的回答。用这台电脑上 Codex 或 Claude Code 的订阅，或者用一个按量计费的 API。"),line,program,login,probe,controls)
     dlg.addAction("取消","no")
     const save=dlg.addAction("保存","save","primary")
     let round=0  // Only the last look at the programs counts.
     const paint=async()=>{
       const own=++round,name=agentName(c.kind),here=()=>own===round&&dlg.root.open
       clients.setCurrent(c.kind)
+      if(c.kind==="api"){
+        // No program of this PC: an address, its key and a model, as the service names them.
+        const address=input(c.custom,"https://…",2000),key=input(c.key,"",512),model=input(c.prefs.get("api").model,"这家服务文档里的模型名",200)
+        const size=c.prefs.get("api").context,context=input(size?String(Math.max(1,Math.round(size/1000))):"","选填，单位 k，例如 128",12)
+        key.type="password";key.autocomplete="new-password";context.inputMode="numeric"
+        address.setAttribute("aria-label","接口地址");key.setAttribute("aria-label","密钥");model.setAttribute("aria-label","模型名");context.setAttribute("aria-label","上下文长度")
+        const fields=form("narrow"),result=wrap("vbox"),wrong=note("接口地址要以 https:// 开头，不含空格和中文符号，也不带 ? 和 # 后面的部分。")
+        const odd=note("上下文长度填 1 到 9999 的整数，单位是 k（千 token）：128000 token 就填 128。")
+        fields.append(setting("接口地址",address),setting("密钥",key),setting("模型名",model),setting("上下文长度",context))
+        const test=action("测试连接",async()=>{
+          test.disabled=true
+          result.replaceChildren(note("正在向模型问一个很短的问题，一般十几秒。"))
+          const said=await api<{seconds:number}>("agentTest",{id:this.selected,...c.value()})
+            .then(r=>[status("连接正常，"+r.seconds+" 秒收到了模型的回答。","running")],(e:Error)=>[status("没有通过","warning"),words(e.message,"copy")])
+          if(!here())return
+          result.replaceChildren(...said);typed()
+        })
+        const typed=()=>{
+          service=c.custom=serviceBase(address.value);c.key=key.value.trim();c.prefs.get("api").model=model.value.trim()
+          const takes=contextSize(context.value)
+          if(takes>0)c.prefs.get("api").context=takes;else delete c.prefs.get("api").context
+          key.placeholder=c.kept&&c.kept===c.custom?"已保存。要换密钥才填":"这家服务的 API 密钥"
+          wrong.hidden=!c.custom||serviceAddress(c.custom);odd.hidden=!Number.isNaN(takes)
+          test.disabled=save.disabled=!this.available(c)||Number.isNaN(takes)
+        }
+        // What a test has said was about what stood there then.
+        for(const f of [address,key,model,context])f.addEventListener("input",()=>{result.replaceChildren();typed()})
+        controls.hidden=true;login.replaceChildren()
+        program.replaceChildren(note("接口地址填这家服务给 Claude Code 用的那一个，它的文档里叫 ANTHROPIC_BASE_URL。"),fields,wrong,odd,
+          note("上下文长度选填：这个模型一次能容纳多少，单位 k（千 token），这家服务的文档里有。填了以后，机器人在对话快满时自己整理；不填按 1000 算。"),
+          note("按用量计费，费用由这家服务收取。密钥只存在这台电脑上，机器人的容器拿不到。"),row(space(),test))
+        probe.replaceChildren(result)
+        typed()
+        return
+      }
       controls.replaceChildren(c.prefs.controls(c.kind));controls.hidden=false;login.replaceChildren();probe.replaceChildren()
       if(!c.found){
         save.disabled=true
@@ -500,8 +561,12 @@ export class AgentPanel{
     void paint()
     if(!isGui)dlg.content.append(row(action("复制飞书权限清单",()=>this.copyScopes())))
     if(await dlg.open()!=="save")return
-    if(!this.available(c))throw Error("未找到该客户端。")
-    if(!isGui&&this.selected)await api("saveAssistant",{id:this.selected,...c.value()})
+    if(!this.available(c))throw Error(c.kind==="api"?"请填写接口地址、密钥和模型名。":"未找到该客户端。")
+    if(!isGui&&this.selected){
+      await api("saveAssistant",{id:this.selected,...c.value()})
+      // The PC keeps the key now, and only for a service: with a program it has dropped the key.
+      c.kept=c.kind==="api"?c.custom:"";c.key=""
+    }else if(!isGui)c.unborn={kind:c.kind,custom:c.custom,key:c.key}  // A robot that is not there yet gets it when it is made.
     c.remember();this[role]=c;this.top()
   }
   private async selectMemory(offer?:Review){
@@ -923,7 +988,8 @@ export class AgentPanel{
       if(j.materialsApplied||j.created)this.selections.delete(j.creating?this.draft.id:j.id)
       this.last=j
       if(j.id&&(!j.creating||j.created)){
-        if(j.creating)this.storeDraft()
+        // The robot is there. What was chosen for it is its own now, and the key is the PC's.
+        if(j.creating){this.storeDraft();this.robot.unborn=undefined}
         this.selected=j.id
       }else if(j.creating){this.selected="";this.last=undefined}
       this.idle()

@@ -30,7 +30,7 @@ export function access(host:HTMLElement,p:Instance,ctrl:Ops,dirty:(v:boolean)=>v
   const left=col(group('本机接入',[action("重新检测",async()=>{if(allow.value!==p.users.join('\n')&&!await ask("重新检测","这将丢弃未保存的名单修改。","放弃并刷新"))return;await ctrl.refresh();await ctrl.reload("已重新检查本机环境。")})],
     list(line("Docker Desktop",ctrl.env.detail,dReady?status("就绪","running"):link("安装说明","docker")),
     actionLine("pull","运行镜像","飞书连接和中文排版共用一份镜像",ctrl),
-    actionLine("setup","模型接入",p.selectedClient?"自动使用本机 "+(p.selectedClient==="codex"?"Codex":"Claude Code"):"在部署向导中选择助手一次即可。",ctrl),
+    actionLine("setup","模型接入",p.selectedClient==="api"?"使用填写的 API":p.selectedClient?"自动使用本机 "+(p.selectedClient==="codex"?"Codex":"Claude Code"):"在部署向导中选择助手一次即可。",ctrl),
     actionLine("feishu","飞书应用","选择正确机构，扫码新建或复用现有应用。",ctrl))),
     group("飞书后台",[action("权限清单",scopes),link("开发者后台","feishu")],
       list(line("应用能力","开启机器人，配置 WebSocket 长连接和事件 im.message.receive_v1。"),
