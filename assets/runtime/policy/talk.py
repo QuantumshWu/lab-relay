@@ -359,16 +359,17 @@ class Talk:
         self.owes(p,True,True)
         self.wake()
 
-    def promise(self,said=None):
+    def promise(self):
         """Work goes on after an answer. Its card shows that until what comes of it stands there. If it is cut off, by whatever, the
-        card says so, from the next run if need be. `said`: what has just come of it, and more goes on."""
+        card says so, from the next run if need be."""
         waits=[*self.line,*self.open.values()]  # They have no answer yet.
         at_work=[m for m in dict.fromkeys([*self.tasks.values(),self.owed]) if m and not m.quiet and m not in waits]
         for m in [m for m in self.pledges if m not in at_work]:spawn(self.robot.delivery.forget(self.pledges.pop(m)))
         for m in at_work:
             if m in self.pledges:continue
             p=self.pledges[m]=self.robot.inbox.besides(m,{"text":CUT_OFF,"files":[],"goes_on":True,"ended":FAILED})
-            p.above,p.started=said if said and said.n==m.n else m,m.started
+            # Below what went on there last, not below the answer as it once stood: more may have come to stand in the card since.
+            p.above,p.started,m.heir=m.heir or m,m.started,p
             p.wants=self.view(p)[1]
         self.wake()
 
@@ -485,7 +486,7 @@ class Talk:
             # The model is away. What it was to write comes when it is back: the messages are given again, and so is what went on.
             for m in mine:self.back(m)
             if goes_on:self.owes(turn.about,False)
-            return self.promise(goes_on)
+            return self.promise()
         lost=line.get("lost")  # It has written its words, but could not be asked whether the goal is reached.
         if lost and not self.talks.lost(*lost):lost=self.tasks.pop("goal",None) and None
         (kind,goal,reason),self.ending=self.ending or ("","",""),None
@@ -503,7 +504,7 @@ class Talk:
         elif kind and goes_on and not asked and turn.about not in self.tasks.values():spawn(self.robot.delivery.forget(self.pledges.pop(turn.about),notes,ended))
         elif said and (m:=turn.about or turn.last) and not m.quiet:self.beside(m,text,turn.files,turn.parts,notes,ended)
         self.last=asked or self.last
-        self.promise(said and goes_on)
+        self.promise()
         if lost:self.owes(self.tasks.get("goal"),False)
 
     def aims(self,line):
