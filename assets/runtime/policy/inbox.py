@@ -103,6 +103,15 @@ class Store:
     def do(self,sql,*args):
         return self.pool.submit(self.run,sql,args)
 
+    def all(self,steps):
+        """Several changes, each a line and what it is given. They are in the file together or not at all."""
+        def run():
+            try:
+                with self.db:
+                    for sql,args in steps:self.db.execute(sql,args)
+            except Exception:log.exception("The inbox could not be used")
+        return self.pool.submit(run)
+
 
 @dataclass(eq=False)
 class Message:
@@ -242,11 +251,16 @@ class Inbox:
         self.add(more)
         return more
 
+    def change(self,m,values):
+        """It is so from now on, here. What writes that into the file."""
+        for k,v in values.items():setattr(m,k,v)
+        return ("update messages set "+",".join(k+"=?" for k in values)+" where mid=?",
+            (*(json.dumps(v,ensure_ascii=False) if isinstance(v,dict) else "" if v is None else v for v in values.values()),m.key))
+
     def keep(self,m,**values):
         """Changes it, here and in the file. Whoever awaits this knows that it is on the disk."""
-        for k,v in values.items():setattr(m,k,v)
-        return asyncio.wrap_future(self.store.do("update messages set "+",".join(k+"=?" for k in values)+" where mid=?",
-            *(json.dumps(v,ensure_ascii=False) if isinstance(v,dict) else "" if v is None else v for v in values.values()),m.key))
+        sql,args=self.change(m,values)
+        return asyncio.wrap_future(self.store.do(sql,*args))
 
     def once(self,m):
         """A command is never repeated by itself. If the robot breaks down over it, the next run finds this answer to it."""
@@ -257,12 +271,22 @@ class Inbox:
         """Comes back when everything until now is on the disk."""
         self.store.do("select 1").result()
 
-    def close(self,m):
-        """It has its answer, with everything that shares it."""
+    def shut(self,m):
+        """It has its answer, with everything that shares it: here. What writes that into the file."""
         for x in (m,*m.also):
             self.open.pop(x.key,None)
             self.closed[x.key]=time.time()
-            self.store.do("update messages set open=0,event='',answer='' where mid=?",x.key)
+        return [("update messages set open=0,event='',answer='' where mid=?",(x.key,)) for x in (m,*m.also)]
+
+    def close(self,m):
+        """It has its answer, with everything that shares it."""
+        for sql,args in self.shut(m):self.store.do(sql,*args)
+
+    def passes(self,m,more,values):
+        """`m` has its answer, and `more` goes on in its card: `values` is what is written down of that. Both are in the file
+        together or not at all. So the next run never finds a card that belongs to both of them, nor one that says that something
+        is under way and belongs to none. Whoever awaits this knows that it is on the disk."""
+        return asyncio.wrap_future(self.store.all([*([self.change(more,values)] if values else []),*self.shut(m)]))
 
     def keep_talk(self,ident):
         self.store.do("insert into talks values(?,?,?,?,?,?) on conflict(id) do update set newest=excluded.newest",ident,*self.talks[ident])

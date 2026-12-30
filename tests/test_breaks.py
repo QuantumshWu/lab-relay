@@ -38,6 +38,7 @@ async def goes_on():
             nonlocal d
             m=p.say(text);d=d or await p.desk();d.begun(await d.next(text=text));d.done(answer,open=[*others,task]);await r.shows(m,f"{answer}\n{GOING}")
             assert r.open_all_along(m),"the card of an answer after which something goes on has stood there as a finished one on the way"
+            await until(lambda:r.handed(m),5,"the card to belong to what goes on after the answer")  # A break from here on goes on in this card.
             return m
         async def stands(m,*lines):
             try:await until(lambda:[r.words(x) for x in r.answers(m)]==["\n".join(lines)] and r.finished(m),10)
@@ -68,6 +69,45 @@ async def goes_on():
         await r.start();await r.connect();await again(m,"导出完了。")
         try:await until(lambda:[r.words(x) for x in r.answers(m,"interactive")]==["在导出。","导出完了。"] and r.finished(m) and r.finished(m,1) and len(r.answers(m,"file"))==1,15)
         except AssertionError:raise AssertionError(f"the card of the answer should be finished, with what came after the break below it; there is {[r.words(x) for x in r.answers(m)]}, finished: {r.finished(m)}") from None
+        # The same with an answer of several cards. Those that follow the first are made once and never written again by the answer,
+        # so none of them is made as one that is being written on: it would be left like that.
+        LONG="$$x^2$$\n\n"+"\n\n".join(f"第 {i} 句。"*200 for i in range(14))
+        def said(m):return [r.words(x) for x in r.answers(m,"interactive")]
+        def over(m):return all(r.finished(m,n) for n in range(len(said(m))))
+        m=p.say("长的");d.begun(await d.next(text="长的"));await r.shows(m,"正在思考");r.feishu.fail(r"im/v1/files$",times=9,code=0,drop="before",delay=3)
+        d.done(LONG,open=["y"]);await until(lambda:len(said(m))==2,15,"the second card of a long answer");await asyncio.sleep(.5);await r.kill();r.feishu.faults.clear()
+        await r.start();await r.connect();await again(m,"长的也完了。")
+        try:await until(lambda:len(c:=said(m))==3 and "第 13 句" in c[1] and c[2]=="长的也完了。" and over(m),15)
+        except AssertionError:raise AssertionError(f"every card of the long answer should be a finished one, with what came after the break in one of its own; finished: {[r.finished(m,n) for n in range(len(said(m)))]}, the last says {said(m)[-1][-30:]!r}") from None
+        # The robot is stopped while a later answer in a card still goes out, with more to come after it. The answer stays as it
+        # went out, with its pictures, and what comes after it stands below it in the next run.
+        from PIL import Image
+        def pictures(m):return [e["alt"]["content"] for e in json.loads(r.answers(m,"interactive")[0]["body"]["content"])["body"]["elements"] if e["tag"]=="img"]
+        def whole(m):return len(c:=said(m))==3 and len(pictures(m))==2 and "第 0 句" not in c[0] and "第 0 句" in c[1] and "第 13 句" in c[2]
+        Image.new("RGB",(50,50),"red").save(b:=io.BytesIO(),"PNG");p.write("a.png",b.getvalue())
+        m=await begins("两轮","第一轮。","u");d.begun(task="u");await asyncio.sleep(1);r.feishu.fail(r"im/v1/files$",code=0,drop="before",delay=2)
+        d.done("![图](a.png)\n\n"+LONG,open=["v"]);await until(lambda:len(said(m))==3,15,"the cards of the second answer");await asyncio.sleep(.3);await r.stop()
+        assert whole(m),f"an answer that had gone out was written again without its pictures when the robot was stopped: pictures {pictures(m)}, cards begin with {[c[:12] for c in said(m)]}"
+        await r.start();await r.connect();await again(m,"第三轮完了。")
+        try:await until(lambda:whole(m) and said(m)[2].endswith("第三轮完了。") and over(m),15)
+        except AssertionError:raise AssertionError(f"what came after the stop should stand below the answer, in its last card; pictures {pictures(m)}, finished: {[r.finished(m,n) for n in range(len(said(m)))]}, the last says {said(m)[-1][-30:]!r}") from None
+
+
+@case
+async def one_write():
+    """What becomes of two lines of the robot's file in one step is there whole, or not at all. A card passes like that from an answer to what goes on after it."""
+    import inbox
+    folder=Path(tempfile.mkdtemp());s=inbox.Store(folder/"inbox.sqlite3")
+    try:
+        for name in "ab":s.do("insert into marks values(?,1)",name).result()
+        s.all([("update marks set at=2 where name=?",("a",)),("update marks set at=2 where name=?",("b",))]).result()
+        same(s.do("select name,at from marks order by name").result(),[("a",2),("b",2)])
+        logging.disable(logging.CRITICAL)
+        try:s.all([("update marks set at=3 where name=?",("a",)),("update nothing set at=3",())]).result()
+        finally:logging.disable(logging.NOTSET)
+        same(s.do("select name,at from marks order by name").result(),[("a",2),("b",2)])
+    finally:
+        s.pool.submit(s.db.close).result();s.pool.shutdown();shutil.rmtree(folder,ignore_errors=True)
 
 
 @case

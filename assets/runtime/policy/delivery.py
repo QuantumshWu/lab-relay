@@ -106,15 +106,19 @@ class Delivery:
             m.pause=time.monotonic()+min(30,2**m.failures)
             m.refused+=known
 
-    async def joins(self,m):
-        """It goes on in the card of what was said before it. What stands there is written down with it first. So whatever becomes of it,
-        also in the next run, no card is left saying that something is under way."""
+    def takes(self,m):
+        """It goes on in the card of what was said before it. What is to be written down of that."""
         above,m.above=m.above,None
-        if not above.last:return  # That went out without a card.
+        if not above.last:return {}  # That went out without a card.
         card,m.last=above.end or (above.card,above.last)
         if card==above.card:m.late,above.late=above.late,False
         m.stands=[e for e in m.last["body"]["elements"] if e.get("element_id") not in (cards.OPENED,cards.NOTES,cards.ENDED)]  # More comes below it.
-        await self.inbox.keep(m,card=card,answer={**m.answer,"stands":m.stands})
+        return {"card":card,"answer":{**m.answer,"stands":m.stands}}
+
+    async def joins(self,m):
+        """It goes on in the card of what was said before it. What stands there is written down with it first. So whatever becomes of it,
+        also in the next run, no card is left saying that something is under way."""
+        if values:=self.takes(m):await self.inbox.keep(m,**values)
 
     def below(self,m):
         """What waits to go on in the card of this one."""
@@ -192,23 +196,33 @@ class Delivery:
         pause=5
         for n in itertools.count():
             linked=self.inbox.linked_up
-            try:
-                async with m.lock:await self.out(m,strict=n<4)
-                break
-            except OSError as e:log.warning("An answer waits for the connection to Feishu: %s",type(e).__name__)
-            except Exception:
-                log.exception("An answer could not be shown")
-                break
-            if time.time()-m.created/1000>KEPT:break
+            async with m.lock:
+                try:
+                    await self.out(m,strict=n<4)
+                    over=True
+                except OSError as e:
+                    log.warning("An answer waits for the connection to Feishu: %s",type(e).__name__)
+                    over=time.time()-m.created/1000>KEPT
+                except Exception:
+                    log.exception("An answer could not be shown")
+                    over=True
+                # With its card still in hand: nothing else writes into it between its answer and its end.
+                if over:
+                    await self.ends(m,failed)
+                    break
             await either(pause,linked)
             pause=5 if linked.is_set() else min(60,pause*2)
-        # What goes on in this card takes it over before this one is done with. So a card that says that something is under way
-        # always belongs to something that the next run finds.
-        if more:=self.below(m):
-            async with more.lock:
-                if more.above is m:await self.joins(more)
-        self.close(m,failed)
         if m.late and m.last:spawn(self.last_word(m))
+
+    async def ends(self,m,failed=False):
+        """Nothing more is to be said to it. What goes on in its card takes the card over in the same moment, in the file too. So a
+        card that says that something is under way belongs to exactly one thing that the next run finds."""
+        more=self.below(m)
+        if not more:return self.close(m,failed)
+        async with more.lock:await self.inbox.passes(m,more,self.takes(more) if more.above is m else {})
+        for x in (m,*m.also):spawn(self.unmark(x,failed and x is m))
+        # The last of several cards was made as a finished one. What still goes on there says so at once, now that the card is its own.
+        if more.answer.get("goes_on") and more.answer.get("text") and more.last and cards.finished(more.last):spawn(self.status(more,"",more.wants))
 
     async def last_word(self,m):
         """Feishu takes the changes of a card in the order in which they arrive, and one that was given up can still arrive after
@@ -289,6 +303,8 @@ class Delivery:
         sheets[-1]+=notes
         failed=[]
         # Something goes on in this card. Then it is never a finished one on the way: the answer stands there with what that is at.
+        # That is so for the card of the message, which this answer writes again if a break comes. A card that follows it is made
+        # once, and is never made as one that is being written on.
         going="" if end else getattr(self.below(m),"wants","")
         try:await self.lay(m,text,sheets,images,failed,end,going)
         except Refused as e:
@@ -309,15 +325,15 @@ class Delivery:
             except Refused:log.warning("Feishu takes nothing for this message")
 
     async def lay(self,m,text,sheets,images,failed,end="",going=""):
-        """The first sheet is the card of the message, the others follow it. Below the last one stands how it has ended, or what
-        the work is at that goes on in it."""
+        """The first sheet is the card of the message, the others follow it. Below the last one stands how it has ended. `going`:
+        what the work is at that goes on in it, if it is one card."""
         try:await self.show(m,cards.card(sheets[0],cards.brief(text),going*(len(sheets)==1),end*(len(sheets)==1)),True)
         except Refused as e:
             log.warning("Feishu does not take this answer as it is formatted: %s",e.code)
             sheets=[[*m.stands,*cards.bare(text),*(cards.picture(key,name) for name,_,key in images)]]
             await self.show(m,cards.card(sheets[0],cards.brief(text),going,end),True)
         for n,sheet in enumerate(sheets[1:],2):
-            payload=cards.card(sheet,doing=going*(n==len(sheets)),ended=end*(n==len(sheets)))
+            payload=cards.card(sheet,ended=end*(n==len(sheets)))
             try:m.end=await self.send(m,"interactive",payload,f"card{n}"),payload
             except Refused:
                 said="\n\n".join(e["content"] for e in sheet if e["tag"]=="markdown")
