@@ -189,7 +189,7 @@ class Rooms:
 
     def for_me(self,m):
         """A person names the robot, or stops what it does for them here. For whom anything else is goes to hear()."""
-        if not m.group:return True
+        if not m.group or m.due:return True
         # Two robots that have to answer each other never end. What one of them says is for the model to decide, with a name or without.
         if self.is_robot(m.who):return False
         me=self.robot.feishu.open_id

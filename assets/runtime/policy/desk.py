@@ -239,7 +239,7 @@ class Desk:
             wants=json.loads(await reader.readline() or "{}")
             what=wants.get("what")
             if what=="pc":await self.pass_on(reader,writer,tell)
-            elif what in ("reply","share"):tell({"ok":await self.call(what,**wants["args"])})
+            elif what in ("reply","share","schedule"):tell({"ok":await self.call(what,**wants["args"])})
             elif what=="goal":tell({"ok":{"text":self.brain.aims(str(wants["args"].get("condition") or ""))}})
             elif what:await self.stand_in(wants,fds,reader,tell)
         except Refusal as no:tell({"error":str(no)})

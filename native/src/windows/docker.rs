@@ -6,6 +6,12 @@ pub const NO_ENGINE:&str="本机 Docker Desktop 的 Linux 引擎不可用。请�
 pub const DENIED:&str="此进程无法访问 Docker 管道。请对照窗口检测结果，按客户端策略授权本次 Docker 命令。无需重装。";
 pub const PAGE:&str="https://docs.docker.com/desktop/setup/install/windows-install/";
 
+/// What the engine is called, whether it has to be the one of Docker Desktop, and what a container needs to find this computer.
+macro_rules! engine{()=>{"Docker Desktop"}}
+pub(crate) use engine;
+pub const DESKTOP:bool=true;
+pub const HOST:&[&str]=&[];
+
 pub fn host()->String{"npipe:////./pipe/docker_engine".into()}
 pub fn program() -> Option<PathBuf> {
     // Never resolve an executable from the instance directory or the inherited PATH.

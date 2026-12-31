@@ -1,14 +1,19 @@
 #![windows_subsystem="windows"]
-use std::{borrow::Cow,env,fs,path::PathBuf,sync::mpsc,time::{Instant,Duration}};
+use std::{env,fs,path::PathBuf,time::{Instant,Duration}};
 use serde_json::{json,Value};
-use tao::{dpi::LogicalSize,event::{Event,WindowEvent},event_loop::{ControlFlow,EventLoopBuilder},window::WindowBuilder};
-use wry::{WebContext,WebViewBuilder,http::{Request,Response}};
 mod assets { include!(concat!(env!("OUT_DIR"),"/assets.rs")); }
 /// What each system does in its own way.
 #[cfg(windows)] #[path="windows/mod.rs"] mod os;
 #[cfg(target_os="macos")] #[path="macos/mod.rs"] mod os;
-use os::{frame,prereqs};
-mod caption;
+#[cfg(target_os="linux")] #[path="linux/mod.rs"] mod os;
+#[cfg(unix)] mod unix;
+use os::prereqs;
+/// Who shows the page: a window of this program, or on a server without a desktop a browser elsewhere.
+#[cfg(not(target_os="linux"))] mod caption;
+#[cfg(not(target_os="linux"))] mod window;
+#[cfg(not(target_os="linux"))] use window::{boot,call_owner};
+#[cfg(any(test,target_os="linux"))] mod page;
+#[cfg(target_os="linux")] use page::{boot,call_owner};
 mod workspace;
 mod preferences;
 mod materials;
@@ -40,7 +45,7 @@ fn data()->Result<PathBuf,String>{
     Ok(p)
 }
 fn open(path:&str)->Result<Value,String>{
-    if os::open(path){Ok(json!({}))}else{Err("没有打开。请自行打开对应的文件夹或网页。".into())}
+    if os::open(path){Ok(json!({}))}else{Err(os::unopened(path))}
 }
 fn draft()->Value{
     let n=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos() as u32;
@@ -138,16 +143,6 @@ fn reply(req:&Value)->String {
     let mut data=match result {Ok(v)=>json!({"value":v}), Err(e)=>json!({"error":e})};
     data["seq"]=json!(req["seq"].as_u64());data.to_string()
 }
-/// Everything reaches the window through its event loop. Without the loop the window
-/// would stay on the screen and answer nothing, so the program ends.
-fn tell(to:&tao::event_loop::EventLoopProxy<Signal>,signal:Signal){
-    if to.send_event(signal).is_err(){std::process::exit(1)}
-}
-static WINDOW:std::sync::OnceLock<tao::event_loop::EventLoopProxy<Signal>>=std::sync::OnceLock::new();
-/// A task needs its owner, who may be looking at something else. The taskbar button shows it.
-fn call_owner(){
-    if let Some(to)=WINDOW.get(){tell(to,Signal::Attention)}
-}
 /// The page waits for every request. One that crashes is answered as well, with its place.
 fn answer(req:&Value)->String {
     std::thread_local!{static PLACE:std::cell::RefCell<String>=const{std::cell::RefCell::new(String::new())}}
@@ -167,16 +162,14 @@ fn answer(req:&Value)->String {
         json!({"seq":req["seq"],"error":format!("LabTwin 内部出错（{place}），这次操作没有完成，可以重试。")}).to_string()
     })
 }
-fn resource(_:wry::WebViewId, req:Request<Vec<u8>>)->Response<Cow<'static,[u8]>>{
-    let name=match req.uri().path(){"/"=>"index.html",s=>s.trim_start_matches('/')};
-    let content=assets::WEB.iter().find(|(key,_)|*key==name);
+/// A file of the page and its kind.
+fn asset(path:&str)->(Option<&'static [u8]>,&'static str){
+    let name=match path{"/"=>"index.html",s=>s.trim_start_matches('/')};
     let mime=if name.ends_with(".js"){"text/javascript"}else if name.ends_with(".css"){"text/css"}else{"text/html"};
-    Response::builder().status(if content.is_some(){200}else{404})
-      .header("Content-Type",format!("{mime}; charset=utf-8")).header("Cache-Control","no-store")
-      .header("X-Content-Type-Options","nosniff")
-      .header("Content-Security-Policy","default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
-      .body(Cow::Borrowed(content.map(|e|e.1).unwrap_or_default())).unwrap()
+    (assets::WEB.iter().find(|(key,_)|*key==name).map(|e|e.1),mime)
 }
+/// What the page may load and do.
+const RULES:&str="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 /// The yes to an update of all robots holds until every one of them has it, also when this PC goes off in between.
 /// It is one for this version: a program that is older than the robots has to ask.
 fn agreed(now:bool)->bool{
@@ -187,115 +180,34 @@ fn agreed(now:bool)->bool{
     if !late{let _=fs::remove_file(note);}
     late
 }
-enum Signal { Reply(String), Exit(i32), Caption(Value), PageReady, Attention }
-fn boot()->Result<(),String>{
-    let smoke=env::args().nth(1).as_deref()==Some("--self-test");
-    let page=match env::args().nth(1).as_deref(){Some("--self-test")=>"#self-test",Some("--updated")=>"#updated",
-        Some("--updated-all")=>{agreed(true);"#updated-all"}
-        _ if agreed(false)=>"#updated-all",_=>""};
-    if !smoke{os::leave_terminal();os::install::clean(page.starts_with("#updated"));broker::restore();conversations::connection::start()}
-    let app_dir=if smoke {
-      let p=os::temp().join(format!("labrelay-smoke-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos()));
-      fs::create_dir(&p).map_err(|_|"无法创建隔离测试目录。")?;
-      // Set once, before any threads or the event loop start.
-      unsafe{env::set_var("LABRELAY_HOME",p.join("robots"))}
-      p
-    }else{data()?};
-    let events=EventLoopBuilder::<Signal>::with_user_event().build();
-    let window=frame::shape(WindowBuilder::new()).with_title(concat!("LabTwin v",env!("CARGO_PKG_VERSION"))).with_visible(false)
-      .with_inner_size(LogicalSize::new(750.,555.)).with_min_inner_size(LogicalSize::new(460.,340.))
-      .build(&events).map_err(|_|"无法创建桌面窗口。")?;
-    let caption_proxy=events.create_proxy();
-    frame::install(&window,move |v|{tell(&caption_proxy,Signal::Caption(v));})?;
-    let mut context=WebContext::new(Some(app_dir.join("ChatUI")));
-    let (tx,rx)=mpsc::channel::<String>();
-    let proxy=events.create_proxy();
-    std::thread::spawn(move||{
-      let reading=std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-      for raw in rx {
-        let Ok(req)=serde_json::from_str::<Value>(&raw) else {continue};
-        if req["op"]=="exit" {
-          tell(&proxy,Signal::Exit(if req["args"]["ok"]==true{0}else{2}));
-          break;
-        }
-        if smoke && !matches!(req["op"].as_str(),Some("manual"|"create"|"list"|"skills"|"publish"|"rollback"|"skill"|"backup"|"restore"|"access")){continue}
-        if matches!(req["op"].as_str(),Some("chatCatalog"|"chatSync"|"standing"|"status"|"probe"|"start"|"stop"|"setup"|"checkUpdate"|"installUpdate"|"updateRobot"|"permissions"|"models"|"claudeStatus"
-          |"brains.status"|"brains.install"|"servers.list"|"servers.set"|"servers.remove"|"servers.check"
-          |"agentDiscover"|"agentLocate"|"agentVerifyEntry"|"agentTest"|"agentModels")){
-          // ZIP indexing, Docker, GitHub, the clients and an MCP server that starts can take time. Keep window messages responsive.
-          let dest=proxy.clone();
-          std::thread::spawn(move||{tell(&dest,Signal::Reply(answer(&req)));});
-          continue
-        }
-        if matches!(req["op"].as_str(),Some("agentDirectory"|"audienceDirectory")){
-          // Keep Cancel, poll and the owner-only path available even if the
-          // Feishu directory is slow. At most one lookup per window.
-          use std::sync::atomic::Ordering;
-          if reading.swap(true,Ordering::AcqRel){
-            tell(&proxy,Signal::Reply(json!({"seq":req["seq"],"error":"正在读取通讯录，请稍后刷新。"}).to_string()));
-          }else{
-            let busy=reading.clone();
-            let dest=proxy.clone();
-            std::thread::spawn(move||{
-              let response=answer(&req);
-              busy.store(false,Ordering::Release);
-              tell(&dest,Signal::Reply(response));
-            });
-          }
-          continue
-        }
-        tell(&proxy,Signal::Reply(answer(&req)));
+/// What goes on as long as the program is open, whether anybody looks at the page or not.
+fn begin(updated:bool){os::install::clean(updated);broker::restore();conversations::connection::start()}
+/// One request of the page. `to` takes the reply. What can take time is done beside the others.
+fn take(req:Value,to:impl FnOnce(String)+Send+'static){
+    if matches!(req["op"].as_str(),Some("chatCatalog"|"chatSync"|"standing"|"status"|"probe"|"start"|"stop"|"setup"|"checkUpdate"|"installUpdate"|"updateRobot"|"permissions"|"models"|"claudeStatus"
+      |"brains.status"|"brains.install"|"servers.list"|"servers.set"|"servers.remove"|"servers.check"
+      |"agentDiscover"|"agentLocate"|"agentVerifyEntry"|"agentTest"|"agentModels")){
+      // ZIP indexing, Docker, GitHub, the clients and an MCP server that starts can take time. Keep window messages responsive.
+      std::thread::spawn(move||to(answer(&req)));
+      return
+    }
+    if matches!(req["op"].as_str(),Some("agentDirectory"|"audienceDirectory")){
+      // Keep Cancel, poll and the owner-only path available even if the
+      // Feishu directory is slow. At most one lookup at a time.
+      use std::sync::atomic::{AtomicBool,Ordering};
+      static READING:AtomicBool=AtomicBool::new(false);
+      if READING.swap(true,Ordering::AcqRel){
+        to(json!({"seq":req["seq"],"error":"正在读取通讯录，请稍后刷新。"}).to_string());
+      }else{
+        std::thread::spawn(move||{
+          let response=answer(&req);
+          READING.store(false,Ordering::Release);
+          to(response);
+        });
       }
-    });
-    let url=format!("{}{page}",os::PAGE);
-    let ready_proxy=events.create_proxy();
-    let _=WINDOW.set(events.create_proxy());
-    let view=WebViewBuilder::new_with_web_context(&mut context)
-      .with_custom_protocol("labrelay".into(),resource)
-      .with_on_page_load_handler(move |phase,_|{
-          if matches!(phase,wry::PageLoadEvent::Finished){tell(&ready_proxy,Signal::PageReady);}
-      })
-      .with_navigation_handler(|s|s.split('#').next()==Some(os::PAGE))
-      .with_download_started_handler(|_,_|false)
-      .with_new_window_req_handler(|_,_|wry::NewWindowResponse::Deny)
-      .with_ipc_handler(move|msg|{
-          if msg.body().len()<=16*1024*1024 && matches!(msg.uri().host(),Some("labrelay.localhost"|"localhost")){
-             let _=tx.send(msg.into_body());
-          }
-      })
-      .with_devtools(false).with_url(&url).build(&window)
-      .map_err(|_|os::NO_PAGE)?;
-    frame::raise(&window);
-    let timeout=Instant::now()+Duration::from_secs(35);
-    events.run(move |event,_,flow|{
-        let _keep_alive=(&window,&context);
-        *flow=if smoke {ControlFlow::WaitUntil(timeout)} else {ControlFlow::Wait};
-        if smoke && Instant::now()>timeout {std::process::exit(3);}
-        match event {
-            Event::UserEvent(Signal::PageReady)=>{
-                frame::raise(&window);
-                if let Some(s)=frame::caption(&window){
-                    let _=view.evaluate_script(&format!("window.receiveCaption?.({s})"));
-                }
-                if !smoke{window.set_visible(true);}
-            }
-            Event::UserEvent(Signal::Caption(s))=>{
-                let _=view.evaluate_script(&format!("window.receiveCaption?.({s})"));
-            }
-            Event::WindowEvent{event:WindowEvent::ScaleFactorChanged{..},..}=>{
-                frame::raise(&window);
-            }
-            Event::WindowEvent{event:WindowEvent::CloseRequested,..}=>{
-                let _=view.evaluate_script("if(window.tryClose)window.tryClose();else window.ipc.postMessage(JSON.stringify({op:'exit',args:{ok:true}}))");
-            }
-            // Only the Dock sends this.
-            Event::Reopen{..}=>{window.set_minimized(false);window.set_visible(true);window.set_focus();}
-            Event::UserEvent(Signal::Reply(s))=>{let _=view.evaluate_script(&format!("window.deliver({s})"));},
-            Event::UserEvent(Signal::Attention)=>window.request_user_attention(Some(frame::CALL)),
-            Event::UserEvent(Signal::Exit(n))=>{if smoke{std::process::exit(n)}*flow=ControlFlow::Exit},
-            _=>{}
-        }
-    })
+      return
+    }
+    to(answer(&req))
 }
 fn inspect_instance(id:&str)->Result<Value,String>{
     let mut state=workspace::indicators(id)?;
@@ -353,6 +265,13 @@ fn renew(id:&str,idle:bool)->Result<Value,String>{
 
 fn main(){
     os::prepare();
+    #[cfg(target_os="linux")]
+    if env::args().nth(1).as_deref()==Some("--address"){
+        match page::address(){
+            Ok(text)=>{println!("{text}");return},
+            Err(e)=>{eprintln!("{e}");std::process::exit(1)}
+        }
+    }
     if env::args().nth(1).as_deref()==Some("--receive-selected-chats"){
         match conversations::desktop::resume_selection(){
             Ok(n)=>{println!("已接收 {n} 条已勾选对话");return},

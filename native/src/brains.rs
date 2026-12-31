@@ -7,8 +7,10 @@ use std::{env,fs,io::{BufRead,BufReader},path::PathBuf,process::Stdio,sync::{Mut
 type Res<T>=Result<T,String>;
 const PLACE:&str="/opt/brains";
 const POLICY:&str="/opt/labtwin/policy";
+/// This computer, as a container calls it.
+const HOST:&str="host.docker.internal";
 pub(crate) const UNSET:&str="这台机器人没有可用的模型设置。请在 LabTwin 的「机器人模型」中选择 Codex、Claude Code 或 API。";
-const BROKEN:&str="Docker 没有装好 Claude Code。请检查 Docker Desktop 和网络，然后再试。已下载的部分不会重复下载。";
+const BROKEN:&str=concat!("Docker 没有装好 Claude Code。请检查 ",os::docker::engine!()," 和网络，然后再试。已下载的部分不会重复下载。");
 /// What is being fetched right now, for a window that wants to show it.
 static FETCHING:Mutex<String>=Mutex::new(String::new());
 
@@ -34,7 +36,9 @@ pub fn run_args()->Res<Vec<String>>{Ok(shared(false))}
 fn shared(install:bool)->Vec<String>{
     let mut args=vec!["--mount".into(),format!("type=volume,source={},target={PLACE}{}",volume(),if install{""}else{",readonly"})];
     // The password of a proxy is not for everybody who has a desk.
-    args.extend(network(cli::proxy().filter(|p|install||!p.contains('@')),env::var("NO_PROXY").ok()).into_iter().flat_map(|(k,v)|["--env".into(),format!("{k}={v}")]));
+    let way=network(cli::proxy().filter(|p|install||!p.contains('@')),env::var("NO_PROXY").ok());
+    if way.first().is_some_and(|(_,proxy)|proxy.contains(HOST)){args.extend(os::docker::HOST.iter().map(|s|(*s).to_owned()))}
+    args.extend(way.into_iter().flat_map(|(k,v)|["--env".into(),format!("{k}={v}")]));
     args
 }
 /// The proxy of this PC as a container sees it. Feishu is reached without it, as by the robot itself.
@@ -43,9 +47,9 @@ fn network(proxy:Option<String>,except:Option<String>)->Vec<(&'static str,String
     let (scheme,rest)=proxy.split_once("://").unwrap_or(("http",&proxy));
     let (user,host)=rest.rsplit_once('@').map_or(("",rest),|(u,h)|(&rest[..=u.len()],h));
     let port=["127.0.0.1","localhost","[::1]"].iter().find_map(|own|host.strip_prefix(own)).filter(|p|p.is_empty()||p.starts_with([':','/']));
-    let proxy=format!("{scheme}://{user}{}",port.map_or(host.to_owned(),|port|format!("host.docker.internal{port}")));
+    let proxy=format!("{scheme}://{user}{}",port.map_or(host.to_owned(),|port|format!("{HOST}{port}")));
     let except=except.into_iter().filter(|s|!s.is_empty())
-        .chain(["localhost,127.0.0.1,::1,host.docker.internal,.feishu.cn,.larksuite.com".to_owned()]).collect::<Vec<_>>().join(",");
+        .chain([format!("localhost,127.0.0.1,::1,{HOST},.feishu.cn,.larksuite.com")]).collect::<Vec<_>>().join(",");
     vec![("HTTPS_PROXY",proxy.clone()),("HTTP_PROXY",proxy),("NO_PROXY",except)]
 }
 

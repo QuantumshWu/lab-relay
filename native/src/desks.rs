@@ -110,7 +110,7 @@ impl Desk{
         let on=match (line["do"].as_str(),line["on"].as_str()){
             (Some("say"),_) if line["n"]!=json!([])=>true,
             (_,Some("begun"))=>true,
-            (_,Some("done"))=>line["open"].as_u64()>Some(0),
+            (_,Some("done"))=>line["open"].as_array().map_or(line["open"].as_u64()>Some(0),|open|!open.is_empty()),
             _=>return
         };
         let mut work=lock(&self.work);

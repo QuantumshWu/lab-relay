@@ -40,8 +40,10 @@ fn main() {
         println!("cargo:rustc-cfg=labtwin_team");
     }
     // The system that the program is made for, which need not be the one that makes it.
-    let windows=env::var("CARGO_CFG_TARGET_OS").as_deref()==Ok("windows");
-    if windows{icon::emit(&out.join("icon.res"));}else{
+    let system=env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    let windows=system=="windows";
+    if windows{icon::emit(&out.join("icon.res"));}
+    if system=="macos"{
         // The model process of a robot is this program without its app. macOS finds the same words in it.
         println!("cargo:rerun-if-changed=Info.plist");
         let info=out.join("Info.plist");

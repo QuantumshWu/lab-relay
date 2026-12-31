@@ -137,13 +137,16 @@ pub fn attach(id:&str)->Res<()>{
         .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     let mut child=os::apart(&mut cmd).spawn().map_err(|_|"无法启动机器人的本机连接。")?;
     // One that is already alive may sit in its longest pause of 20 s.
-    let start=Instant::now();
+    let start=Instant::now();let mut there=false;
     while start.elapsed()<Duration::from_secs(40){
-        if online(id){return Ok(())}
+        there=online(id);
+        if there{break}
         if let Ok(Some(status))=child.try_wait() && !status.success(){break}
         thread::sleep(Duration::from_millis(130));
     }
-    Err("Docker 已启动，但没有连上机器人。请检查当前实例后续办。".into())
+    // Somebody takes note of its end, or what is left of it stays in the list of processes.
+    thread::spawn(move||{let _=child.wait();});
+    if there{Ok(())}else{Err("Docker 已启动，但没有连上机器人。请检查当前实例后续办。".into())}
 }
 /// Reattach only to a service already started by its owner. No installation,
 /// login, network model request or container start is triggered here.

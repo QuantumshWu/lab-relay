@@ -118,6 +118,7 @@ impl Release {
 }
 
 /// "host:port" as an address. Nothing else is accepted.
+#[cfg(any(test,not(target_os="linux")))]
 pub(crate) fn proxy_url(server:&str)->Option<String>{
     let (host,port)=server.split_once(':')?;
     let port=port.parse::<u16>().ok().filter(|n|*n>0)?;

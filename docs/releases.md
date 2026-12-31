@@ -22,16 +22,18 @@ LabTwin 打开时和之后每六小时查看一次 GitHub 上最新的正式 Rel
 
 1. 构建 Windows 版：`npm run build`，得到 `dist/public/LabTwin.exe`。
 2. 构建 Mac 版：在 Mac 上运行 `node tools/mac.mjs`，或者把改动推到 `macos` 分支，由 GitHub 构建，得到 `LabTwin-macos.zip`。
-3. 签名。两个平台各做一次，输出文件夹要是空的：
+3. 构建 Linux 版：在 Ubuntu 22.04 上运行 `node tools/linux.mjs`，或者把改动推到 `linux` 分支，由 GitHub 构建，得到 `LabTwin-linux-x64.tar.gz`。
+4. 签名。每个平台各做一次，输出文件夹要是空的：
 
    ```powershell
    $keys = Join-Path $env:LOCALAPPDATA 'LabTwinReleaseKeys'
    node tools/release.mjs sign $keys dist/public/LabTwin.exe dist/release
    node tools/release.mjs sign $keys LabTwin-macos.zip dist/release-mac
+   node tools/release.mjs sign $keys LabTwin-linux-x64.tar.gz dist/release-linux
    ```
 
-4. 把 `LabTwin.exe`、`labrelay.json`、`LabTwin-macos.zip`、`labrelay-macos.json` 和离线包放进同一个 Release。标签是 `v主版本.次版本.修订号`，设为最新的正式版。已经发布的版本不再改动。
-5. 在 [VERIFICATION.md](../VERIFICATION.md) 写明试过什么、没有试过什么，以及文件的 SHA-256。
+5. 把 `LabTwin.exe`、`labrelay.json`、`LabTwin-macos.zip`、`labrelay-macos.json`、`LabTwin-linux-x64.tar.gz`、`labrelay-linux.json` 和离线包放进同一个 Release。标签是 `v主版本.次版本.修订号`，设为最新的正式版。已经发布的版本不再改动。
+6. 在 [VERIFICATION.md](../VERIFICATION.md) 写明试过什么、没有试过什么，以及文件的 SHA-256。
 
 ## 签名密钥
 

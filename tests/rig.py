@@ -4,6 +4,7 @@ Made up are Feishu (made_up_feishu.py), the desktop program (Rig), the brain (De
 its folders (Rig.folders). Unix sockets are TCP here, and the signal with which Docker ends a container is a line on stdin. So it runs on Windows too.
 """
 import base64,hashlib,importlib,io,json,re,signal,socket,sqlite3,threading
+from datetime import datetime,timezone
 from pathlib import PurePosixPath
 from common import *
 import cards
@@ -28,6 +29,11 @@ def service(folder,url,pipe,work,*times):
 
 def actor(who):return hashlib.sha256(f"LabTwin-owner-v1\0{Feishu.app}\0{who}".encode()).hexdigest()
 def scope(who,chat,thread=""):return hashlib.sha256(json.dumps([who,chat,thread,""],ensure_ascii=False,separators=(",",":")).encode()).hexdigest()
+
+
+def at(seconds):
+    """So many seconds from now, as the brain writes a time."""
+    return datetime.fromtimestamp(time.time()+seconds,timezone.utc).isoformat()
 
 
 AIMLESS={"do":"aim","text":""}  # A stop gives up the goal, whether the service knows of one or not.
@@ -66,12 +72,13 @@ class Desk:
         while (a:=await self.next("answer",seconds=30))["id"]!=i:pass
         return a["ok"] if "ok" in a else a["error"]
     async def reply(self,**args):return said["text"] if isinstance(said:=await self.call("reply",**args),dict) else said
+    async def schedule(self,action="set",**args):return said["text"] if isinstance(said:=await self.call("schedule",action=action,**args),dict) else said
     def gone(self,why=""):self.over=True;self.rig.desks.pop(self.id,None);self.rig.send({"desk":self.id,"gone":why})
 
 
 class Chat:
     """One person in one chat or topic, with a conversation of their own."""
-    def __init__(self,rig,who,chat,thread=""):self.rig,self.who,self.chat,self.scope,self.folder=rig,who,chat,scope(who,chat,thread),rig.folder/"spaces"/scope(who,chat,thread)
+    def __init__(self,rig,who,chat,thread=""):self.rig,self.who,self.chat,self.thread,self.scope,self.folder=rig,who,chat,thread,scope(who,chat,thread),rig.folder/"spaces"/scope(who,chat,thread)
     def say(self,text="",**more):return self.rig.feishu.say(self.who,self.chat,text,**more)
     def file(self,name,data,picture=False):return self.say(kind="image" if picture else "file",content={"image_key":self.rig.feishu.put("",data,True)} if picture else {"file_key":self.rig.feishu.put(name,data),"file_name":name})
     def write(self,name,data):
@@ -204,13 +211,18 @@ class Rig:
         """Whether the card of a message has been one that is written on ever since it is there, and never a finished one on the way."""
         if len(found:=self.answers(mid,"interactive"))<=n:return False
         return not any(cards.finished(json.loads(c)) for c in (found[n].get("first") or found[n]["body"]["content"],*found[n].get("changes",())))
+    def rows(self,sql,*args):
+        """What the robot's file says."""
+        try:
+            with contextlib.closing(sqlite3.connect((self.folder/"labtwin-inbox.sqlite3").as_uri()+"?mode=ro",uri=True,timeout=5)) as db:return db.execute(sql,args).fetchall()
+        except sqlite3.Error:return []  # It is being written.
+    def runs(self,mid):
+        """The messages by which something has come at its time below this one, and are not over."""
+        return self.rows("select mid from messages where open=1 and mid like ? and event like '%\"due\": {%'",mid+"#%")
     def handed(self,mid):
         """Whether the card of a message has passed, in the robot's file, from its answer to what goes on after it. A break that
         comes before that finds the answer, and one that comes after it finds what goes on."""
-        try:
-            with contextlib.closing(sqlite3.connect((self.folder/"labtwin-inbox.sqlite3").as_uri()+"?mode=ro",uri=True,timeout=5)) as db:
-                rows=dict(db.execute("select mid,card from messages where open=1 and (mid=? or mid like ?)",(mid,mid+"#%")))
-        except sqlite3.Error:return False  # It is being written.
+        rows=dict(self.rows("select mid,card from messages where open=1 and (mid=? or mid like ?)",mid,mid+"#%"))
         return mid not in rows and any(rows.values())
     def marks(self,mid):return [k for m,k in [*self.feishu.reactions.values()] if m==mid]
     async def shows(self,mid,text,seconds=10):

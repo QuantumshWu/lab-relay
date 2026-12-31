@@ -64,7 +64,7 @@ Claude Code is not part of the image or of LabTwin. npm installs it on the PC
 of the user from its publisher's package. Docker Desktop, Codex, Claude Code on
 the PC and access to a model are supplied separately.
 
-The program for macOS includes Selawik 1.01 (Regular and Semibold, unchanged):
+The programs for macOS and Linux include Selawik 1.01 (Regular and Semibold, unchanged):
 Copyright 2015, Microsoft Corporation (www.microsoft.com), with Reserved Font Name Selawik.  All Rights Reserved.  Selawik is a trademark of Microsoft Corporation in the United States and/or other countries.
 
 This Font Software is licensed under the SIL Open Font License, Version 1.1.

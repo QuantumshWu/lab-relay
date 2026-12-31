@@ -1,6 +1,6 @@
 # 准备 Docker
 
-机器人在 Docker Desktop 里运行。Docker 已经可以使用时，LabTwin 直接使用，不改动它。Mac 上请从 [Docker 官网](https://docs.docker.com/desktop/setup/install/mac-install/)安装，下面说的是 Windows。
+机器人在 Docker Desktop 里运行。Docker 已经可以使用时，LabTwin 直接使用，不改动它。Mac 上请从 [Docker 官网](https://docs.docker.com/desktop/setup/install/mac-install/)安装，Linux 服务器用 Docker Engine，见[在 Linux 服务器上使用](linux.md)。下面说的是 Windows。
 
 LabTwin 可以代为安装 WSL 和 Docker Desktop，每一步都先问你。管理员确认、Docker 的协议和重启由你自己完成，程序不会替你点。
 

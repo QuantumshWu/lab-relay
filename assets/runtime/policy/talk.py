@@ -29,7 +29,7 @@ REST=900  # Seconds after which a desk without anything to do is ended.
 LONG=200_000  # Tokens. A longer conversation is summarized before that, as Claude Code does it by itself at a terminal.
 GO=2.5  # What somebody writes within this time after a file or a forwarded record belongs to it.
 FILES=("image","file","media")
-OWN=("text","post","audio","sticker")  # Kinds with which somebody says something. All others only hand something over.
+OWN=("text","post","audio","sticker","due")  # Kinds with which somebody says something. All others only hand something over.
 TRIES=3  # A message that was under way at so many breakdowns in a row may be the reason for them.
 TYPED=("/new","/help","/whoami")
 GOAL="/goal"  # A command of Claude Code itself. It gets it as it was typed.
@@ -52,11 +52,11 @@ CAPPED=RED+" 停了：连续 9 轮都没有达到目标。再说一句话，会�
 CROWDED="机器人的位置不够了，而这里很久没有动静，所以还在后台运行的任务已经结束。还需要的话请再说一次。"
 ABOVE="已在上面的回答里一并答复。"
 GIVEN_UP="处理这条消息时，机器人多次意外中断，所以没有继续。可以把任务拆小，再发一次。"
-HELP="""直接说要做什么就行。做的过程中可以接着说，我做完手上这一步就看。要运行命令、把文件给同事、看或改共享经验，也直接说。
+HELP="""直接说要做什么就行。做的过程中可以接着说，我做完手上这一步就看。要定时做、要运行命令、把文件给同事、看或改共享经验，也直接说。
 - `/stop` 立即停止这个对话里正在做的一切，目标也一起取消
 - `/goal 条件` 一直做到条件达到为止，`/goal clear` 取消
 - `/new` 开始新的对话，文件夹里的文件都还在
-- `/whoami` 查看自己和当前会话的编号"""
+- `/whoami` 查看自己和当前会话的编号，以及你在这里设的定时"""
 
 
 class Turn:
@@ -175,6 +175,7 @@ class Talk:
             if kind in ("text","post"):return rooms.strip(m) or "（只 @ 了你，没有写别的）"*m.group
             if kind in ("interactive","merge_forward"):return await rooms.told(items)
             if kind in FILES:return ""
+            if kind=="due":return attachments.plain(raw["content"])
             if kind in ("audio","sticker"):return f"[{attachments.KINDS[kind]}]"
             return f"[{attachments.KINDS.get(kind,kind)}] {attachments.plain(str(raw.get('content') or ''))[:2000]}"
         (m.quote,theirs),m.own,m.said,m.name,m.lines=await asyncio.gather(quoted(raw.get("parent_id")),self.files(m.mid,items),words(),rooms.name(m.who),
@@ -202,6 +203,7 @@ class Talk:
         """As the brain reads it."""
         if m.lines is not None:m.before,m.after=self.robot.rooms.of(m).news(m)
         facts=["刚才中断过。这条消息还没有得到回答，"+("用 reply 发出的对方已经收到，别的没有收到。" if m.told else "之前为它写的内容对方没有收到。")]*m.again
+        if m.due:facts.insert(0,f"到时间了。这是你自己设的定时 {m.due['id']}（{m.due['repeat'] or '一次'}），原定 {stamp(m.due['at'])}。下面的话是你当时写的，不是对方刚写的。")
         first=next((x for x in (self.writes,*self.open.values()) if x and not x.quiet),None)  # The brain's own words are on its card.
         if m.quiet:facts.append("这句话在群里，没有人在等你的回答。你最后写的话不会发出去，用 reply 发的才会。")
         elif first is not m:facts.append(f"消息 {first.n} 还没有答复完，你直接写的文字都显示在它的卡片上。这条消息有自己的卡片，上面只显示你用 reply（to={m.n}）发的内容。")
@@ -557,6 +559,7 @@ class Talk:
         args=line.get("args") or {}
         try:
             if line.get("name")=="reply":said={"text":await self.reply(turn,args.get("to"),str(args.get("text") or "").strip(),[str(f) for f in args.get("files") or []])}
+            elif line.get("name")=="schedule":said={"text":await self.robot.schedules.ask(self.scope,turn.first or turn.about or self.last,args)}
             elif line.get("name")=="share":said={"text":await self.share(str(args.get("file")),str(args.get("token") or ""))}
             else:said=await self.robot.feishu_call(self,args)
         except (Problem,Refused) as e:desk.answer(line["id"],error=str(e))
@@ -652,7 +655,8 @@ class Talk:
 
     async def command(self,m,word):
         if word=="/help":return HELP
-        if word=="/whoami":return "\n".join([f"你是 {await self.robot.rooms.name(self.who)}",f"open_id：`{self.who}`",f"chat_id：`{self.chat}`",*[f"thread_id：`{self.thread}`"]*bool(self.thread)])
+        if word=="/whoami":return "\n".join([f"你是 {await self.robot.rooms.name(self.who)}",f"open_id：`{self.who}`",f"chat_id：`{self.chat}`",*[f"thread_id：`{self.thread}`"]*bool(self.thread),
+            *(f"定时 {attachments.short(' '.join(str(s).split()),200)}" for s in await self.robot.schedules.of(self.scope))])
         self.drop()
         self.typed.remove(m)  # It does not end itself.
         if self.busy or self.background:await self.halt()
@@ -687,7 +691,7 @@ class Talk:
         """What the card of a message says as long as its answer is not there: the words so far, and below them what there is to
         know besides and how things stand. The time shows that this is still true: a card that nobody writes on keeps an old one."""
         words,sign,doing=self.state(m)
-        notes=self.notes(self.writes is m) if m.answer and not m.typed or self.writes is m else []
+        notes=[*m.planned,*(self.notes(self.writes is m) if m.answer and not m.typed or self.writes is m else [])]
         return words,"\n".join([*notes," ".join(f"{sign} {doing} · 更新于 {attachments.local(time.time()):%H:%M}".split())])
 
     def state(self,m):
@@ -757,6 +761,7 @@ class Talks:
         self.back=asyncio.Event()  # It does.
         self.back.set()
         self.knock=asyncio.Event()
+        self.looking=None  # For what is due by the clock (schedules.py).
 
     def of(self,m):
         if m.scope not in self.all:self.all[m.scope]=Talk(self,m)
@@ -797,9 +802,10 @@ class Talks:
         except (Broken,Refusal):pass
 
     async def rest(self):
-        """Desks without anything to do are ended after a while. What was said there stays in the folder."""
+        """Desks without anything to do are ended after a while. What was said there stays in the folder. And what was to begin by now begins."""
         while True:
             await asyncio.sleep(20)
+            if not self.looking or self.looking.done():self.looking=spawn(self.robot.schedules.look())
             now=time.monotonic()
             for key,t in list(self.all.items()):
                 if t.idle and now-t.used>REST:t.compact() if t.size>LONG else spawn(t.leave())

@@ -201,7 +201,9 @@ fn open_portal(url:&str)->bool{
           "notes":"Sample R81 measured 37 ohm." if pilot else ""}
     text=text[:text.index("fn draft()->Value")]+"fn draft()->Value{json!("+json.dumps(seed,ensure_ascii=False)+")}\n"+text[text.index("fn run(op:"):]
     needle = ".with_ipc_handler(move|msg|{"
-    win.require(text.count(needle)==1, "Review changed IPC registration")
+    front = src / "window.rs"
+    window = front.read_text(encoding="utf8")
+    win.require(window.count(needle)==1, "Review changed IPC registration")
     win.require(text.count("fn main(){") == 1, "Review changed entry point")
     text = text.replace("fn main(){", "fn main(){prereqs::assert_fixture();")
     if pilot:
@@ -213,10 +215,10 @@ fn open_portal(url:&str)->bool{
     else:
         # Operator fixtures start from their own pre-existing synthetic instance.
         # Ordinary chat no longer creates an instance as a side effect.
-        text=text.replace("fn boot()->Result<(),String>{",'''fn boot()->Result<(),String>{
-    let seed=draft();
-    if !workspace::path_for(seed["id"].as_str().unwrap())?.exists(){
-        workspace::handle("create",&seed)?;
+        window=window.replace("fn boot()->Result<(),String>{",'''fn boot()->Result<(),String>{
+    let seed=crate::draft();
+    if !crate::workspace::path_for(seed["id"].as_str().unwrap())?.exists(){
+        crate::workspace::handle("create",&seed)?;
     }
 ''')
     if pilot in ("study","study-claude"):
@@ -234,7 +236,8 @@ fn open_portal(url:&str)->bool{
 """),encoding="utf8")
     init = r'''.with_initialization_script(&format!("const journeyFixture=true,resumed={};\n{}",
             std::env::var_os("JOURNEY_RESUME").is_some(),include_str!("journey.js")))'''
-    path.write_text(text.replace(needle, init + needle + RECEIVER), encoding="utf8")
+    path.write_text(text, encoding="utf8")
+    front.write_text(window.replace(needle, init + needle + RECEIVER), encoding="utf8")
     fixture = tmp / "journey_fixture.py"
     shutil.copyfile(ROOT / "tests/journey_fixture.py", fixture)
     (tmp / "is-fixture").touch()

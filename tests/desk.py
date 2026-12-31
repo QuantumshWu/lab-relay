@@ -89,7 +89,7 @@ def main():
 
     d.say(1,"!!say 我先看看。",bash("id -un; pwd; echo hi >a.txt; sudo sh -c 'echo kept >/etc/lab.conf'; cat /etc/lab.conf; ls /brain",description="看一下"),"!!slow 1 都 做 完 了")
     x=[d.until("begun"),d.until("text"),d.until("step"),d.until("step",over=True),d.until("done")]
-    step("words, a command and the answer are told as they come",[x[0]["n"],x[1]["text"],x[2]["about"],x[4]["text"],x[4]["why"]]==[[1],"我先看看。","看一下","都 做 完 了",None],x)
+    step("words, a command and the answer are told as they come",[x[0]["n"],x[1]["text"],x[2]["about"],x[4]["text"],x[4]["why"]]==[[1],"我先看看。","看一下","我先看看。\n\n都 做 完 了",None],x)
     step("a command runs as the person, an owner has sudo, nobody sees what the brain keeps","person\n/workspace\nkept\n" in d.told() and "Permission denied" in d.told(),d.told())
 
     d.turn(2,'!!tool mcp__labtwin__reply {"to":1,"text":"看图","files":["a.txt"]}',"!!say x")

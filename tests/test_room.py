@@ -109,6 +109,24 @@ async def voices(r):
     await d.says("不。",l);await r.says(m,"不。")
 
 
+@case
+async def due(_):
+    """What was set in a group or a topic comes there at its time. Nobody decides whether it is for the robot, also after a restart. Of somebody who has left, or of a group that is gone, nothing is left. As long as Feishu does not say so, it stays. Who may not speak to the robot any more is passed over."""
+    async with robot("talk=20") as r:
+        async def sets(who,text,repeat="",say=None):
+            m=(say or who.say)("记一下",at=True);d=await who.desk();d.begun(await d.next(text="记一下"));said=await d.schedule(at=at(3),text=text,repeat=repeat);assert "已设定" in said,said;d.done("好。");await r.says(m,"好。");return m,d
+        left=lambda:{json.loads(e)["message"]["content"] for e, in r.rows("select event from schedules")}
+        a,=r.group("due","ou_anna");m,d=await sets(a,"@ 大家看温度");l=await d.next(text="看温度");d.begun(l);d.done("21 度。");await r.says(m,"21 度。\n定时 1：一次",n=1)
+        r.feishu.group("oc_dt","dt","ou_anna",mode="topic");m=r.feishu.say("ou_anna","oc_dt","记一下",at=True);b=Chat(r,"ou_anna","oc_dt",r.feishu.messages[m]["thread_id"]);_,d=await sets(b,"看气压",say=lambda *_,**__:m)
+        await until(lambda:r.runs(m),10,"it is written down");await r.kill();await r.start();await r.connect();d=await b.desk();l=await d.next(text="看气压");d.begun(l);d.done("正常。");await r.says(m,"正常。",n=1);same((r.answers(m)[1]["thread_id"],r.asked),(b.thread,[]))
+        # Somebody has left, a group is dissolved, one does not show its members, and one person may not speak to the robot any more.
+        g,h,i,j=(r.group("due_"+n,"ou_"+n)[0] for n in ("left","over","shut","barred"));[r.feishu.people.setdefault(x.who,x.who) for x in (g,h,i,j)]
+        shut=r.feishu.fail("chats/oc_due_shut/members",999,code=232011);r.feishu.fail("chats/oc_due_over/members",999,code=232009)
+        x,_=await sets(g,"一");r.feishu.chats[g.chat]["members"].clear();y,_=await sets(h,"二");z,e=await sets(i,"三");w,f=await sets(j,"四","FREQ=SECONDLY;INTERVAL=2");r.allow(blocked=[j.who]);[(then,)]=r.rows("select next from schedules where repeat<>''")
+        await until(lambda:left()=={"三","四"},15,"those are gone, and these are not");await until(lambda:r.rows("select next from schedules where repeat<>''")[0][0]>then+2,10,"its times are passed over");same([len(r.answers(n)) for n in (x,y,z,w)],[1]*4)
+        shut["times"]=0;l=await e.next(text="三");e.begun(l);e.done("到了。");await r.says(z,"到了。",n=1);r.allow(blocked=[]);await f.next(text="四");same(left(),{"四"})
+
+
 @contextlib.asynccontextmanager
 async def service():
     async with robot("room.EVERY=.6","room.QUIET=.4","room.STILL=2","room=4","talk.MOST=50") as r:r.mind=mind;yield r
