@@ -1,0 +1,18 @@
+[Unit]
+Description=LabTwin
+Wants=network-online.target
+After=network-online.target docker.service
+
+[Service]
+User=labtwin
+ExecStart=/opt/labtwin/LabTwin
+# An update ends the program, and the new one begins here.
+Restart=always
+RestartSec=5
+# The processes of the robots go on meanwhile.
+KillMode=process
+# The accounts in the containers read the files of the robots.
+UMask=0022
+
+[Install]
+WantedBy=multi-user.target

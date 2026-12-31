@@ -186,7 +186,7 @@ class Delivery:
         """From now on a break can only delay it. `notes`: what there is to know besides. `ended`: the line below it, none if the
         card is going to be written on."""
         await self.inbox.keep(m,answer={"text":text,"files":list(dict.fromkeys(files)),"also":[x.key for x in m.also],"typed":m.typed,"stands":m.stands,
-            "notes":list(notes),"ended":(FAILED if failed else DONE) if ended is None else ended})
+            "notes":[*m.planned,*notes],"ended":(FAILED if failed else DONE) if ended is None else ended})
         spawn(self.deliver(m,failed))
 
     async def deliver(self,m,failed=False):

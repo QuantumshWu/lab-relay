@@ -1,19 +1,12 @@
 //! Where Codex and Claude Code can be on a Mac.
+pub use crate::unix::clients::*;
 use crate::cli::{semver,Kind};
-use std::{env,fs,path::{Path,PathBuf}};
+use std::{fs,path::{Path,PathBuf}};
 
-/// A complete path without a control character.
-pub fn local(path:&Path)->bool{path.is_absolute()&&path.to_str().is_some_and(|s|!s.chars().any(char::is_control)&&!s.split('/').any(|p|p==".."))}
-/// The file that a path stands for: npm, Homebrew and the installers of both clients put links into the folders of PATH.
-pub fn target(path:&Path)->PathBuf{path.canonicalize().unwrap_or_else(|_|path.to_owned())}
 /// The client itself. Whether it is one shows in its answer to --version.
 pub fn native(kind:Kind,path:&Path)->bool{
     let name=path.file_name().and_then(|n|n.to_str()).unwrap_or("");
     (name==kind.name()||name.starts_with(&format!("{}-",kind.name()))&&name.ends_with("-apple-darwin"))&&super::executable(path)
-}
-/// The one that has installed this client lies beside it, where there are several.
-pub fn node(client:&Path)->Option<PathBuf>{
-    client.parent().map(Path::to_owned).into_iter().chain(roots()).map(|dir|dir.join("node")).find(|p|super::executable(p))
 }
 /// What is said when there is no client.
 pub fn nowhere(kind:Kind)->String{
@@ -22,16 +15,6 @@ pub fn nowhere(kind:Kind)->String{
     else{format!("没有找到 {name}。请先安装，或者填写它的完整路径。")}
 }
 
-/// First what a terminal would take, then where programs usually are.
-fn roots()->Vec<PathBuf>{
-    let own=super::home();
-    let mut roots:Vec<_>=env::split_paths(&env::var_os("PATH").unwrap_or_default()).collect();
-    roots.extend([".local/bin",".volta/bin",".bun/bin",".npm-global/bin"].iter().filter_map(|p|Some(own.as_ref()?.join(p))));
-    roots.extend(["/opt/homebrew/bin","/usr/local/bin"].map(PathBuf::from));
-    let mut seen=std::collections::HashSet::new();
-    roots.retain(|p|local(p)&&seen.insert(p.clone()));
-    roots
-}
 /// The desktop apps bring a CLI of their own. Codex keeps it inside the app, Claude in a folder for each version.
 fn bundled(kind:Kind,home:&Path)->Vec<PathBuf>{
     match kind{

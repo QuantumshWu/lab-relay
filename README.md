@@ -2,7 +2,7 @@
 
 **[下载 LabTwin.exe · Windows x64](https://github.com/QuantumshWu/lab-relay/releases/latest/download/LabTwin.exe)**　**[下载 LabTwin-macos.zip · macOS 14 以上](https://github.com/QuantumshWu/lab-relay/releases/latest/download/LabTwin-macos.zip)**
 
-[快速入门](docs/start.md) · [在 Mac 上使用](docs/mac.md) · [版本与校验值](VERIFICATION.md)
+[快速入门](docs/start.md) · [在 Mac 上使用](docs/mac.md) · [在 Linux 服务器上使用](docs/linux.md) · [版本与校验值](VERIFICATION.md)
 
 LabTwin 在自己的电脑上运行飞书机器人，给实验室的人用。机器人就是 Claude Code，在 Docker 容器里工作。模型的回答来自这台电脑上已经登录的 Codex 或 Claude Code 订阅，也可以来自你填写的一个按量计费的 API。容器里不用登录，也拿不到密钥。
 
@@ -14,7 +14,7 @@ LabTwin 在自己的电脑上运行飞书机器人，给实验室的人用。机
 
 ## 需要什么
 
-- Windows 10 或 11 x64，或者 Apple 芯片的 Mac，macOS 14 以上。
+- Windows 10 或 11 x64，或者 Apple 芯片的 Mac，macOS 14 以上。也可以用 Ubuntu 22.04 或 24.04 x64 的[服务器](docs/linux.md)。
 - Docker Desktop。Windows 上没有时，LabTwin 可以代为安装。
 - 已经登录的 Codex 或 Claude Code，命令行版和桌面版都可以。两个都有时，每台机器人可以分别选择。都没有时，可以给机器人填一个 [API](docs/agent.md#用-api)。
 - 手机上的飞书，用来扫码创建机器人。
@@ -40,7 +40,7 @@ LabTwin 在自己的电脑上运行飞书机器人，给实验室的人用。机
 
 | 目录 | 内容 |
 | --- | --- |
-| `native/` | 桌面程序，Rust。窗口用 Tao 和 Wry，在 Windows 上由 WebView2 显示，在 Mac 上由 WebKit 显示 |
+| `native/` | 桌面程序，Rust。窗口用 Tao 和 Wry，在 Windows 上由 WebView2 显示，在 Mac 上由 WebKit 显示。Linux 上没有窗口，页面由程序在本机的 HTTP 上提供 |
 | `ui/` | 窗口的页面，TypeScript。`ui/zlc/` 是 Zou_lab_control_v3 的界面组件，版本 `bd443faef5d3fee01078bf2bbe6f3a1313ee6136` |
 | `assets/runtime/` | 机器人容器里的 Python 程序，随桌面程序分发 |
 | `assets/image/` | 运行镜像的配方 |
@@ -53,6 +53,6 @@ npm ci
 npm run build
 ```
 
-结果是 `dist/public/LabTwin.exe`。Mac 版见[在 Mac 上使用](docs/mac.md#自己制作)。
+结果是 `dist/public/LabTwin.exe`。Mac 版见[在 Mac 上使用](docs/mac.md#自己制作)，Linux 版见[在 Linux 服务器上使用](docs/linux.md#自己制作)。
 
 EXE 没有 Windows 代码签名，Mac 版没有 Apple 开发者签名。窗口里的一键更新会核对发布者的签名，自己下载时请从上面的链接下载。用到的其他软件见 [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt)。

@@ -19,10 +19,10 @@ function channel(repo, key) {
     throw Error("仅支持指数 65537 的 RSA-3072 密钥。");
   return {repo, publicKey:jwk.n, auto:false};
 }
-// The program for Windows, or the zipped app for a Mac, each with a description of its own.
+// The program for Windows, the zipped app for a Mac, or the archive for a Linux server, each with a description of its own.
 function packageOf(bytes) {
-  const kind={MZ:{file:"LabTwin.exe",feed:"labrelay.json"},PK:{file:"LabTwin-macos.zip",feed:"labrelay-macos.json"}}[bytes.toString("ascii",0,2)];
-  if (!kind || bytes.length > 128*1024*1024) throw Error("只接受不超过 128 MiB 的 Windows 可执行文件或 macOS 应用压缩包。");
+  const kind={MZ:{file:"LabTwin.exe",feed:"labrelay.json"},PK:{file:"LabTwin-macos.zip",feed:"labrelay-macos.json"},"\x1f\x8b":{file:"LabTwin-linux-x64.tar.gz",feed:"labrelay-linux.json"}}[bytes.toString("latin1",0,2)];
+  if (!kind || bytes.length > 128*1024*1024) throw Error("只接受不超过 128 MiB 的 Windows 可执行文件、macOS 应用压缩包或 Linux 压缩包。");
   return kind;
 }
 function makeManifest(repo, version, bytes, privateKey) {
@@ -68,7 +68,7 @@ function run([op,first,second,third]) {
   if (op==="test-vector") {
     const {publicKey,privateKey}=gen();
     const source=channel("test-owner/synthetic-bot", publicKey);
-    const bytes=Buffer.from((process.platform==="darwin"?"PK":"MZ")+" LabTwin inert cross-platform verifier test");
+    const bytes=Buffer.from(({darwin:"PK",linux:"\x1f\x8b"}[process.platform]??"MZ")+" LabTwin inert cross-platform verifier test","latin1");
     // Only public data ever leaves this process. No test key is persisted.
     process.stdout.write(serialize({source, body:bytes.toString("base64url"),
       packs:[1,2].map(n=>makeSkills(source.repo,n,privateKey)),
@@ -117,6 +117,6 @@ function run([op,first,second,third]) {
     console.log("离线签名完成。请仅向 "+source.repo+" 的 v"+version+" 发布 "+file+" 和 "+feed+"。");
     return;
   }
-  throw Error("用法：node tools/release.mjs init owner/repo <密钥目录> 或 sign <密钥目录> [EXE 或 ZIP] [输出目录] 或 skills <密钥目录> <正整数修订号> [输出文件]");
+  throw Error("用法：node tools/release.mjs init owner/repo <密钥目录> 或 sign <密钥目录> [EXE、ZIP 或 tar.gz] [输出目录] 或 skills <密钥目录> <正整数修订号> [输出文件]");
 }
 try { run(process.argv.slice(2)); } catch (e) { console.error(e.code || (e instanceof SyntaxError ? "渠道配置格式异常。" : e.message)); process.exitCode=1; }

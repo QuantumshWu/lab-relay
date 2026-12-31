@@ -66,7 +66,7 @@ mod tests{
     #[test] fn the_guides_have_every_place_filled_in(){
         assert_eq!(assets::SKILLS.len(),6);
         // Every place in the commands is filled in, and the self-check is the one that docker.rs runs.
-        for guide in ["windows.md","macos.md"]{
+        for guide in ["windows.md","macos.md","linux.md"]{
             let text=reference(guide).unwrap();
             assert!(text.contains("robot.py --check")&&text.contains("
 ## 2."));

@@ -1,4 +1,4 @@
-//! Local Docker Desktop only. No free-form commands, shell, or raw diagnostic text over IPC.
+//! The local Docker Desktop only, on Linux the local Docker Engine. No free-form commands, shell, or raw diagnostic text over IPC.
 #[path="image_cleanup.rs"]
 pub(crate) mod image_cleanup;
 use crate::{brains,broker::{self,Seen},clients,image,pc,workspace};
@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
-use crate::os::{self,docker::{program as executable,same_dir,DENIED as PIPE_DENIED,MISSING as NOT_INSTALLED,NO_ENGINE}};
+use crate::os::{self,docker::{engine,program as executable,same_dir,DESKTOP,DENIED as PIPE_DENIED,MISSING as NOT_INSTALLED,NO_ENGINE}};
 
 type Res<T> = Result<T, String>;
 #[path="tex.rs"] pub(crate) mod tex;
@@ -28,12 +28,12 @@ const LIST_FORMAT: &str = concat!(
     "{{.Label \"com.docker.compose.project.config_files\"}}"
 );
 
-const UNSTARTED:&str="Docker 没有启动机器人。请检查 Docker Desktop 和磁盘空间，然后重试。";
+const UNSTARTED:&str=concat!("Docker 没有启动机器人。请检查 ",engine!()," 和磁盘空间，然后重试。");
 const LATE:&str="Docker 操作超时，最终状态未知。请检查引擎和实例状态后再试。";
 /// A PC under load answers late. That says nothing about what is installed.
 pub const SLOW:&str="Docker 很久没有回答，电脑可能正忙。请稍等一会儿再试。";
 /// A desk gets parts of the volumes, which engine 26 can do first. The health checks of our services need 25.
-pub const OLD:&str="这台电脑上的 Docker Desktop 太旧。请先把它更新到最新版，再继续。";
+pub const OLD:&str=concat!("这台电脑上的 ",engine!()," 太旧。请先把它更新到最新版，再继续。");
 
 /// Docker's command line, when its engine answers.
 pub(crate) fn program()->Res<PathBuf>{
@@ -88,7 +88,7 @@ fn captured(cmd:&mut Command,seconds:u64,stdin:Stdio,cap:usize)->Res<Capture>{wa
 /// `look` is called again and again until the program has ended.
 fn watched(cmd:&mut Command,seconds:u64,stdin:Stdio,cap:usize,look:&mut dyn FnMut())->Res<Capture>{
     let mut child = os::quiet(cmd).stdin(stdin).stdout(Stdio::piped()).stderr(Stdio::piped())
-        .spawn().map_err(|_| "无法启动 Docker Desktop 命令行。")?;
+        .spawn().map_err(|_| concat!("无法启动 ",engine!()," 命令行。"))?;
     let stdout = child.stdout.take().ok_or("未能建立 Docker 输出通道。")?;
     let stderr = child.stderr.take().ok_or("未能建立 Docker 诊断通道。")?;
     let out = thread::spawn(move || drain_capped(stdout,cap));
@@ -127,17 +127,19 @@ fn permission_denied(output:&Capture)->bool{
 }
 fn engine(exe:&Path)->Res<()>{
     let out=hidden(cli(exe).args(["info","--format","{{.OSType}}|{{.OperatingSystem}}|{{.ServerVersion}}"]),30)?;
-    if out.success(){usable(out.out.trim())}else{Err(if permission_denied(&out){PIPE_DENIED}else{NO_ENGINE}.into())}
+    if out.success(){usable(out.out.trim(),DESKTOP)}else{Err(if permission_denied(&out){PIPE_DENIED}else{NO_ENGINE}.into())}
 }
-fn usable(info:&str)->Res<()>{
-    let version=info.strip_prefix("linux|Docker Desktop|").ok_or(NO_ENGINE)?;
+/// `desktop`: it has to be Docker Desktop. On Linux it is the engine of the system itself, and never Docker Desktop.
+fn usable(info:&str,desktop:bool)->Res<()>{
+    let (system,version)=info.strip_prefix("linux|").and_then(|s|s.rsplit_once('|')).ok_or(NO_ENGINE)?;
+    if (system=="Docker Desktop")!=desktop{return Err(NO_ENGINE.into())}
     if version.split('.').next().and_then(|n|n.parse::<u32>().ok()).is_some_and(|n|n<26){return Err(OLD.into())}
     Ok(())
 }
 
 fn probe() -> Value {
     let Some(exe) = executable() else {
-        return json!({"installed":false,"compose":false,"engine":false,"detail":NOT_INSTALLED});
+        return json!({"docker":engine!(),"installed":false,"compose":false,"engine":false,"detail":NOT_INSTALLED});
     };
     let (compose,result)=thread::scope(|both|{
         let compose=both.spawn(||hidden(cli(&exe).args(["compose","version","--short"]),30));
@@ -149,9 +151,9 @@ fn probe() -> Value {
     let available=result.is_ok();
     let is=|word|result.as_ref().is_err_and(|e|e==word);
     let (denied,old)=(is(PIPE_DENIED),is(OLD));
-    let detail = if denied{PIPE_DENIED}else if old{OLD}else if late{SLOW}else if !compose {"未检测到 Docker Compose 插件。请检查 Docker Desktop 的安装。"}
-        else if !available {NO_ENGINE} else {"Docker Desktop、Compose 和本机 Linux 引擎就绪。"};
-    json!({"installed":true, "compose":compose,"engine":available,"late":late,"permissionDenied":denied,"old":old,"detail":detail})
+    let detail = if denied{PIPE_DENIED}else if old{OLD}else if late{SLOW}else if !compose {concat!("未检测到 Docker Compose 插件。请检查 ",engine!()," 的安装。")}
+        else if !available {NO_ENGINE} else {concat!(engine!(),"、Compose 和本机 Linux 引擎就绪。")};
+    json!({"docker":engine!(),"installed":true, "compose":compose,"engine":available,"late":late,"permissionDenied":denied,"old":old,"detail":detail})
 }
 
 #[derive(Clone,Debug)]
@@ -195,9 +197,9 @@ fn inspect_runtime(exe:&Path,tag:&str)->Res<Option<String>>{
     if !out.success(){
         let error=out.err.to_ascii_lowercase();
         if error.contains("no such image")||error.contains("no such object")||error.contains("not found"){return Ok(None)}
-        return Err("无法核对 Docker 镜像，请检查 Docker Desktop。".into())
+        return Err(concat!("无法核对 Docker 镜像，请检查 ",engine!(),"。").into())
     }
-    let (id,arch)=out.out.trim().split_once('|').ok_or("无法核对 Docker 镜像，请检查 Docker Desktop。")?;
+    let (id,arch)=out.out.trim().split_once('|').ok_or(concat!("无法核对 Docker 镜像，请检查 ",engine!(),"。"))?;
     if image::ours(id,arch)?{return Ok(Some(id.to_owned()))}
     Err("本机同名镜像与这版 LabTwin 的摘要不符，已保留原有内容。请先在「管理」核对。".into())
 }
@@ -367,7 +369,7 @@ impl Target {
         let filter = format!("label=com.docker.compose.project={}",self.project);
         let list = hidden(cli(&self.exe).args(["ps","--all","--no-trunc","--filter",&filter,
             "--format",LIST_FORMAT]),20)?;
-        if !list.success() || list.truncated { return Err("无法核验本机容器归属。请检查 Docker Desktop。".into()); }
+        if !list.success() || list.truncated { return Err(concat!("无法核验本机容器归属。请检查 ",engine!(),"。").into()); }
         parse_project(&list.out,&self.root)
     }
 
@@ -451,7 +453,7 @@ fn complaint(out:&str)->Option<String>{
 }
 fn guard(output:&Capture) -> Res<()> {
     if output.success(){return Ok(())}
-    Err(complaint(&output.out).unwrap_or_else(||"自检没有完成。请检查 Docker Desktop 和目录访问权限，然后重试。".into()))
+    Err(complaint(&output.out).unwrap_or_else(||concat!("自检没有完成。请检查 ",engine!()," 和目录访问权限，然后重试。").into()))
 }
 
 fn validated_link(row:&Value,container:&str,started:&str)->Value{
@@ -483,7 +485,7 @@ fn state(container:Option<&Container>) -> Value {
     let detail = match label {
         Some("running") => "机器人正在运行。",
         Some("restarting") => "机器人启动后又退出了，Docker 正在重试。请查看诊断。",
-        Some("paused") => "容器已暂停。请在 Docker Desktop 核对状态。",
+        Some("paused") => concat!("容器已暂停。请在 ",engine!()," 核对状态。"),
         Some("exited"|"dead") => "容器已停止。",
         None => "尚未创建服务容器。",
         _ => "容器尚未运行，请稍后刷新。"
@@ -960,7 +962,7 @@ pub fn handle(op:&str, args:&Value) -> Res<Value> {
         // Before the robot gets new files. A container that is only stopped keeps its image on the disk, and up to 1.7.13 it has a volume
         // without a name beside those of the robot, which goes only together with it.
         if args["remove"]==true&&!all.is_empty()&&!hidden(cli(&target.exe).args(["rm","--volumes"]).args(&all),60)?.success(){
-            return Err("旧版的容器没有删除成功，还没有更换文件。请检查 Docker Desktop，然后重试。".into())
+            return Err(concat!("旧版的容器没有删除成功，还没有更换文件。请检查 ",engine!(),"，然后重试。").into())
         }
         return Ok(json!({"detail":detail}))
     }
@@ -1079,7 +1081,10 @@ mod tests {
 
     #[test] fn an_engine_that_is_too_old_is_no_missing_one(){
         for (info,is) in [("linux|Docker Desktop|29.10.2",Ok(())),("linux|Docker Desktop|25.0.5",Err(OLD.into())),
-            ("linux|Ubuntu 24.04|29.1.0",Err(NO_ENGINE.into())),("windows|Docker Desktop|29.1.0",Err(NO_ENGINE.into()))]{assert_eq!(usable(info),is,"{info}")}
+            ("linux|Ubuntu 24.04|29.1.0",Err(NO_ENGINE.into())),("windows|Docker Desktop|29.1.0",Err(NO_ENGINE.into()))]{assert_eq!(usable(info,true),is,"{info}")}
+        // The engine of a Linux server, from Docker or from Ubuntu.
+        for (info,is) in [("linux|Ubuntu 24.04.3 LTS|29.1.0",Ok(())),("linux|Ubuntu 22.04.5 LTS|28.2.2",Ok(())),("linux|Ubuntu 22.04.5 LTS|25.0.5",Err(OLD.into())),
+            ("linux|Docker Desktop|29.10.2",Err(NO_ENGINE.into())),("linux",Err(NO_ENGINE.into())),("",Err(NO_ENGINE.into()))]{assert_eq!(usable(info,false),is,"{info}")}
     }
     #[test] fn sandbox_denial_is_not_a_missing_daemon(){
         for msg in ["permission denied while trying to connect to the docker API at npipe","Access is denied.","拒绝访问。"]{
