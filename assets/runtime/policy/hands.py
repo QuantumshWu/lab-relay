@@ -15,7 +15,7 @@ import threading
 SOCKET="/run/labtwin/desk.sock"
 WORK="/workspace"
 PART=1<<20
-HELP="""pc run ['<script>']            run a script on the PC of the lab (PowerShell on Windows, zsh on a Mac). Without an argument it comes from the input:
+HELP="""pc run ['<script>']            run a script on the PC of the lab (PowerShell on Windows, zsh on a Mac, bash on Linux). Without an argument it comes from the input:
                               pc run <<'END' … END
 pc get <path on the PC> [file]    copy a file or picture from the PC to here
 pc put <file> <path on the PC>    copy a file from here to the PC
@@ -31,6 +31,15 @@ REPLY={"name":"reply","description":"把内容立刻发到飞书聊天里，答�
 GOAL={"name":"goal","description":"设定目标。设定后，每一轮结束时由模型判断 condition 是否已经达到：没有达到就自动开始下一轮，达到了或者判断为做不到才停下来。"
     "连续 9 轮没有达到也会停，对方再说话时接着做。它从这一轮结束时开始。condition 留空是取消目标。","inputSchema":{"type":"object","properties":{
         "condition":{"type":"string","description":"达到什么才算完成"}}}}
+
+SCHEDULE={"name":"schedule","description":"定时。到了时间，你会在这个对话里收到 text，像收到一条新消息一样开始一轮，结果发在新的卡片里，接在现在这条消息下面。"
+    "对话关闭、机器人重启或更新以后仍然有效。电脑或机器人当时没有运行，恢复后补做一次。只看得到、也只能取消这个对话里的定时。要修改就先取消再设。",
+    "inputSchema":{"type":"object","required":["action"],"properties":{
+        "action":{"type":"string","enum":["set","list","cancel"]},
+        "at":{"type":"string","description":"set：第一次的时间，RFC 3339，带时区，例如 2027-01-04T09:00:00+08:00"},
+        "repeat":{"type":"string","description":"set：重复规则，RFC 5545 的 RRULE，从 at 算起，例如 FREQ=WEEKLY 或 FREQ=WEEKLY;INTERVAL=2。不写就只做一次"},
+        "text":{"type":"string","description":"set：到时候交给你自己的话。写完整，那时可能已经是新的对话"},
+        "id":{"type":"integer","description":"cancel：定时的编号"}}}}
 
 START={"name":"labtwin_start","description":"再启动一次电脑上的这个 MCP 服务器。启动以后，它自己的工具就在这里。","inputSchema":{"type":"object","properties":{}}}
 ANSWER=100  # So many seconds a server of the PC has for its first answer. Claude Code itself would give up after 120.
@@ -297,7 +306,7 @@ def share(argv):
     return 0
 
 
-OWN={"reply":(REPLY,send),"goal":(GOAL,lambda args:robot("goal",**args))}  # The tools of the brain that only the robot can do.
+OWN={"reply":(REPLY,send),"goal":(GOAL,lambda args:robot("goal",**args)),"schedule":(SCHEDULE,lambda args:robot("schedule",**args))}  # The tools of the brain that only the robot can do.
 
 
 def serve(lines,tools):

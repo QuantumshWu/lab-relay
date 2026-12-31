@@ -1,6 +1,6 @@
 export type Instance={id:string;feishuName?:string;name:string;avatar:string;domain:string;scope:string;notes:string;version:number;users:string[];appReady:boolean;permitted:boolean;refused?:string|null;canRollback:boolean;configReadable:boolean;runtimeCurrent:boolean;behind:boolean;newer?:string|null;busy?:boolean;selectedClient?:string;createdAt?:number;memoryCount?:number;skillCount?:number}
 export type Skill={title:string;body:string;enabled:boolean}
-export type Probe={installed:boolean;engine:boolean;compose:boolean;detail:string}
+export type Probe={docker?:string;installed:boolean;engine:boolean;compose:boolean;detail:string}
 export type Result={detail:string;running?:boolean;stopped?:boolean;modelOnline?:boolean;workRunning?:boolean;feishu?:"connected"|"connecting"|"disconnected"|"unknown";refused?:string|null}
 export type Release={version:string;available:boolean;detail:string;team?:boolean;file?:string;installed?:boolean;path?:string}
 type Reply={seq:number;value?:unknown;error?:string}

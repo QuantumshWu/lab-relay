@@ -25,6 +25,7 @@ from inbox import OLD,Inbox,either,spawn
 import knowledge
 from research import Paper
 from room import Rooms
+from schedules import Schedules
 from talk import GIVEN_UP,TRIES,Talks
 
 log=logging.getLogger("robot")
@@ -40,6 +41,7 @@ class Robot:
         self.delivery=Delivery(self.feishu,self.inbox,Paper(self.program))
         self.rooms=Rooms(self)
         self.talks=Talks(self)
+        self.schedules=Schedules(self)
         self.program.settle=lambda n,within:spawn(self.talks.settle(n,within))
         self.began=False
 

@@ -139,9 +139,9 @@ impl Service{
     service.tell(1,json!({"do":"say","n":[1],"text":"x"}));service.hear();
     assert!(busy()&&!desk.rests());
     // What it has left running still counts.
-    up(json!({"on":"begun","n":[1]}));up(json!({"on":"done","open":2}));
+    up(json!({"on":"begun","n":[1]}));up(json!({"on":"done","open":["b1","b2"]}));
     assert!(busy());
-    up(json!({"on":"begun","n":[]}));up(json!({"on":"done","open":0}));
+    up(json!({"on":"begun","n":[]}));up(json!({"on":"done","open":[]}));
     free();
     assert!(desk.rests());
     service.tell(1,json!({"do":"say","n":[2],"text":"x"}));service.hear();

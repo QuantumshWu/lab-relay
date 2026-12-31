@@ -32,9 +32,9 @@ PICTURE=3_700_000  # Bytes. A larger picture is not taken by the model as it is.
 
 def facts(begin,shared):
     """Where the brain is and what it has there. Only facts."""
-    mac=begin["os"]=="macos"
-    where="~/Library/Application Support/LabTwin/mcp.json" if mac else r"%LOCALAPPDATA%\LabTwin\mcp.json"
-    can=["用 pc run 运行脚本（"+("zsh" if mac else "PowerShell")+"），用 pc get 和 pc put 取放文件"]*begin["scripts"]+["用 pc programs 和 pc program 运行准备好的程序"]*begin["programs"]
+    system,shell,where={"macos":("Mac","zsh","~/Library/Application Support/LabTwin/mcp.json"),"linux":("Linux","bash","~/.local/share/LabTwin/mcp.json")}.get(
+        begin["os"],("Windows","PowerShell",r"%LOCALAPPDATA%\LabTwin\mcp.json"))
+    can=["用 pc run 运行脚本（"+shell+"），用 pc get 和 pc put 取放文件"]*begin["scripts"]+["用 pc programs 和 pc program 运行准备好的程序"]*begin["programs"]
     return "\n".join([
         "你在一个 Linux 容器里，用户是 person。容器只属于这个对话，对话闲置一段时间后关闭（后台还有事在做时不会），之后只有这些文件夹还在：",
         "- /workspace：这个对话的工作文件夹",
@@ -48,7 +48,7 @@ def facts(begin,shared):
         "你正在运行命令时有人说话，这条命令会转到后台接着运行，你就能马上读到那句话。这时工具结果写的是 manually backgrounded by user：是系统转的，不是对方的意思。",
         "工具 reply 随时可以答复某一条消息，也可以发文件和图片。它发的是新消息，对方的手机会响，改动卡片时不会。",
         "把文件给同事：share 文件 得到取件码，24 小时有效。share get 取件码 文件名 把同事分享的取到 /workspace。",
-        f"实验室的电脑（{'Mac' if mac else 'Windows'}）："+("机器人的所有者已经授权这个人通过你使用它："+"；".join(can)+"。用法见 pc --help。" if can else "这个人没有使用它的权限。"),
+        f"实验室的电脑（{system}）："+("机器人的所有者已经授权这个人通过你使用它："+"；".join(can)+"。用法见 pc --help。" if can else "这个人没有使用它的权限。"),
         *[f"那台电脑上的 MCP 服务器也在这份授权之内。它们列在那台电脑的 {where} 里，对话重新打开时读取。"]*begin["scripts"],
         "lark-cli 是飞书的官方命令行工具，用的是机器人的身份。lark-cli skills list 和 lark-cli skills read 是它自带的说明。",
         "机器人新建的文档、表格等，别人有了权限才能打开：lark-cli drive +member-add --token 链接 --member-type openid --member-id ou_… --perm full_access --yes（整个群：--member-type openchat --member-id oc_…）。",

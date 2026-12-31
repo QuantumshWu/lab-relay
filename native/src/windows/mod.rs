@@ -66,6 +66,8 @@ pub fn launch(url:&str)->bool{
     let r=unsafe{windows_sys::Win32::UI::Shell::ShellExecuteW(std::ptr::null_mut(),w!("open"),wide.as_ptr(),std::ptr::null(),std::ptr::null(),1)};
     r as usize>32
 }
+/// What is said about a folder or a page that did not open.
+pub fn unopened(_:&str)->String{"没有打开。请自行打开对应的文件夹或网页。".into()}
 pub fn alert(text:&str){
     let message:Vec<u16>=text.encode_utf16().chain([0]).collect();
     unsafe{windows_sys::Win32::UI::WindowsAndMessaging::MessageBoxW(std::ptr::null_mut(),message.as_ptr(),w!("LabTwin"),16);}

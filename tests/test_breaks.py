@@ -389,6 +389,62 @@ async def early():
 
 
 @case
+async def due():
+    """What the brain has set comes to it at its time, as a message with a card of its own below the one where it was set. Its words are no command. It goes on after /stop and /new, one run at a time, and only its own conversation sees it and ends it."""
+    async with robot("talk=20") as r:
+        p,q=r.person("sets"),r.person("else");m,d,l=await p.begin("三秒后看温度");d.begun(l)
+        for given,word in ((dict(at="2099-01-04T09:00:00",text="x"),"RFC 3339"),(dict(at="下周一",text="x"),"RFC 3339"),(dict(at=at(-5),text="x"),"没有设定"),(dict(at=at(9),repeat="FREQ=DAILY;UNTIL=20200101T000000Z",text="x"),"没有设定"),(dict(at=at(9)),"text"),
+            *((dict(at=at(9),repeat=rule,text="x"),"RRULE") for rule in ("每周","WEEKLY","COUNT=2","FREQ=DAILY;INTERVAL=0","FREQ=DAILY;UNTIL=20990101","DTSTART:20270101T000000Z","DTSTART:20270101T000000Z\nRRULE:FREQ=DAILY","FREQ=DAILY\nFREQ=WEEKLY"))):
+            said=await d.schedule(**given);assert word in said,(given,said)
+        same(await d.schedule("list"),"这个对话里没有定时。");said=await d.schedule(at=at(3),text="/stop");assert re.fullmatch(r"已设定，编号 1，下一次 \d{4}-\d\d-\d\d 周. \d\d:\d\d。",said),said
+        d.done("好，三秒后。");await r.says(m,"好，三秒后。");same(await d.quiet(1),None)
+        l=await d.next(text="/stop");t=l["text"];assert "<labtwin>到时间了。这是你自己设的定时 1（一次）" in t and "不是对方刚写的" in t and "\n/stop\n" in t and "typed" not in l,l
+        d.begun(l);d.text("我看看");await until(lambda:"我看看\n定时 1：一次\n" in r.card(m,1) and not r.finished(m,1),10,"the run has a card of its own");d.done("21 度。");await r.says(m,"21 度。\n定时 1：一次",n=1);same((len(r.answers(m)),r.card(m),r.rows("select * from schedules")),(2,"好，三秒后。",[]))
+        # Every three seconds. As long as one run is not over there is no other one, and after it the next.
+        m=p.say("一直看");l=await d.next(text="一直看");d.begun(l);said=await d.schedule(at=at(2),repeat="FREQ=SECONDLY;INTERVAL=3",text="看温度");assert "编号 2" in said,said;d.done("好。");await r.says(m,"好。")
+        n=q.say("有什么定时");e=await q.desk();e.begun(await e.next());same((await e.schedule("list"),await e.schedule("cancel",id=2)),("这个对话里没有定时。","这个对话里没有这个编号的定时"));e.done("没有。");await r.says(n,"没有。")
+        l=await d.next(text="看温度");d.begun(l);assert "定时 2（FREQ=SECONDLY;INTERVAL=3）" in l["text"],l["text"];await d.quiet(7);same(len(r.runs(m)),1);c=p.say("/stop");await d.next("stop");d.done("",stopped=True);await r.says(m,"已停止。已经完成的操作不会撤销。\n定时 2：FREQ=SECONDLY;INTERVAL=3",n=1);await r.says(c,"已停止")
+        l=await d.next(text="看温度");d.begun(l);d.done("22 度。");await r.says(m,"22 度。",n=2);c=p.say("/new")
+        while (l:=await asyncio.wait_for(d.lines.get(),10))["do"]!="new":  # A run may have come just before it.
+            if l["do"]=="stop":d.done("",stopped=True)
+        await r.says(c,"新的对话");l=await d.next(text="看温度");d.begun(l)
+        c=p.say("/whoami");await r.says(c,"定时 2 · 下一次 ");assert "FREQ=SECONDLY;INTERVAL=3 · 看温度" in r.card(c),r.card(c)
+        assert "2 · 下一次 " in await d.schedule("list");same(await d.schedule("cancel",id=2),"已取消。");d.done("最后一次。");await d.quiet(5);same(r.rows("select * from schedules"),[])
+
+
+@case
+async def due_missed():
+    """The robot was away at several of its times. That is made up for once, with the time that was meant, and the next one lies ahead."""
+    async with robot("talk=20") as r:
+        p=r.person("missed");m,d,l=await p.begin("每两秒");d.begun(l);await d.schedule(at=at(3),repeat="FREQ=SECONDLY;INTERVAL=2",text="看气压");d.done("好。");await r.says(m,"好。");[(meant,)]=r.rows("select next from schedules")
+        await r.kill();await asyncio.sleep(8);await r.start();await r.connect();back=time.time();d=await p.desk();l=await d.next(text="看气压");d.begun(l);assert "中断" not in l["text"],l["text"]
+        [(event,)]=r.rows("select event from messages where open=1");same(json.loads(event)["message"]["due"]["at"],meant);[(then,)]=r.rows("select next from schedules");assert then>back-1 and (then-meant)%2==0,(then,back,meant)
+        await d.quiet(4);same(len(r.answers(m)),2);d.done("都正常。");await r.says(m,"都正常。",n=1);l=await d.next(text="看气压");d.begun(l);d.done("还正常。");await r.says(m,"还正常。",n=2)
+
+
+@case
+async def due_twice():
+    """The power is cut at the moment when it is time: as soon as the run is written down, and while its card is on the way. There is one run with one card."""
+    async with robot("talk=20") as r:
+        for name in ("written","shown"):
+            p=r.person(name);m,d,l=await p.begin("等一下");d.begun(l);await d.schedule(at=at(3),text="看激光");d.done("好。");await r.says(m,"好。")
+            if name=="shown":f=r.feishu.fail(r"im/v1/messages/[^/]+/reply$",code=0,drop="after",delay=1);await until(lambda:not f["times"],10,"its card is on the way")
+            else:await until(lambda:r.runs(m),10,"it is written down")
+            await r.kill();same(r.rows("select * from schedules"),[]);await r.start();await r.connect();d=await p.desk();l=await d.next(text="看激光");assert "定时" in l["text"],l["text"]
+            d.begun(l);d.done("锁着。");await r.says(m,"锁着。",n=1);await d.quiet(3);same((len(r.answers(m)),r.runs(m)),(2,[]))
+
+
+@case
+async def due_away():
+    """The model is away for several of its times. One run waits in its card and is done when the model is back."""
+    async with robot("talk=20") as r:
+        why=["network"];r.mind=lambda *_:{"error":"offline","why":why[0]} if why[0] else "1"
+        p=r.person("away");m,d,l=await p.begin("每两秒");d.begun(l);await d.schedule(at=at(2),repeat="FREQ=SECONDLY;INTERVAL=2",text="看气压");d.done("好。");await r.says(m,"好。")
+        d.begun(await d.next(text="看气压"));d.done("offline",why="network");await until(lambda:"现在连不上模型服务" in r.card(m,1),10,"its card says why");await asyncio.sleep(6);same((len(r.answers(m)),len(r.runs(m))),(2,1))
+        why[0]="";l=await d.next(text="看气压",seconds=30);d.begun(l);await d.schedule("cancel",id=1);d.done("正常。");await r.says(m,"正常。",n=1);await d.quiet(4);same(len(r.answers(m)),2)
+
+
+@case
 async def broken():
     """Its database and that of the version before are damaged: the robot starts, answers, and keeps the old files."""
     r=Rig();files=[r.folder/f"labtwin-{n}.sqlite3" for n in ("inbox","learning")];old=[b"SQLite format 3\0"+os.urandom(9000) for _ in files]

@@ -39,7 +39,7 @@ pub(crate) fn sqlite_rows<const N:usize>(file:&Path,sql:&'static std::ffi::CStr,
     use std::ptr::{null,null_mut};
     type Ptr=*mut c_void;
     #[cfg_attr(windows,link(name="winsqlite3",kind="raw-dylib"))]
-    #[cfg_attr(target_os="macos",link(name="sqlite3"))]
+    #[cfg_attr(unix,link(name="sqlite3"))]
     unsafe extern "C"{
         fn sqlite3_open_v2(filename:*const c_char,db:*mut Ptr,flags:i32,vfs:*const c_char)->i32;
         fn sqlite3_prepare_v2(db:Ptr,sql:*const c_char,n:i32,statement:*mut Ptr,tail:*mut *const c_char)->i32;

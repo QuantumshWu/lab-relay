@@ -91,6 +91,9 @@ class Store:
             "type text not null,first integer not null,newest integer not null)")
         db.execute("create table if not exists marks(name text primary key,at integer not null)")
         db.execute("create table if not exists facts(key text primary key,value text not null,seen real not null)")
+        # With autoincrement a number is never given again. The run of one that is over may still be under way.
+        db.execute("create table if not exists schedules(id integer primary key autoincrement,scope text not null,event text not null,text text not null,"
+            "at text not null,repeat text not null,next integer not null)")
         db.execute("delete from messages where open=0 and seen<?",(time.time()-KEPT,))
 
     def run(self,sql,args):
@@ -175,6 +178,14 @@ class Message:
     @property
     def who(self):return author(self.event)
     @property
+    def due(self):
+        """The schedule by which it has come (schedules.py): its number, the time that was meant, its rule."""
+        return self.raw.get("due")
+    @property
+    def planned(self):
+        """The same for its card, in a line."""
+        return [f"定时 {self.due['id']}：{self.due['repeat'] or '一次'}"] if self.due and self.answer is None else []
+    @property
     def scope(self):
         """The folder of its conversation: one for every person, chat and topic. The empty last field keeps the folders of
         earlier versions."""
@@ -240,9 +251,14 @@ class Inbox:
             self.reached(ident)
         return m
 
+    def added(self,m):
+        """What writes it into the file."""
+        return ("insert or ignore into messages(mid,chat,created,event,n,answer,quiet,seen) values(?,?,?,?,?,?,?,?)",(m.key,m.chat,m.created,
+            json.dumps(m.event,ensure_ascii=False),m.n,json.dumps(m.answer,ensure_ascii=False) if m.answer else "",m.quiet,time.time()))
+
     def add(self,m):
-        self.store.do("insert or ignore into messages(mid,chat,created,event,n,answer,quiet,seen) values(?,?,?,?,?,?,?,?)",m.key,m.chat,m.created,
-            json.dumps(m.event,ensure_ascii=False),m.n,json.dumps(m.answer,ensure_ascii=False) if m.answer else "",m.quiet,time.time())
+        sql,args=self.added(m)
+        self.store.do(sql,*args)
 
     def besides(self,m,answer=None):
         """Something more that goes out below this message, or without an answer something more that has come to stand in it. It
@@ -251,6 +267,15 @@ class Inbox:
         self.open[more.key]=more
         self.add(more)
         return more
+
+    async def due(self,event,step):
+        """What was to begin now, as a message of its own. `step` is what becomes of its schedule. Both are in the file together or not
+        at all, so a break at this moment neither loses the run nor makes it twice."""
+        raw=event["message"]
+        m=Message(f"{raw['message_id']}#{time.time_ns()//1000:x}",raw["chat_id"],int(time.time()*1000),event,self.number())
+        self.open[m.key]=m
+        await asyncio.wrap_future(self.store.all([self.added(m),step]))
+        return m
 
     def change(self,m,values):
         """It is so from now on, here. What writes that into the file."""

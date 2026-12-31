@@ -35,6 +35,7 @@ HOSTS={"feishu":"https://open.feishu.cn","lark":"https://open.larksuite.com"}
 BUSY={99991400,230020,230049,11232,11233,11247,90217,1000004,1000005}  # Too much at once, or the same thing is still being done.
 STALE={99991661,99991663,99991664,99991665}  # The key is not valid any more.
 GONE={230011,230110,231003,231010,231011}  # The message was taken back or deleted, or the reaction on it was.
+DISSOLVED=232009  # There is no such group any more.
 PACE=.22  # Feishu takes five messages a second in one chat, and five changes a second of one message.
 
 
@@ -354,11 +355,18 @@ class Feishu:
     async def chat(self,chat_id):
         return await self._recent(("chat",chat_id),60,lambda:self.call("GET",f"im/v1/chats/{chat_id}"))
 
-    async def member(self,chat_id,open_id):
-        """Whether this person is in the group now. A group that Feishu does not show to the robot has no members for it."""
+    async def belongs(self,chat_id,open_id):
+        """Whether this person is in the group now. Raises Refused if Feishu does not say."""
         async def ask():
-            with contextlib.suppress(Refused):
+            try:
                 async for one in self.pages(f"im/v1/chats/{chat_id}/members",{"member_id_type":"open_id","page_size":100},6000):
                     if one.get("member_id")==open_id:return True
+            except Refused as e:
+                if e.code!=DISSOLVED:raise
             return False
         return await self._recent(("member",chat_id,open_id),60,ask)
+
+    async def member(self,chat_id,open_id):
+        """The same for what somebody may see. A group that Feishu does not show to the robot has no members for it."""
+        try:return await self.belongs(chat_id,open_id)
+        except Refused:return False

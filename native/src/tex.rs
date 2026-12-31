@@ -3,7 +3,7 @@
 use super::{cli,executable,captured,Capture,Res,inspect_runtime,prepare_image};
 use base64::{engine::general_purpose::STANDARD,Engine};
 use std::{io::Write,process::{Command,Stdio},thread};
-const IO:&str="没有能用上本机的镜像。请检查 Docker Desktop。";
+const IO:&str=concat!("没有能用上本机的镜像。请检查 ",crate::os::docker::engine!(),"。");
 fn call(cmd:&mut Command,input:Vec<u8>,max:usize,limit:u64)->Res<Capture>{
     let (r,mut w)=std::io::pipe().map_err(|_|IO)?;
     thread::spawn(move||{let _=w.write_all(&input);});
