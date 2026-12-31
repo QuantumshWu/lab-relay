@@ -51,7 +51,7 @@ sudo -Hu labtwin /opt/labtwin/LabTwin --address
 | 模型 | 用 [API](agent.md#用-api) 最简单。也可以为服务账户安装并登录 Codex 或 Claude Code |
 
 - 页面上没有文件选择框。自己的资料放进上面的文件夹，归服务账户所有。
-- 要用代理时，运行 `sudo systemctl edit labtwin`，写入下面两行再重启服务。容器也用这个代理。容器连不到服务器的 127.0.0.1，所以代理要在容器能到达的地址上。Docker 下载镜像用的代理要另外设置。
+- 要用代理时，运行 `sudo systemctl edit labtwin`，写入下面两行，再运行 `sudo systemctl kill labtwin`，服务会自己重新启动。只用 restart 时，正在运行的机器人还用原来的设置。容器也用这个代理。容器连不到服务器的 127.0.0.1，所以代理要在容器能到达的地址上。Docker 下载镜像用的代理要另外设置。
 
 ```ini
 [Service]
